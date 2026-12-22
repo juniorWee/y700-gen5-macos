@@ -1,0 +1,12 @@
+BaldurClock was written for the TB323FU (baldur). Licence: BSD-2-Clause-Patent. No file was copied; what it builds on:
+
+- UniXNU/UniXNU-sheng 358df514adf2, package/BoardClock.cpp and BoardClock.h (BSD-2-Clause-Patent): registering the platform clock hooks
+  from a static initialiser, mapping the arbiter at the first hook call, two counter reads that agree, a set hook that keeps the offset.
+  Different here: arbiter version 8 instead of 7, no SDAM cell (this tablet stores nothing there), nothing is ever written to the PMIC,
+  the offset comes from Android's persist partition, from the image or from a boot argument, and a second step sets the calendar.
+- zhangxucheng018/UniXNU-iceland ed9dc17c91cf, package/power/IcelandButtonsProbe.cpp (BSD-2-Clause-Patent, same SoC): the version 8
+  register windows and the observer command, checked against this tablet's live device tree (arbiter@c400000, spmi@c426000).
+- Linux drivers/rtc/rtc-pm8xxx.c (GPL-2.0, facts only, no code): register numbers of the pmk8350 type counter.
+- kernel.org "ext4 Data Structures and Algorithms" (format description): the reader in Ext4Lite.h.
+- Observed on the tablet, 2026-12-20 to 22: time_daemon's /mnt/vendor/persist/time/ats_2 holds UTC minus counter in ms, and the counter
+  starts at 0 again after every restart that is forced with the keys.

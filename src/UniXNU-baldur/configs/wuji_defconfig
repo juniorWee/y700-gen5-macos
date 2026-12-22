@@ -1,0 +1,20 @@
+# Kernel configuration: CONFIG_XNU_<NAME> becomes XNU_<NAME> for the kernel build script.
+# y and n are 1 and 0, a quoted string or a number is passed through, {tree} is the build tree.
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
+# Storage stage pending: no UFS driver selected yet.
+# CONFIG_XNU_NATIVE_UFS is not set
+# GPU stage pending: Adreno840v2 (gen8-2-1) has no catalog component yet.
+# CONFIG_XNU_NATIVE_ADRENO is not set
+
+# M3.1: GopFramebuffer legacy display backend (iPadOS 17 arm64 ABI, as sheng).
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
+# On-device verified: without the DT panic region the boot wedges at the Apple fixed 0x3C0FC000.
+CONFIG_XNU_DT_PANIC_REGION=y
+
+# SM8850 Gunyah traps physical timer CNTP_* writes; the arch timer path must stay on.
+CONFIG_XNU_NATIVE_ARCH_TIMER=y

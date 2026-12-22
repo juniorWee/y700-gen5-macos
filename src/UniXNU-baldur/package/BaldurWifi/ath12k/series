@@ -1,0 +1,11 @@
+# applied in this order to the module's prepared tree (out/ath12k-src) by scripts/build-baldur-wifi.py
+0001-ath12k-wcn7860-peach.patch
+0002-ath12k-wcn7860-qdss-config.patch
+0003-ath12k-wcn7860-host-cap.patch
+0004-ath12k-awdl-rx-filter-qcc2072-layout.patch
+0005-ath12k-reg-single-pdev-freq-range.patch
+0006-ath12k-dp-rx-purge-incomplete-msdu.patch
+0007-ath12k-dp-bank-profile-null.patch
+0008-ath12k-bdf-result-log.patch
+0009-ath12k-no-11d-offload-scan.patch
+0010-ath12k-ring-index-guards.patch

@@ -1,0 +1,3 @@
+Shared Qualcomm helpers (GENI I2C, SMEM, GLINK, SMP2P, QMP, RPMh, MDT loader, GPR/AudioReach, QRTR, FAT reader) copied unchanged from
+UniXNU/UniXNU-sheng 358df51 package/ (BSD-2-Clause-Patent unless a file says otherwise). Every Baldur driver links these
+from libBaldurQcom.a; no other archive may define them again.

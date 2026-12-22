@@ -1,0 +1,35 @@
+From: UniXNU-baldur
+Subject: TB323FU M1: inert definitions for ArmCpu's optional board symbols (xnu-12377)
+
+drivers/ArmCpu declares seven board symbols __attribute__((weak_import)) and tests their address
+before use, but the static kernel link still needs a definition. On other boards they come from the
+display, GPU and platform-idle patches and archives, none of which the M1 build carries. These
+defaults keep every one of those paths off: hooks NULL, flags 0, no active GPU render.
+Drop each one when the patch or archive that really provides it is added.
+
+native_gpu_addon_stage: bsd/kern/kern_exec.c defines it only with XNU_OWNER_DATA_MOUNT=1, but the macOS
+profile's mac_vfs.c (macos-gpu-bundles) reads it in every configuration. Its default was removed when
+CONFIG_XNU_OWNER_DATA_MOUNT was turned on for M2 (kern_exec.c now defines it).
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -1025,6 +1025,19 @@
+  * stock sleep path below runs unchanged.
+  */
+ void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
++
++/* TB323FU M1 defaults for drivers/ArmCpu (see the patch header). */
++boolean_t (*arm64_platform_idle_enter_hook)(void *cpu_id, boolean_t no_local_timer,
++    boolean_t (*migrate_local_timers)(void)) = NULL;
++void (*arm64_platform_idle_resume_hook)(void *cpu_id) = NULL;
++volatile uint32_t native_external_display_active = 0;
++volatile uint32_t sheng_system_sleeping = 0;
++bool sheng_sched_has_active_gpu_render(void);
++bool
++sheng_sched_has_active_gpu_render(void)
++{
++	return false;
++}
+ 
+ __attribute__((noreturn))
+ void

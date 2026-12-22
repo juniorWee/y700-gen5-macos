@@ -1,0 +1,16 @@
+baldur: record the panic message into the UFS log window at panic entry (BootLog boot_log_panic_record, storage-probe=1),
+before the panic screen prints: a panic whose printing wedges still leaves its reason on the medium. From sheng-startup-failure-log.patch.
+
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1252,6 +1252,9 @@
+     uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller, const char *panic_initiator)
+ {
+ #pragma clang diagnostic pop
++	extern void boot_log_panic_record(const char *, va_list *, unsigned long) __attribute__((weak_import));
++	if (&boot_log_panic_record) boot_log_panic_record(panic_format_str, panic_args, panic_caller);
++
+ 
+ #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)
+ 	read_lbr();

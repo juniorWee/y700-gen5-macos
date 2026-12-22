@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Battery and charger readings from the battery manager in the SOCCP, the always-on processor that charges this tablet by itself
+// (Android's device tree: remoteproc-soccp@a3380000; pmic-glink with battery-charger on the GLINK channel PMIC_RTR_SOCCP_APPS).
+//
+// READ ONLY. The only messages this file can build are "get battery property" (0x30), "get USB property" (0x32) and "tell me about
+// changes" (0x04), all to the battery manager (owner 32778). No property is ever set and nothing goes to the USB-PD owners (UCSI
+// 32779, PAN 32780), so charging, its limits and the USB-PD contract stay what the firmware makes of them.
+//
+// The boot loader starts the SOCCP; like Android, this file only attaches to it: no firmware, no reset, no TrustZone call. The order is
+// Android's and the one that worked on the sibling tablet TB324ZC (wuji): our SMP2P item, a ping, then GLINK. No interrupt: the thread
+// looks at the FIFO, every 10 ms while an answer is due and four times a second otherwise.
+//
+// Level 1 maps the shared memory and logs what is there. Level 2 attaches, reads every 20 s and publishes (BaldurSmartBattery.cpp).
+//
+// From iceland's package/power/IcelandBatteryProbe.cpp (requests, publishing) and wuji's package/WujiSoccp.cpp (attaching to a running
+// SOCCP); the message layouts and property numbers were checked against this tablet's own qti_battery_charger.ko.
+#include "BaldurPlatform.h"
+extern "C" {
+#include "QcomGlink.h"
+#include "QcomSmem.h"
+#include "QcomSmp2p.h"
+}
+
+namespace {
+
+// hwinfo/live.dts: smem_region@81d00000 with hwlocks <&tcsr_mutex 3>, qcom,ipcc@1106000, remoteproc-soccp@a3380000/glink-edge with
+// remote-pid 19 and mboxes <&ipcc 13 0>, qcom,smp2p-soccp with qcom,smem = <617 616> and mboxes <&ipcc 13 2>, qcom,smem-states "ping"
+// master-kernel bit 8, interrupts "fatal" 0, "ready" 1, "pong" 9 of slave-kernel. Items 478 to 480 are GLINK's on every edge.
+constexpr uint64_t kSmem = 0x81d00000, kSmemBytes = 0x200000, kMutex = 0x1f40000 + 3 * 0x1000, kIpcc = 0x1106000;
+constexpr uint32_t kIpccSend = 0x0c, kGlinkBell = 13u << 16 | 0u, kStateBell = 13u << 16 | 2u;
+constexpr uint16_t kSoccp = 19, kItemState = 617, kItemOurState = 616, kItemIndices = 478, kItemOurFifo = 479, kItemTheirFifo = 480,
+                   kItemCrash = 656;
+constexpr uint32_t kFifoBytes = 0x4000, kFatal = 1u << 0, kReady = 1u << 1, kPing = 1u << 8, kPong = 1u << 9;
+const char kChannel[] = "PMIC_RTR_SOCCP_APPS";
+constexpr uint32_t kIntentBytes = 1024, kIntents = 4;
+
+constexpr uint32_t kOwner = 32778, kRequest = 1, kNotify = 2, kOpSubscribe = 0x04, kOpChanged = 0x07, kOpBattery = 0x30, kOpUsb = 0x32;
+constexpr uint32_t kAnswerMs = 1000, kRefreshMs = 20000, kOpenByMs = 5000, kSlowEvery = 10;
+
+enum Field : unsigned {
+    Capacity, Status, Voltage, Current, Temperature, Counter, ToFull, ToEmpty,   // battery, every time
+    Online, UsbVoltage, UsbCurrent, UsbCurrentMax, UsbType, AdapterType,         // charger, every time
+    Present, HealthPercent, Cycles, Design, Full,                                // battery, every tenth time
+    Fields
+};
+struct Property {uint32_t opcode, id; const char *name;};
+const Property kProperty[Fields] = {
+    {kOpBattery, 4, "capacity"}, {kOpBattery, 0, "status"}, {kOpBattery, 7, "voltage"}, {kOpBattery, 9, "current"},
+    {kOpBattery, 12, "temperature"}, {kOpBattery, 14, "charge"}, {kOpBattery, 19, "time to full"}, {kOpBattery, 20, "time to empty"},
+    {kOpUsb, 0, "online"}, {kOpUsb, 1, "usb voltage"}, {kOpUsb, 3, "usb current"}, {kOpUsb, 4, "usb current max"}, {kOpUsb, 6, "usb type"},
+    {kOpUsb, 7, "adapter type"},
+    {kOpBattery, 2, "present"}, {kOpBattery, 5, "health"}, {kOpBattery, 15, "cycles"}, {kOpBattery, 16, "design"}, {kOpBattery, 17, "full"},
+};
+constexpr unsigned kFirstSlow = Present;
+
+struct Battery {
+    BaldurPlatformWindow smemWindow, mutexWindow, ipccWindow;
+    QcomSmem smem;
+    QcomSmemPartition partition;
+    QcomSmp2p smp2p;
+    int entry;                                    // "master-kernel" in our SMP2P item
+    QcomGlink glink;
+    QcomGlinkChannel *channel;
+    uint32_t scratch[2];                          // where qcom_glink_init may write its zeroes
+    alignas(8) uint8_t storage[kIntentBytes * kIntents];
+    int32_t value[Fields];
+    uint32_t known;                               // a bit per field
+    unsigned at;                                  // the field being asked, Fields: none
+    bool up, sent, subscribed, changed, complete;
+    uint64_t sentMs, refreshMs, blockedMs, completeMs;
+    uint32_t rounds, timeouts, refusals, strange, published;
+    uint32_t lost;                                // requests without an answer in a row
+};
+Battery *gBattery;
+int32_t gTemperature = -1000, gOnline = -1;
+
+volatile uint32_t *item(uint16_t id, uint32_t *size)
+{
+    uint32_t at = 0, bytes = 0;
+    if (qcom_smem_find(&gBattery->smem, &gBattery->partition, id, &at, &bytes)) return nullptr;
+    if (size) *size = bytes;
+    return reinterpret_cast<volatile uint32_t *>(gBattery->smemWindow.va + at);
+}
+
+// Reads only. False: the SOCCP is not there or not in a state to talk to.
+bool survey()
+{
+    Battery &b = *gBattery;
+    if (!b.smemWindow.open(kSmem, kSmemBytes)) {
+        BP_LOG("battery: shared memory not mapped");
+        return false;
+    }
+    b.smem = {b.smemWindow.va, uint32_t(kSmemBytes)};
+    const int rc = qcom_smem_partition(&b.smem, QCOM_SMEM_HOST_APPS, kSoccp, &b.partition);
+    if (rc) {
+        BP_LOG("battery: no shared memory partition with the SOCCP (%d, first word %#x)", rc, b.smemWindow.rd(0));
+        return false;
+    }
+    uint32_t sizes[5] = {};
+    const uint16_t ids[5] = {kItemState, kItemOurState, kItemIndices, kItemOurFifo, kItemTheirFifo};
+    for (unsigned n = 0; n < 5; ++n) (void)item(ids[n], &sizes[n]);
+    BP_LOG("battery: partition %#x+%#x, item sizes: state %#x/%#x, GLINK indices %#x, FIFOs %#x/%#x", b.partition.offset, b.partition.size,
+           sizes[0], sizes[1], sizes[2], sizes[3], sizes[4]);
+
+    uint32_t state = 0;
+    int entry = -1, check = -1;
+    if (volatile uint32_t *in = sizes[0] >= QCOM_SMP2P_ITEM_BYTES ? item(kItemState, nullptr) : nullptr) {
+        QcomSmp2p view = {};
+        view.in = in;
+        view.local_pid = QCOM_SMEM_HOST_APPS;
+        view.remote_pid = kSoccp;
+        check = qcom_smp2p_check_in(in, QCOM_SMEM_HOST_APPS, kSoccp);
+        entry = check ? -1 : qcom_smp2p_find_in(&view, "slave-kernel");
+        if (entry >= 0) state = qcom_smp2p_in_value(&view, entry);
+    }
+    BP_LOG("battery: SOCCP state %#x (%s%s), check %d, entry %d", state, state & kReady ? "ready" : "not ready",
+           state & kFatal ? ", CRASHED" : "", check, entry);
+    if (sizes[2] >= 16) {
+        volatile uint32_t *d = item(kItemIndices, nullptr);
+        BP_LOG("battery: GLINK indices as the boot loader left them: ours %#x/%#x, theirs %#x/%#x (read/written)", d[0], d[1], d[2], d[3]);
+    }
+    QcomSmemPartition common;
+    uint32_t at = 0, size = 0;
+    if (!qcom_smem_partition(&b.smem, QCOM_SMEM_HOST_GLOBAL, QCOM_SMEM_HOST_GLOBAL, &common) &&
+        !qcom_smem_find(&b.smem, &common, kItemCrash, &at, &size) && size >= 4) {
+        char text[81] = {};
+        for (uint32_t n = 0; n + 4 <= size && n + 4 < sizeof text; n += 4) {
+            const uint32_t word = b.smemWindow.rd(at + n);
+            for (unsigned k = 0; k < 4; ++k) {
+                const char c = char(word >> (8 * k));
+                text[n + k] = c && (c < 32 || c > 126) ? '.' : c;
+            }
+        }
+        if (text[0]) BP_LOG("battery: SOCCP crash note \"%s\"", text);
+    }
+    if (state & kFatal) return false;
+    return true;   // "not ready" is only reported: the bit cannot be trusted as long as nothing but the version exchange was tried
+}
+
+// What was written to the shared memory has to be there before the SOCCP is told to look.
+void ring(uint32_t bell)
+{
+    __asm__ volatile("dsb sy" ::: "memory");
+    gBattery->ipccWindow.wr(kIpccSend, bell);
+}
+
+void ringGlink(void *)
+{
+    ring(kGlinkBell);
+}
+
+// One of our items: the boot loader's if it made one of at least that size, else made here. The hardware mutex is held for the few
+// writes that takes only.
+bool ensureItem(uint16_t id, uint32_t least, uint32_t bytes)
+{
+    Battery &b = *gBattery;
+    uint32_t size = 0;
+    if (item(id, &size)) {
+        if (size < least) BP_LOG("battery: item %u has %u bytes, %u needed", id, size, least);
+        return size >= least;
+    }
+    if (!b.mutexWindow.va && !b.mutexWindow.open(kMutex, 0x1000)) return false;
+    unsigned tries = 0;
+    for (; tries < 1000; ++tries) {
+        b.mutexWindow.wr(0, 1);   // 1: the application processor's number, as Linux's qcom_hwspinlock
+        if (b.mutexWindow.rd(0) == 1) break;
+        IODelay(10);
+    }
+    if (tries == 1000) {
+        BP_LOG("battery: shared memory mutex held by %u", b.mutexWindow.rd(0));
+        return false;
+    }
+    const int rc = qcom_smem_alloc(&b.smem, &b.partition, id, bytes);
+    b.mutexWindow.wr(0, 0);
+    BP_LOG("battery: item %u made: %d", id, rc);
+    return (!rc || rc == QcomSmemExists) && item(id, &size) && size >= least;
+}
+
+// The SOCCP's state bits. Answers what the SMP2P protocol asks of us on the way.
+uint32_t soccpState()
+{
+    Battery &b = *gBattery;
+    uint32_t size = 0, value = 0, changed = 0;
+    volatile uint32_t *in = item(kItemState, &size);
+    b.smp2p.in = size >= QCOM_SMP2P_ITEM_BYTES ? in : nullptr;
+    if (b.smp2p.out && b.smp2p.in && qcom_smp2p_service(&b.smp2p, "slave-kernel", &value, &changed)) ring(kStateBell);
+    return value;
+}
+
+// Our SMP2P item (made fresh, as Linux does) and one ping. Android gives up without an answer; here GLINK is tried all the same.
+void greet()
+{
+    Battery &b = *gBattery;
+    if (!ensureItem(kItemOurState, QCOM_SMP2P_ITEM_BYTES, QCOM_SMP2P_ITEM_BYTES)) {
+        BP_LOG("battery: no SMP2P item of ours, going on without it");
+        return;
+    }
+    qcom_smp2p_init_out(&b.smp2p, item(kItemOurState, nullptr), QCOM_SMEM_HOST_APPS, kSoccp);
+    b.entry = qcom_smp2p_add_entry(&b.smp2p, "master-kernel");
+    ring(kStateBell);
+    uint32_t before = soccpState(), now = 0;
+    for (unsigned waited = 0; waited < 500 && !(before & kReady); waited += 10) {   // it may add its entry only after ours
+        IOSleep(10);
+        before = soccpState();
+    }
+    const uint64_t began = baldur_platform_ms();
+    (void)qcom_smp2p_update(&b.smp2p, b.entry, ~0u, kPing);
+    ring(kStateBell);
+    do {
+        IOSleep(5);
+        now = soccpState();
+    } while (!((now ^ before) & kPong) && baldur_platform_ms() - began < 1500);
+    BP_LOG("battery: SOCCP state %#x, then %#x; ping %s after %llu ms", before, now, (now ^ before) & kPong ? "answered" : "NOT answered",
+           baldur_platform_ms() - began);
+    (void)qcom_smp2p_update(&b.smp2p, b.entry, kPing, 0);
+    ring(kStateBell);
+}
+
+void linkState(void *, QcomGlinkChannel *, int up)
+{
+    Battery &b = *gBattery;
+    b.up = up != 0;
+    b.sent = b.subscribed = false;
+    b.blockedMs = 0;
+    b.at = b.up ? 0 : unsigned(Fields);
+    b.refreshMs = baldur_platform_ms();
+    BP_LOG("battery: channel %s %s", kChannel, up ? "open" : "closed");
+}
+
+uint32_t word(const uint8_t *p)
+{
+    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+
+void next()
+{
+    Battery &b = *gBattery;
+    b.sent = false;
+    ++b.at;
+    if (b.at == kFirstSlow && b.rounds % kSlowEvery) b.at = Fields;
+    if (b.at < Fields) return;
+    ++b.rounds;
+    b.complete = true;
+}
+
+void receive(void *, QcomGlinkChannel *, const uint8_t *data, uint32_t length)
+{
+    Battery &b = *gBattery;
+    if (length < 12 || word(data) != kOwner) return;   // USB-PD messages come on the same channel: not ours to answer
+    const uint32_t opcode = word(data + 8);
+    if (opcode == kOpChanged) {
+        b.changed = true;
+        return;
+    }
+    if (opcode == kOpSubscribe) {
+        if (b.sent && !b.subscribed) {
+            b.subscribed = true;
+            b.sent = false;
+        }
+        return;
+    }
+    if (length < 24 || !b.sent || !b.subscribed || b.at >= Fields || opcode != kProperty[b.at].opcode || word(data + 12) != kProperty[b.at].id) {
+        if (++b.strange <= 5) BP_LOG("battery: unexpected answer, opcode %#x, %u bytes", opcode, length);
+        return;
+    }
+    const uint32_t result = word(data + 20);
+    b.lost = 0;
+    if (result) {
+        b.known &= ~(1u << b.at);
+        if (++b.refusals <= 10) BP_LOG("battery: %s not available (%#x)", kProperty[b.at].name, result);
+    } else {
+        b.value[b.at] = int32_t(word(data + 16));
+        b.known |= 1u << b.at;
+    }
+    next();
+}
+
+// Sends the request that is due, at most one at a time.
+void ask()
+{
+    Battery &b = *gBattery;
+    if (!b.up) return;
+    const uint64_t now = baldur_platform_ms();
+    if (b.sent) {
+        if (now - b.sentMs < kAnswerMs) return;
+        if (++b.timeouts <= 5) BP_LOG("battery: no answer to \"%s\"", b.subscribed ? kProperty[b.at].name : "tell me about changes");
+        b.sent = false;
+        if (!b.subscribed) {
+            b.subscribed = true;   // it works without: the readings are repeated anyway
+            return;
+        }
+        b.known &= ~(1u << b.at);
+        if (++b.lost < 2) next();  // a property this firmware ignores must not cost the others
+        else b.at = Fields;        // it answers nothing at all: wait for the next round
+        return;
+    }
+    if (b.subscribed && b.at >= Fields) {
+        if (!b.changed && now - b.refreshMs < kRefreshMs) return;
+        if (now - b.refreshMs < 1000) return;   // however often the SOCCP reports changes
+        b.changed = false;
+        b.refreshMs = now;
+        b.lost = 0;
+        b.at = 0;
+    }
+    uint32_t message[7] = {kOwner, kNotify, kOpSubscribe, 0, 0, 0, 0}, bytes = 28;
+    if (b.subscribed) {
+        const Property &p = kProperty[b.at];
+        const uint32_t get[6] = {kOwner, kRequest, p.opcode, 0 /* the first battery or port */, p.id, 0};
+        memcpy(message, get, sizeof get);
+        bytes = sizeof get;
+    }
+    const int rc = qcom_glink_send(&b.glink, b.channel, message, bytes);
+    if (rc == QcomGlinkAgain) {                 // no receive buffer offered yet: the next pass tries again
+        if (!b.blockedMs) b.blockedMs = now;
+        return;
+    }
+    b.blockedMs = 0;
+    if (rc && ++b.strange <= 5) BP_LOG("battery: send %d", rc);
+    b.sent = true;
+    b.sentMs = now;
+}
+
+bool attach()
+{
+    Battery &b = *gBattery;
+    if (!b.ipccWindow.open(kIpcc, 0x1000)) {
+        BP_LOG("battery: doorbell not mapped");
+        return false;
+    }
+    greet();
+    uint32_t was[4] = {}, size = 0, ourBytes = 0, theirBytes = 0;
+    volatile uint32_t *d = item(kItemIndices, &size);
+    const bool used = d && size >= 16;
+    for (unsigned n = 0; used && n < 4; ++n) was[n] = d[n];
+    if (!ensureItem(kItemIndices, 16, 32) || !ensureItem(kItemOurFifo, 256, kFifoBytes)) return false;
+    d = item(kItemIndices, nullptr);
+    volatile uint8_t *fifo = reinterpret_cast<volatile uint8_t *>(item(kItemOurFifo, &ourBytes));
+    (void)item(kItemTheirFifo, &theirBytes);
+    if (!d || !fifo || ourBytes & 7) return false;
+    if (was[0] >= ourBytes || was[0] & 7) {
+        BP_LOG("battery: the SOCCP's read index %#x is no position in our %#x bytes, left alone", was[0], ourBytes);
+        return false;
+    }
+    // Four indices: our FIFO's read (the SOCCP's) and written (ours), its FIFO's read (ours) and written (its). The SOCCP keeps its two
+    // from the boot loader's session, so ours must go on from there: a fresh start at 0, which qcom_glink_init makes, would look like a
+    // FIFO full of old messages. What the boot loader wrote and nobody read is dropped, what the SOCCP wrote meanwhile is read.
+    const QcomGlinkFifo ours = {&b.scratch[0], &d[0], fifo, ourBytes}, theirs = {&d[3], &b.scratch[1], nullptr, 0};
+    qcom_glink_init(&b.glink, ours, theirs, ringGlink, nullptr);
+    d[1] = was[0];
+    d[2] = !used ? 0 : was[2] < theirBytes && !(was[2] & 7) ? was[2] : d[3];
+    __asm__ volatile("dsb sy" ::: "memory");
+    b.glink.tx.head = &d[1];
+    b.glink.rx.tail = &d[2];
+    static const QcomGlinkClient client = {linkState, receive};
+    b.channel = qcom_glink_channel(&b.glink, kChannel, kIntentBytes, kIntents, b.storage, &client, nullptr, 0);
+    BP_LOG("battery: GLINK %s, ours %#x/%#x, theirs %#x/%#x", used ? "resumed" : "started", d[0], d[1], d[2], d[3]);
+    return b.channel != nullptr;
+}
+
+bool has(unsigned field) { return gBattery->known >> field & 1u; }
+int32_t get(unsigned field, int32_t otherwise = 0) { return has(field) ? gBattery->value[field] : otherwise; }
+
+// Linux's POWER_SUPPLY_USB_TYPE numbers to IOPS's adapter families (USB error space 0xe0004000 + n).
+uint32_t family(int32_t type)
+{
+    switch (type) {
+    case 1: return 0xe0004000u;                     // a computer's port
+    case 2: return 0xe0004004u;                     // dedicated charger
+    case 3: return 0xe0004005u;                     // charging port of a computer
+    case 5: return 0xe0004009u;                     // Type-C current
+    case 6: case 7: case 8: return 0xe000400au;     // USB-PD
+    default: return 0xe0004007u;
+    }
+}
+
+BaldurBatterySnapshot snapshot()
+{
+    BaldurBatterySnapshot s = {};
+    s.present = get(Present, 1) != 0;
+    s.externalKnown = has(Online);
+    s.statusKnown = has(Status);
+    const int32_t status = get(Status);             // Linux's POWER_SUPPLY_STATUS: 1 charging, 2 discharging, 3 not charging, 4 full
+    s.external = get(Online) != 0 || status == 1;   // a battery that charges has a charger, whichever of the two ports it is on
+    s.percent = (get(Capacity) + 50) / 100;
+    s.percent = s.percent < 0 ? 0 : s.percent > 100 ? 100 : s.percent;
+    s.charging = s.external && status == 1;
+    s.full = s.external && (status == 4 || s.percent == 100);
+    s.critical = s.externalKnown && !s.external && s.percent <= 2;
+    s.voltageMv = get(Voltage) / 1000;
+    s.currentMa = -(get(Current) / 1000);           // the firmware counts discharge as positive
+    s.temperatureKnown = has(Temperature) && get(Temperature) >= -4000 && get(Temperature) <= 9000;
+    s.temperatureCenti = s.temperatureKnown ? get(Temperature) : 0;
+    s.cycles = get(Cycles) > 0 ? get(Cycles) : 0;
+    auto sane = [](int32_t uah, int32_t otherwise) { return uah >= 5000000 && uah <= 20000000 ? uah / 1000 : otherwise; };
+    s.designMah = sane(get(Design), 9000);
+    s.fullMah = sane(get(Full), s.designMah);
+    s.healthPercent = get(HealthPercent) > 0 && get(HealthPercent) <= 100 ? get(HealthPercent) : (s.fullMah * 100 + s.designMah / 2) / s.designMah;
+    if (s.healthPercent > 100) s.healthPercent = 100;
+    s.remainingMah = get(Counter) > 0 ? get(Counter) / 1000 : s.fullMah * s.percent / 100;
+    if (s.remainingMah > s.fullMah) s.remainingMah = s.fullMah;
+    auto minutes = [](int32_t seconds) { return seconds > 0 && seconds < 100 * 3600 ? seconds / 60 : -1; };
+    s.toEmptyMin = minutes(get(ToEmpty));
+    s.toFullMin = minutes(get(ToFull));
+    if (s.external) {
+        s.adapterFamily = family(get(AdapterType) > 0 ? get(AdapterType) : get(UsbType));
+        s.adapterMv = get(UsbVoltage) > 0 ? get(UsbVoltage) / 1000 : 0;
+        s.adapterMa = (get(UsbCurrentMax) > 0 ? get(UsbCurrentMax) : get(UsbCurrent) > 0 ? get(UsbCurrent) : 0) / 1000;
+        s.adapterWatts = int32_t((int64_t(s.adapterMv) * s.adapterMa + 500000) / 1000000);
+    }
+    return s;
+}
+
+void publish()
+{
+    Battery &b = *gBattery;
+    static BaldurBatterySnapshot last;
+    static uint64_t lastMs;
+    b.complete = false;
+    b.completeMs = baldur_platform_ms();
+    __atomic_store_n(&gTemperature, has(Temperature) && get(Temperature) >= -4000 && get(Temperature) <= 9000 ? get(Temperature) / 10 : -1000,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&gOnline, has(Online) ? get(Online) != 0 : -1, __ATOMIC_RELEASE);
+    if (!has(Capacity)) return;                     // never invent a charge
+    const BaldurBatterySnapshot s = snapshot();
+    const bool ok = baldur_platform_smart_battery_publish(s);
+    const uint64_t now = baldur_platform_ms();
+    const bool same = b.published > 5 && s.percent == last.percent && s.external == last.external && s.charging == last.charging &&
+                      s.full == last.full && now - lastMs < 600000;
+    ++b.published;
+    if (same) return;
+    last = s;
+    lastMs = now;
+    BP_LOG("battery: %d%% %s%s, %d mV %d mA %d.%d C, %d of %d mAh (design %d, %d cycles, health %d%%), charger %d mV %d mA family %#x, "
+           "minutes to empty %d to full %d, %s",
+           s.percent, s.external ? "charger attached" : "on battery", s.full ? ", full" : s.charging ? ", charging" : "", s.voltageMv, s.currentMa,
+           s.temperatureCenti / 100, s.temperatureCenti >= 0 ? s.temperatureCenti / 10 % 10 : -(s.temperatureCenti / 10 % 10), s.remainingMah,
+           s.fullMah, s.designMah, s.cycles, s.healthPercent, s.adapterMv, s.adapterMa, s.adapterFamily, s.toEmptyMin, s.toFullMin,
+           ok ? "published" : "NOT published");
+}
+
+void finish()
+{
+    Battery *b = gBattery;
+    __atomic_store_n(&gTemperature, -1000, __ATOMIC_RELEASE);
+    __atomic_store_n(&gOnline, -1, __ATOMIC_RELEASE);
+    b->smemWindow.close();
+    b->mutexWindow.close();
+    b->ipccWindow.close();
+    gBattery = nullptr;
+    IOFree(b, sizeof(Battery));
+}
+
+void linkThread(void *, wait_result_t)
+{
+    Battery &b = *gBattery;
+    b.at = Fields;
+    if (!attach()) {
+        BP_LOG("battery: off");
+        finish();
+        (void)thread_terminate(current_thread());
+        return;
+    }
+    const uint64_t began = baldur_platform_ms();
+    bool agreed = false, silent = false, blocked = false, stale = false;
+    for (;;) {
+        if (!b.glink.rx.data) {
+            uint32_t bytes = 0;
+            volatile uint8_t *fifo = reinterpret_cast<volatile uint8_t *>(item(kItemTheirFifo, &bytes));
+            if (fifo && bytes >= 64) qcom_glink_set_rx(&b.glink, fifo, bytes);
+        }
+        const int handled = qcom_glink_poll(&b.glink);
+        if (b.glink.broken) {
+            BP_LOG("battery: the SOCCP's FIFO holds no valid message (%d), stopped; %u in, %u out", handled, b.glink.rx_messages,
+                   b.glink.tx_messages);
+            break;
+        }
+        if (const uint32_t state = soccpState(); state & kFatal) {
+            BP_LOG("battery: the SOCCP reports a crash (%#x), stopped", state);
+            break;
+        }
+        const uint64_t age = baldur_platform_ms() - began;
+        if (b.glink.version_agreed && !agreed) {
+            agreed = true;
+            BP_LOG("battery: GLINK version agreed after %llu ms", age);
+        }
+        // The SOCCP opened its channels to the boot loader and may not open them again: then we do.
+        if (agreed && age > kOpenByMs && !b.channel->initiator && !b.channel->remote_open && !b.up) {
+            BP_LOG("battery: the SOCCP did not open %s, opening it", kChannel);
+            b.channel->initiator = 1;
+            b.channel->open_sent = 0;
+        }
+        if (!silent && !b.up && age > 30000) {
+            silent = true;
+            BP_LOG("battery: no channel after 30 s: version %s, FIFO %s, %u in, %u out, others open: %s", agreed ? "agreed" : "not agreed",
+                   b.glink.rx.data ? "there" : "missing", b.glink.rx_messages, b.glink.tx_messages, b.glink.unknown_names);
+        }
+        ask();
+        if (b.complete) publish();
+        const uint64_t now = baldur_platform_ms();
+        if (!blocked && b.blockedMs && now - b.blockedMs > 5000) {
+            blocked = true;
+            BP_LOG("battery: the SOCCP offers no receive buffer, nothing can be asked");
+        }
+        const bool old = b.completeMs && now - b.completeMs > 5 * kRefreshMs;
+        if (old && !stale) {                    // macOS keeps the last readings; the thermal levels must not
+            BP_LOG("battery: no complete readings for %u s (%u requests unanswered)", 5 * kRefreshMs / 1000, b.timeouts);
+            __atomic_store_n(&gTemperature, -1000, __ATOMIC_RELEASE);
+            __atomic_store_n(&gOnline, -1, __ATOMIC_RELEASE);
+        }
+        stale = old;
+        const bool waiting = b.sent || (b.up && b.at < Fields && !blocked) || (!b.up && age < 60000);
+        IOSleep(waiting ? 10 : 250);
+    }
+    finish();
+    (void)thread_terminate(current_thread());
+}
+
+}  // namespace
+
+extern "C" int32_t baldur_platform_battery_temp_deci(void) { return __atomic_load_n(&gTemperature, __ATOMIC_ACQUIRE); }
+extern "C" int baldur_platform_usb_online(void) { return __atomic_load_n(&gOnline, __ATOMIC_ACQUIRE); }
+
+void baldur_platform_battery(uint32_t level)
+{
+    gBattery = static_cast<Battery *>(IOMallocZero(sizeof(Battery)));   // 10 KB: not in the kernel's own data
+    if (!gBattery) return;
+    const bool there = survey();
+    if (there && level >= 2 && baldur_platform_thread(linkThread, "baldur-battery")) return;
+    BP_LOG("battery: %s", level < 2 ? "level 1, only looked" : "off");
+    finish();
+}

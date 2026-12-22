@@ -1,0 +1,153 @@
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+index fb997ce..9fde23a 100644
+--- a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+@@ -208,6 +208,45 @@ STATIC EFI_BLOCK_IO_PROTOCOL  mBlockIo = {
+   RamBlockFlush
+ };
+ 
++//
++// Android boot header v3/v4: the bootloader hands over one initrd that is the vendor_boot ramdisk
++// followed by the boot image ramdisk, so a packed payload in boot.img does not start at
++// linux,initrd-start (Lenovo TB323FU: an 8.8 MB vendor ramdisk comes first). Find the packed
++// header inside the initrd and accept it only when its geometry is consistent.
++//
++STATIC
++UINT64
++FindPackedPayload (
++  IN UINT64  Start,
++  IN UINT64  End
++  )
++{
++  CONST UINT8  *Base = (CONST UINT8 *)(UINTN)Start;
++  UINT64       Size  = End - Start;
++  UINT64       Off;
++
++  for (Off = 0; Off + PACKED_HEADER_SIZE <= Size; Off++) {
++    if ((Base[Off] != 'U') || (CompareMem (Base + Off, "UNXNFAT1", 8) != 0)) {
++      continue;
++    }
++
++    {
++      UINT64  Logical = ReadUnaligned64 ((CONST UINT64 *)(Base + Off + 8));
++      UINT32  Chunk   = ReadUnaligned32 ((CONST UINT32 *)(Base + Off + 16));
++      UINT32  Count   = ReadUnaligned32 ((CONST UINT32 *)(Base + Off + 20));
++
++      if ((Chunk == PACKED_CHUNK_SIZE) && (Logical != 0) && (Logical <= 1024ULL * 1024 * 1024) &&
++          ((Logical % RAM_BLOCK_SIZE) == 0) && (Count == (Logical + PACKED_CHUNK_SIZE - 1) / PACKED_CHUNK_SIZE) &&
++          ((UINT64)PACKED_HEADER_SIZE + (UINT64)Count * 8 <= Size - Off))
++      {
++        return Start + Off;
++      }
++    }
++  }
++
++  return 0;
++}
++
+ STATIC
+ VOID
+ PublishInitrd (
+@@ -224,7 +263,15 @@ PublishInitrd (
+   UINT64      End;
+   EFI_HANDLE  Handle;
+ 
+-  CONST UINT64 *Mailbox = (CONST UINT64 *)(UINTN)0xA70FF000ULL;
++  //
++  // TB323FU: the BootShim writes {"UNXNRDK1", start, size} at 0xC6800010 (FD_Reserved) for a payload
++  // embedded after BootShim + FD, because this ABL hands over the init_boot ramdisk instead of ours.
++  //
++  CONST UINT64 *Mailbox = (CONST UINT64 *)(UINTN)0xC6800010ULL;
++
++  if (Mailbox[0] != 0x314B44524E584E55ULL) {
++    Mailbox = (CONST UINT64 *)(UINTN)0xA70FF000ULL;
++  }
+ 
+   if ((Mailbox[0] == 0x314B44524E584E55ULL) && (Mailbox[1] != 0) &&
+       (Mailbox[2] >= PACKED_HEADER_SIZE) && (Mailbox[2] <= 256ULL * 1024 * 1024) &&
+@@ -253,6 +300,18 @@ PublishInitrd (
+     return;
+   }
+ 
++  DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: initrd 0x%lx-0x%lx (%lu bytes)\n", Start, End, End - Start));
++  if (CompareMem ((CONST VOID *)(UINTN)Start, "UNXNFAT1", 8) != 0) {
++    UINT64  Found = FindPackedPayload (Start, End);
++
++    if (Found != 0) {
++      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: packed payload at +0x%lx (after the vendor ramdisk)\n", Found - Start));
++      Start = Found;
++    } else {
++      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no UNXNFAT1 payload inside the initrd\n"));
++    }
++  }
++
+   mRamBase = (UINT8 *)(UINTN)Start;
+   mSourceBytes = (UINTN)(End - Start);
+   mLogicalBytes = End - Start;
+@@ -323,7 +382,7 @@ PublishInitrd (
+ 
+ EFI_STATUS
+ EFIAPI
+-UniXNURamDiskDxeEntry (
++RamDiskEntryWork (
+   IN EFI_HANDLE        ImageHandle,
+   IN EFI_SYSTEM_TABLE  *SystemTable
+   )
+@@ -332,16 +391,28 @@ UniXNURamDiskDxeEntry (
+   UINT64             Dtb;
+ 
+   Hob = GetFirstGuidHob (&mEntryArgHobGuid);
+-  if (Hob == NULL) {
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB\n"));
+-    return EFI_SUCCESS;
+-  }
++  if (Hob != NULL) {
++    if (GET_GUID_HOB_DATA_SIZE (Hob) < sizeof (UINT64)) {
++      return EFI_COMPROMISED_DATA;
++    }
+ 
+-  if (GET_GUID_HOB_DATA_SIZE (Hob) < sizeof (UINT64)) {
+-    return EFI_COMPROMISED_DATA;
++    Dtb = ReadUnaligned64 ((CONST UINT64 *)GET_GUID_HOB_DATA (Hob));
++  } else {
++    //
++    // The stock Silicium SEC drops x0 and builds no entry-argument HOB. A BootShim that keeps it
++    // leaves {"UNXNDTB0", x0} at the start of FD_Reserved (TB323FU: 0xC6800000, BsData).
++    //
++    CONST UINT64  *ShimMailbox = (CONST UINT64 *)(UINTN)0xC6800000ULL;
++
++    if (ShimMailbox[0] != 0x304254444E584E55ULL) {
++      DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB and no BootShim DTB mailbox\n"));
++      return EFI_SUCCESS;
++    }
++
++    Dtb = ShimMailbox[1];
++    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 0x%lx from the BootShim mailbox\n", Dtb));
+   }
+ 
+-  Dtb = ReadUnaligned64 ((CONST UINT64 *)GET_GUID_HOB_DATA (Hob));
+   if ((Dtb == 0) || ((Dtb & 3) != 0) || (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0)) {
+     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 0x%lx is not a device tree\n", Dtb));
+     return EFI_SUCCESS;
+@@ -352,3 +423,21 @@ UniXNURamDiskDxeEntry (
+   PublishInitrd ((VOID *)(UINTN)Dtb);
+   return EFI_SUCCESS;
+ }
++
++//
++// TB323FU: mark where the driver's report starts and ends on the screen.
++//
++EFI_STATUS
++EFIAPI
++UniXNURamDiskDxeEntry (
++  IN EFI_HANDLE        ImageHandle,
++  IN EFI_SYSTEM_TABLE  *SystemTable
++  )
++{
++  EFI_STATUS  Status;
++
++  DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: ===== start =====\n"));
++  Status = RamDiskEntryWork (ImageHandle, SystemTable);
++  DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: ===== done (%r) =====\n", Status));
++  return Status;
++}

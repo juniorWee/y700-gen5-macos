@@ -1,0 +1,56 @@
+diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
+index 4d20855..ab8ef71 100644
+--- a/BootShim/BootShim.S
++++ b/BootShim/BootShim.S
+@@ -7,7 +7,7 @@ _StackBase:
+   .quad FD_BASE         /* Text Offset */
+ 
+ _StackSize:
+-  .quad FD_SIZE         /* Image Size */
++  .quad (_Payload - _Head) + FD_SIZE  /* Image Size: shim + FD (UniXNU bootimg check; iceland boots this on SM8850 ABL) */
+   .quad 0               /* Flags */
+   .quad 0               /* Reserved */
+   .quad 0               /* Reserved */
+@@ -17,6 +17,42 @@ _StackSize:
+ #endif
+ 
+ _Start:
++  /*
++   * TB323FU / UniXNU: keep the bootloader's x0 (the flattened device tree with linux,initrd-*)
++   * for UniXNURamDiskDxe. The Silicium SEC drops x0 and never builds the entry-argument HOB, so
++   * the shim leaves {"UNXNDTB0", x0} at the start of FD_Reserved (0xC6800000, BsData that nothing
++   * else uses). MMU and caches are off here; movz/movk keep the shim free of a literal pool.
++   */
++  movz  x7, #0xC680, lsl #16
++  movz  x8, #0x4E55
++  movk  x8, #0x4E58, lsl #16
++  movk  x8, #0x5444, lsl #32
++  movk  x8, #0x3042, lsl #48
++  stp   x8, x0, [x7]
++
++  /*
++   * Embedded payload (bootimg embed_ramdisk_in_kernel): the builder appends the UNXNFAT1 payload after
++   * the FD and widens Image Size to cover it. Leave {"UNXNRDK1", start, size} at 0xC6800010 so
++   * UniXNURamDiskDxe finds it; this ABL hands over the init_boot ramdisk, not the boot.img one.
++   */
++  stp   xzr, xzr, [x7, #16]     /* clear a stale mailbox left in RAM by an earlier boot */
++  adr   x9, _Head
++  ldr   x10, [x9, #16]          /* Image Size, widened by the builder */
++  adr   x11, _Payload
++  sub   x12, x11, x9            /* shim bytes */
++  movz  x13, #(FD_SIZE >> 16), lsl #16
++  add   x12, x12, x13           /* shim + FD */
++  subs  x10, x10, x12           /* payload bytes */
++  b.ls  1f                      /* nothing embedded */
++  add   x11, x11, x13           /* payload start = _Payload + FD_SIZE */
++  movz  x8, #0x4E55
++  movk  x8, #0x4E58, lsl #16
++  movk  x8, #0x4452, lsl #32
++  movk  x8, #0x314B, lsl #48    /* "UNXNRDK1" */
++  stp   x8, x11, [x7, #16]
++  str   x10, [x7, #32]
++1:
++
+   mov   x4, x1
+   ldr   x5, =FD_BASE
+   cmp   x4, x5

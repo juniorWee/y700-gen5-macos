@@ -1,0 +1,89 @@
+# From minghangfeng-maker/y700g5-macos 0013 and 0015: start the board services after storage, accept NativeSoftMetal.bundle, stderr-log=1 mirrors WindowServer and loginwindow stderr.
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -798,6 +798,10 @@
+ 	extern void native_source_storage_start(void) __attribute__((weak_import));
+ 	if (&native_source_storage_start)
+ 		native_source_storage_start();
++	/* Board services after storage: AppleKeyStore, IOAESAccelerator, software GPU, GOP display. */
++	extern void native_baldur_services_start(void) __attribute__((weak_import));
++	if (&native_baldur_services_start)
++		native_baldur_services_start();
+ #if DEVELOPMENT || DEBUG
+ 	native_apfs_load_probe();
+ 	native_mobile_graphics_load_probe();
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9909,6 +9909,11 @@
+ 	native_gpu_addon_stage = 1;
+ 	native_gpu_addon_status = vnode_lookup("/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist", 0, &probe,
+ 	    vfs_context_current());
++	if (native_gpu_addon_status) {
++		/* The CPU renderer ships NativeSoftMetal.bundle instead of NativeAdrenoMetal.bundle. */
++		native_gpu_addon_status = vnode_lookup("/Library/GPUBundles/NativeSoftMetal.bundle/Contents/Info.plist", 0, &probe,
++		    vfs_context_current());
++	}
+ 	if (!native_gpu_addon_status) {
+ 		vnode_put(probe);
+ 		native_gpu_addon_stage = 5;
+diff --git a/bsd/kern/sys_generic.c b/bsd/kern/sys_generic.c
+--- a/bsd/kern/sys_generic.c
++++ b/bsd/kern/sys_generic.c
+@@ -73,6 +73,7 @@
+  */
+ 
+ #include <sys/param.h>
++#include <pexpert/pexpert.h>
+ #include <sys/systm.h>
+ #include <sys/filedesc.h>
+ #include <sys/ioctl.h>
+@@ -700,6 +701,47 @@
+ int
+ write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *retval)
+ {
++	{
++		static int stderr_log = -1;
++		if (stderr_log < 0) {
++			int v = 0;
++			PE_parse_boot_argn("stderr-log", &v, sizeof(v));
++			stderr_log = v;
++		}
++		if (stderr_log > 0 && uap->nbyte > 0 &&
++		    ((stderr_log >= 2 && (uap->fd == 1 || uap->fd == 2)) ||
++		     (stderr_log == 1 && uap->fd == 2 &&
++		      (strcmp(p->p_comm, "WindowServer") == 0 ||
++		       strcmp(p->p_comm, "loginwindow") == 0)))) {
++			char line[201];
++			size_t total = uap->nbyte < 4096 ? (size_t)uap->nbyte : 4096;
++			size_t done = 0;
++			size_t used = 0;
++			while (done < total) {
++				char chunk[256];
++				size_t n = total - done < sizeof(chunk) ? total - done : sizeof(chunk);
++				if (copyin(uap->cbuf + done, chunk, n) != 0) {
++					break;
++				}
++				for (size_t i = 0; i < n; i++) {
++					bool end = (chunk[i] == '\n' || chunk[i] == '\r');
++					if (!end) {
++						line[used++] = (chunk[i] >= 0x20 && chunk[i] < 0x7f) ? chunk[i] : ' ';
++					}
++					if ((end && used) || used == sizeof(line) - 1) {
++						line[used] = '\0';
++						printf("fd%d: pid %d %s: %s\n", uap->fd, proc_getpid(p), p->p_comm, line);
++						used = 0;
++					}
++				}
++				done += n;
++			}
++			if (used) {
++				line[used] = '\0';
++				printf("fd%d: pid %d %s: %s\n", uap->fd, proc_getpid(p), p->p_comm, line);
++			}
++		}
++	}
+ 	return write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,
+ 	           NULL, retval);
+ }

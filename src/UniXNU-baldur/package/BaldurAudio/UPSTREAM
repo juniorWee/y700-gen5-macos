@@ -1,0 +1,33 @@
+Sound for the two built-in speakers of the TB323FU (baldur, SM8850P) under macOS 27.3. Nothing of it has run on the tablet yet.
+
+ixame/wuji a265cd91e8c7 (BSD-2-Clause-Patent; Legion Y700 TB324ZC, the same SoC, DSP and I2S wiring, there under iPadOS with two AW88480)
+    package/WujiAudio.cpp -> BaldurAudio.cpp (link, graphs, power-up ladder, stream)
+    package/WujiAudioReach.c, .h -> BaldurAudioReach.c, .h (packets unchanged byte for byte, functions renamed)
+    package/WujiAudioI2c.c -> BaldurAudioI2c.cpp; package/WujiAudioAmp.c -> the phases of BaldurAudioAmp.c
+    package/WujiAudioPas.c -> bus vote, rail level and wait queue in BaldurAudioPas.cpp
+zhangxucheng018/UniXNU-iceland ed9dc17c91cf, package/audio (BSD-2-Clause-Patent; the same SoC under macOS)
+    IcelandAdspProbe.cpp -> BaldurAudioPas.cpp; IcelandAdspFirmware.c -> BaldurAudioFirmware.c, .h
+    IcelandAudioProbe.cpp -> the high-pass in BaldurAudioFilter.h, the lead of the audio server
+UniXNU/UniXNU-sheng 358df514adf2 (BSD-2-Clause-Patent), where both of them come from
+    package/ShengAudioService.cpp, hal/ShengAudioPlugIn.c, hal/Info.plist changed; package/ShengAudioClient.h, hal/ShengAudioVolume.h unchanged
+    scripts/build-sheng-audio-hal.py -> the second half of scripts/build-baldur-audio.py
+    package/ShengAudioAbi.h and the helpers in package/BaldurQcom are used where they are
+Facts only, no code
+    Awinic's aw882xx driver as in joonhoekim/tb323fu-linux 26d6c9172850 (GPL-2.0): registers and order of the AW88461, layout of the
+    parameter file; the same repository's device tree and notes: port, data line and slot width of this tablet's speakers
+    Linux gcc-kaanapali.c, qcom_q6v5_pas.c, qcom_scm-smc.c (GPL-2.0): clock vote bits, order of the start, wait queue answers
+    This tablet under Android: device tree, the amplifiers' registers while music played, the files of the modem partition
+Private, never in this folder: aw882xx_acf.bin (Awinic/Lenovo), which the build links in from local/audio-fw.
+
+Different here
+    Two AW88461 (iceland: six TFA9866): other registers, the tablet's own parameter file read and verified on every register, a floor under
+    the attenuation, both amplifiers or none, reset after any fault until the next boot.
+    Firmware from the active slot's modem partition, found through the partition table; no file system path.
+    Everything runs in one thread; every wait ends; nothing panics; what was voted before the DSP runs is taken back after a failure.
+    The service appears when the speakers can play, not before. The plug-in waits for it, so without sound macOS has no speaker.
+    No microphone, no headphones, no equaliser, no gain.
+Two faults of the original stream that are fixed here
+    After a jump of the time line, frames nobody took stayed in the ring and came back 1.4 s later as an echo.
+    Buffers were chosen by period number: after such a jump one that the DSP still had to play could be overwritten.
+
+Tests on the Mac: tests/run.sh. Licence: BSD-2-Clause-Patent, see LICENSE.

@@ -1,0 +1,63 @@
+baldur: a second boot argument line, the string property baldur-boot-args of /chosen in the Apple device tree.
+
+DarwinBoot refuses a boot line above 1000 bytes and this board's is almost full. Only the board's own drivers use the
+second line; user space (kern.bootargs) sees the first one, as before.
+
+diff --git a/pexpert/gen/bootargs.c b/pexpert/gen/bootargs.c
+--- a/pexpert/gen/bootargs.c
++++ b/pexpert/gen/bootargs.c
+@@ -186,6 +186,34 @@
+ 	}
+ 
+ 	return arg_found;
++}
++
++/*
++ * baldur: the boot line is full (1000 bytes), so the board's own drivers get their arguments in a second one, the
++ * string property baldur-boot-args of /chosen. An argument of the boot line itself wins.
++ */
++static char *
++baldur_more_boot_args(void)
++{
++	static char none[1];
++	static char *more;      /* in the device tree, which stays mapped */
++
++	if (more == NULL) {
++		DTEntry chosen;
++		void const *value = NULL;
++		unsigned int size = 0;
++
++		if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess) {
++			return none;    /* asked before the device tree is there: look again next time */
++		}
++		if (SecureDTGetProperty(chosen, "baldur-boot-args", &value, &size) == kSuccess && size > 1 &&
++		    ((const char *)value)[size - 1] == '\0') {
++			more = (char *)(uintptr_t)value;
++		} else {
++			more = none;
++		}
++	}
++	return more;
+ }
+ 
+ boolean_t
+@@ -194,7 +222,8 @@
+ 	void            *arg_ptr,
+ 	int                     max_len)
+ {
+-	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, max_len, FALSE);
++	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, max_len, FALSE) ||
++	       PE_parse_boot_argn_internal(baldur_more_boot_args(), arg_string, arg_ptr, max_len, FALSE);
+ }
+ 
+ boolean_t
+@@ -214,7 +243,8 @@
+ 	char            *arg_ptr,
+ 	int                     strlen)
+ {
+-	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, strlen, TRUE);
++	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, strlen, TRUE) ||
++	       PE_parse_boot_argn_internal(baldur_more_boot_args(), arg_string, arg_ptr, strlen, TRUE);
+ }
+ 
+ #if defined(CONFIG_XNUPOST)

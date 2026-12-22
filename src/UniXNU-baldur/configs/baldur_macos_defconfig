@@ -1,0 +1,31 @@
+# TB323FU (baldur), copied from wuji_macos_defconfig.
+# Kernel configuration for macos-27.3-26C5035r (arm64e, xnu-12377): CONFIG_XNU_<NAME> becomes
+# XNU_<NAME> for the kernel build script. Minimal set for the first compile; chained fixups are
+# the arm64e standard (as in sheng_macos_defconfig).
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+# M2 storage: sheng's macOS source-storage stack (ShengUfs, ported to SM8850 by patches/shengufs).
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/sheng-source-storage/libShengSourceStorage.a -Wl,-force_load,{tree}/build/baldur-macos27-services/libBaldurMacos27Services.a -Wl,-force_load,{tree}/build/baldur-gop-display/libBaldurGopDisplay.a -Wl,-force_load,{tree}/build/baldur-touch/libBaldurTouch.a -Wl,-force_load,{tree}/build/baldur-clock/libBaldurClock.a -Wl,-force_load,{tree}/build/baldur-backlight/libBaldurBacklight.a -Wl,-force_load,{tree}/build/baldur-qcom/libBaldurQcom.a -Wl,-force_load,{tree}/build/baldur-platform/libBaldurPlatform.a -Wl,-force_load,{tree}/build/baldur-wifi/libBaldurWifi.a -Wl,-force_load,{tree}/build/baldur-usb/libBaldurUsb.a -Wl,-force_load,{tree}/build/baldur-audio/libBaldurAudio.a"
+CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"
+CONFIG_XNU_SOURCE_STORAGE=y
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+CONFIG_XNU_NATIVE_RAM_BLOCK=y
+CONFIG_XNU_OWNER_CACHE_MOUNT=y
+CONFIG_XNU_OWNER_CACHE_STARTUP=y
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+# Needs the Data seed (scripts/make-macos-data-seed.py, run with sudo): pass it with --data-ramdisk.
+CONFIG_XNU_OWNER_DATA_MOUNT=y
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="79157BD4-6A8C-45D6-A0EB-11FEA89BDE46"
+# GPU stage pending.
+# CONFIG_XNU_NATIVE_ADRENO is not set
+# The macOS owner-open patches reference the owner-root globals even without the storage stack;
+# device patch 0003 supplies them as inert globals while AUDIT/TRUST stay off for the minimal build.
+# Adreno 840 kernel driver (build-baldur-adreno840.py)
+CONFIG_XNU_NATIVE_ADRENO=y

@@ -1,0 +1,26 @@
+# Everything that belongs to one tablet, to one person or to somebody else. Never commit it.
+/local/
+/images/
+/logs/
+/hwinfo/
+/ref/
+/work/
+/toolchain/
+/venv/
+/src/*
+!/src/UniXNU-baldur/
+PinnedExtentsTable.h
+*.img
+*.bin
+*.elf
+*.mbn
+*.fw
+*.ipsw
+*.pem
+*.key
+autologin.json
+unique_chip_id
+tools/pinfile
+.DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,317 @@
+Changes to https://github.com/UniXNU/ShengUfs at 31f953f472bc6c06a0483585583283a7fb3ff2ce
+
+diff --git a/NativeUfs.cpp b/NativeUfs.cpp
+index f40f0a9..270a326 100644
+--- a/NativeUfs.cpp
++++ b/NativeUfs.cpp
+@@ -471,7 +471,7 @@ static unsigned gExtraBank;
+ static void smmuBypassStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &keep, uint32_t *report,
+                               uint64_t dma, uint64_t bytes, unsigned startFromTop = 0)
+ {
+-  uintptr_t smmu = mapPhys (0x15000000ULL, 0xd0000, keep);
++  uintptr_t smmu = mapPhys (0x15000000ULL, 0x100000, keep);   // SM8850 apps_smmu: 1 MiB
+   if (!smmu) {
+     panic ("NATIVE_UFS smmu: map failed");
+   }
+@@ -945,14 +945,14 @@ void NativeUfs::inspectSmmu (void)
+ void NativeUfs::inspectContextBanks (void)
+ {
+   OSSharedPtr<IOMemoryMap> map;
+-  uintptr_t smmu = mapPhys (0x15000000ULL, 0xd0000, map);
++  uintptr_t smmu = mapPhys (0x15000000ULL, 0x100000, map);
+   if (!smmu) {
+     panic ("NATIVE_UFS cb: map failed");
+   }
+   uint32_t idr1 = read32 (smmu, 0x24);
+   unsigned numCb = idr1 & 0xff;
+   unsigned globalPages = 1U << (((idr1 >> 28) & 7) + 1);
+-  if (globalPages > 128 || numCb > 128 || (globalPages + numCb) * 0x1000 > 0xd0000) {
++  if (globalPages > 128 || numCb > 128 || (globalPages + numCb) * 0x1000 > 0x100000) {
+     panic ("NATIVE_UFS cb: unexpected geometry idr1=%08x", idr1);
+   }
+   unsigned cbarZero = 0, sctlrZero = 0, mSet = 0, bothZero = 0;
+@@ -1093,8 +1093,35 @@ static bool hostInterruptMode (void);
+ static void hostWaitCompletion (unsigned slot, uint32_t seen, uint64_t started);
+ static void hostWaitDone (uint64_t started);
+ static uint64_t hostDmaAddress (const void *va);
++#include "PinnedMap.h"
+ #include "RootCommands.h"
+ 
++// baldur: result of the HIBERN8 exit (bits 0-7 UIC result code, 0x100 UCCS seen, 0x200 UHXS seen, 0x400 UCRDY was clear,
++// bits 16-18 HCS.UPMCRS after), shown in the storage diagnostics.
++extern "C" { volatile uint32_t native_ufs_h8_exit = 0xffffffffU; }
++static uint32_t hostHibern8Exit (void)
++{
++  constexpr uint32_t kUccs = 1U << 10, kUhxs = 1U << 5, kUcrdy = 1U << 3;
++  uint32_t result = 0;
++  for (unsigned i = 0; i < 1000 && !(read32 (gHost.hc, 0x30) & kUcrdy); ++i) IODelay (100);
++  if (!(read32 (gHost.hc, 0x30) & kUcrdy)) result |= 0x400;
++  hostWrite (0x20, kUccs | kUhxs);
++  hostWrite (0x94, 0); hostWrite (0x98, 0); hostWrite (0x9c, 0);
++  hostWrite (0x90, 0x18);                                   // UICCMD: DME_HIBERNATE_EXIT
++  for (unsigned i = 0; i < 20000 && !(read32 (gHost.hc, 0x20) & kUccs); ++i) IODelay (50);   // up to 1 s
++  if (read32 (gHost.hc, 0x20) & kUccs) {
++    result |= 0x100 | (read32 (gHost.hc, 0x98) & 0xffU);
++    hostWrite (0x20, kUccs);
++    if (!(result & 0xff)) {
++      for (unsigned i = 0; i < 20000 && !(read32 (gHost.hc, 0x20) & kUhxs); ++i) IODelay (50);
++      if (read32 (gHost.hc, 0x20) & kUhxs) { result |= 0x200; hostWrite (0x20, kUhxs); }
++    }
++  }
++  result |= ((read32 (gHost.hc, 0x30) >> 8) & 7U) << 16;
++  IOLog ("NativeUfs: HIBERN8 exit result %08x\n", result);
++  return result;
++}
++
+ // ---- Completion interrupt ------------------------------------------------------------------------------------------
+ // The controller's interrupt (GIC SPI 265, level) with only UTRCS enabled (IE bit 0), as in UFSHCI's legacy doorbell mode under Linux
+ // ufshcd. The handler clears UTRCS, then, like ufshcd's completion of the requests whose doorbell bits cleared, finds the outstanding
+@@ -1832,6 +1859,11 @@ static bool hostBringUp (const char **why)
+   }
+   hostSlotsUpgrade (regionSlots, entries, wide, !ufsCoherenceWanted ());
+   if (!hostStartQueue (why)) return false;
++  // SM8850 (wuji/pudding, proven): the bootloader leaves the UniPro link in HIBERN8, so no request ever completes.
++  // DME_HIBERNATE_EXIT as Linux's ufshcd_uic_hibern8_exit: wait for UCCS (UIC command done), then UHXS (exit done).
++  // A link that was already active answers with a non-zero result code; that is logged and is not a failure.
++  gRootDiagnostic.stage = "HIBERN8 exit";
++  native_ufs_h8_exit = hostHibern8Exit ();
+   gRootDiagnostic.stage = "NOP OUT";
+   // NOP OUT proves the transport before touching the SCSI layer.
+   if (hostNop () != kIOReturnSuccess) {
+@@ -2576,6 +2608,12 @@ static void rootDiagnosticFailure (const char *reason)
+   gRootDiagnostic.failures = native_ufs_block_failures;
+   formatUfsRootDiagnostics (gRootDiagnosticText, sizeof (gRootDiagnosticText), gRootDiagnostic, reason);
+   strlcat (gRootDiagnosticText, gRootMediaText, sizeof (gRootDiagnosticText));
++  {
++    char extra[128];
++    snprintf (extra, sizeof (extra), "\nbaldur: h8=%08x pinned base=%llu reads=%llu splits=%llu\n", native_ufs_h8_exit,
++              gPinnedBase, native_ufs_pinned_reads, native_ufs_pinned_splits);
++    strlcat (gRootDiagnosticText, extra, sizeof (gRootDiagnosticText));
++  }
+   panic ("%s", gRootDiagnosticText);
+ }
+ 
+@@ -3537,7 +3575,8 @@ bool NativeUfs::startRoot (IOService *provider)
+     IOFree (layout, sizeof (RootLayout));
+     return false;
+   }
+-  gStoreGeometry = { true, layout->userdataFirst, layout->userdataLast, layout->imageBytes, layout->gptEntriesLba,
++  // baldur: the store and log windows are cut from the pinned file (its virtual range), not from userdata.
++  gStoreGeometry = { true, layout->userdataFirst, gPinnedBase ? pinnedVirtualLast () : layout->userdataLast, layout->imageBytes, layout->gptEntriesLba,
+                      layout->gptHeaderCrc, layout->gptEntriesCrc, layout->gptEntryCount };
+   gRootObjects = layout->objects;
+   for (unsigned i = 0; i < layout->objects; ++i) gRootObject[i] = layout->object[i];
+diff --git a/RootCommands.h b/RootCommands.h
+index 565c864..a66b1b6 100644
+--- a/RootCommands.h
++++ b/RootCommands.h
+@@ -516,7 +516,7 @@ static unsigned hostBuildPrds (const void *buffer, uint64_t bytes, UfsPrd *prd)
+ 
+ // Read `blocks` 4096-byte blocks of LUN `lun` starting at `lba` into dst: one command of up to kXferMax straight into dst when it
+ // qualifies for zero copy, else commands of up to kDataMax through the slot's data area.
+-static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst)
++static IOReturn hostRead4kRaw (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst)
+ {
+   if (!gHost.ready || !dst || !blocks || lba > 0xffffffffULL - (blocks - 1)) {
+     return kIOReturnBadArgument;
+@@ -528,7 +528,7 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
+     const uint32_t step = blocks > kXferMax / 4096 ? kXferMax / 4096 : kDataMax / 4096;
+     for (uint32_t done = 0; done < blocks; done += step) {
+       const uint32_t chunk = blocks - done > step ? step : blocks - done;
+-      IOReturn status = hostRead4k (lun, lba + done, chunk, static_cast<uint8_t *> (dst) + uint64_t (done) * 4096);
++      IOReturn status = hostRead4kRaw (lun, lba + done, chunk, static_cast<uint8_t *> (dst) + uint64_t (done) * 4096);
+       if (status != kIOReturnSuccess) return status;
+     }
+     return kIOReturnSuccess;
+@@ -552,6 +552,24 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
+   return status;
+ }
+ 
++// baldur: reads of the root image go through the pinned-file map (PinnedMap.h), split at extent boundaries.
++static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst)
++{
++  uint64_t real;
++  uint32_t run;
++  if (lun != 0 || !gPinnedBase || !pinnedMapLookup (lba, blocks, &real, &run)) return hostRead4kRaw (lun, lba, blocks, dst);
++  __atomic_fetch_add (&native_ufs_pinned_reads, 1, __ATOMIC_RELAXED);
++  uint8_t *out = static_cast<uint8_t *> (dst);
++  while (blocks) {
++    if (!pinnedMapLookup (lba, blocks, &real, &run)) return hostRead4kRaw (lun, lba, blocks, out);
++    if (run < blocks) __atomic_fetch_add (&native_ufs_pinned_splits, 1, __ATOMIC_RELAXED);
++    const IOReturn status = hostRead4kRaw (lun, real, run, out);
++    if (status != kIOReturnSuccess) return status;
++    lba += run; blocks -= run; out += uint64_t (run) * 4096;
++  }
++  return kIOReturnSuccess;
++}
++
+ // A pooled slot only when one is free now: never waits, never in a panic. A caller that already holds slots must not queue behind takers
+ // that may be waiting for those very slots.
+ static bool hostSlotTryTake (UfsSlot *slot, bool *pooled)
+@@ -582,6 +600,14 @@ static IOReturn hostReadRuns (uint8_t lun, const UfsReadRun *runs, unsigned coun
+   for (unsigned i = 0; i < count; ++i) {
+     if (!runs[i].dst || !runs[i].blocks || runs[i].lba > 0xffffffffULL - (runs[i].blocks - 1)) return kIOReturnBadArgument;
+   }
++  if (gPinnedBase && lun == 0) {
++    // baldur: the pipelined path addresses LBAs directly; with the pinned-file map each run goes through hostRead4k.
++    for (unsigned i = 0; i < count; ++i) {
++      const IOReturn status = hostRead4k (lun, runs[i].lba, runs[i].blocks, runs[i].dst);
++      if (status != kIOReturnSuccess) return status;
++    }
++    return kIOReturnSuccess;
++  }
+   IOReturn result = kIOReturnSuccess;
+   UfsPrd prd[kMaxPrds];
+   for (unsigned base = 0; base < count; base += kReadPipe) {
+@@ -636,6 +662,9 @@ static uint64_t gStoreFirst = 0, gStoreBlocks = 0, gLogFirst = 0, gLogBlocks = 0
+ 
+ static bool hostLogOpen (uint64_t first, uint64_t blocks)
+ {
++  // baldur: userdata is Android's F2FS; a window may only lie inside the pinned file (its virtual range), whose writes
++  // hostWrite4k sends to the file's own blocks.
++  if (gPinnedBase && !pinnedVirtualContains (first, blocks)) return false;
+   if (gLogOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
+   if (gStoreOpen && first < gStoreFirst + gStoreBlocks && gStoreFirst < first + blocks) return false;
+   gLogFirst = first;
+@@ -652,6 +681,9 @@ static bool hostInWindow (uint64_t lba, uint32_t blocks)
+ 
+ static bool hostStoreOpen (uint64_t first, uint64_t blocks)
+ {
++  // baldur: userdata is Android's F2FS; a window may only lie inside the pinned file (its virtual range), whose writes
++  // hostWrite4k sends to the file's own blocks.
++  if (gPinnedBase && !pinnedVirtualContains (first, blocks)) return false;
+   if (gStoreOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
+   if (gLogOpen && first < gLogFirst + gLogBlocks && gLogFirst < first + blocks) return false;
+   gStoreFirst = first;
+@@ -661,17 +693,39 @@ static bool hostStoreOpen (uint64_t first, uint64_t blocks)
+ }
+ 
+ // WRITE(10) of `blocks` 4096-byte blocks from src to lba on LUN 0; the range must lie inside one open window.
++// baldur: with the pinned map on, windows are virtual; hostWrite4k checks the window, then hostWrite4kRaw gets real LBAs, each run
++// inside one extent of the pinned file and inside userdata.
++static IOReturn hostWrite4kRaw (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua);
+ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua = false)
+ {
+   if (!gHost.ready || !src || !blocks || blocks > kXferMax / 4096 || lun != 0 || !hostInWindow (lba, blocks)) {
+     return kIOReturnBadArgument;
+   }
++  if (!gPinnedBase) return hostWrite4kRaw (lun, lba, blocks, src, fua);
++  if (!pinnedVirtualContains (lba, blocks)) return kIOReturnBadArgument;
++  uint32_t done = 0;
++  while (done < blocks) {
++    uint64_t real = 0;
++    uint32_t run = 0;
++    if (!pinnedMapLookup (lba + done, blocks - done, &real, &run) || !run) return kIOReturnBadArgument;
++    if (real < gPinnedBase || real > gPinnedPartLast || run > gPinnedPartLast - real + 1) return kIOReturnBadArgument;
++    if (run < blocks - done) __atomic_fetch_add (&native_ufs_pinned_splits, 1, __ATOMIC_RELAXED);
++    const IOReturn status = hostWrite4kRaw (lun, real, run, static_cast<const uint8_t *> (src) + uint64_t (done) * 4096, fua);
++    if (status != kIOReturnSuccess) return status;
++    done += run;
++  }
++  return kIOReturnSuccess;
++}
++static IOReturn hostWrite4kRaw (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua)
++{
++  if (!gHost.ready || !src || !blocks || blocks > kXferMax / 4096 || lun != 0) return kIOReturnBadArgument;
++  if (!gPinnedBase && !hostInWindow (lba, blocks)) return kIOReturnBadArgument;
+   UfsPrd prd[kMaxPrds];
+   const unsigned prds = hostBuildPrds (src, uint64_t (blocks) * 4096, prd);
+   if (!prds && blocks > kDataMax / 4096) {
+     for (uint32_t done = 0; done < blocks; done += kDataMax / 4096) {
+       const uint32_t chunk = blocks - done > kDataMax / 4096 ? kDataMax / 4096 : blocks - done;
+-      IOReturn status = hostWrite4k (lun, lba + done, chunk, static_cast<const uint8_t *> (src) + uint64_t (done) * 4096, fua);
++      IOReturn status = hostWrite4kRaw (lun, lba + done, chunk, static_cast<const uint8_t *> (src) + uint64_t (done) * 4096, fua);
+       if (status != kIOReturnSuccess) return status;
+     }
+     return kIOReturnSuccess;
+diff --git a/RootLayout.h b/RootLayout.h
+index 82851d6..476eb42 100644
+--- a/RootLayout.h
++++ b/RootLayout.h
+@@ -145,6 +145,12 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+   }
+   gRootDiagnostic.first = layout->userdataFirst;
+   gRootDiagnostic.last = layout->userdataLast;
++  gRootDiagnostic.stage = "pinned image map";
++  // baldur: the image is a pinned file inside userdata; its block 0 stands in for the partition's first block.
++  if (!pinnedMapEnable (layout->userdataFirst, layout->userdataLast)) {
++    *why = "pinned image map does not fit userdata";
++    return false;
++  }
+   gRootDiagnostic.stage = "root manifest";
+   // First block of the partition: manifest if the root image was flashed, ext4 otherwise.
+   if (hostRead4k (0, layout->userdataFirst, 1, gScratch) != kIOReturnSuccess) {
+diff --git a/SmmuTakeover.h b/SmmuTakeover.h
+index e73cc19..001a351 100644
+--- a/SmmuTakeover.h
++++ b/SmmuTakeover.h
+@@ -39,7 +39,7 @@ static UfsSmmuPlan planUfsSmmuBank(uint16_t stream, uint64_t dma, uint64_t bytes
+   unsigned banks = idr1 & 255;
+   p.pages = 1U << (((idr1 >> 28) & 7) + 1);
+   if ((idr1 >> 31) || !count || p.pages > 128 || banks < 2 || banks > 128 ||
+-      (p.pages + banks) * 4096 > 0xd0000) {
++      (p.pages + banks) * 4096 > 0x100000) {
+     p.error = "unsupported SMMU geometry"; return p;
+   }
+   if (count > 128) count = 128; // Firmware's reliably accessible groups only.
+diff --git a/PinnedMap.h b/PinnedMap.h
+new file mode 100644
+index 0000000..fdf2574
+--- /dev/null
++++ b/PinnedMap.h
+@@ -0,0 +1,55 @@
++#pragma once
++// baldur (SM8850, dual-boot with Android): the root image is not raw at the start of userdata but inside a pinned
++// F2FS file whose blocks were written raw (Android's FBE and metadata encryption never see them). The driver keeps
++// addressing the image as if it began at userdataFirst; this map turns such a LUN 0 block into the file's real block.
++// LBAs outside [userdataFirst, userdataFirst + kPinnedFileBlocks) (the GPT, the partition table) pass through.
++#include "PinnedExtentsTable.h"
++
++static uint64_t gPinnedBase = 0;     // userdata's first 4096-byte LBA; 0 = map off
++static uint64_t gPinnedPartLast = 0; // userdata's last 4096-byte LBA (real)
++static volatile uint64_t native_ufs_pinned_reads = 0, native_ufs_pinned_splits = 0;
++
++// Validates the table against the partition and turns the map on. Returns false (map off) on any inconsistency.
++static bool pinnedMapEnable (uint64_t userdataFirst, uint64_t userdataLast)
++{
++  gPinnedBase = 0;
++  if (!userdataFirst || userdataLast <= userdataFirst) return false;
++  const uint64_t partBlocks = userdataLast - userdataFirst + 1;
++  uint64_t cursor = 0;
++  for (unsigned i = 0; i < kPinnedExtentCount; ++i) {
++    const PinnedExtent &e = kPinnedExtents[i];
++    if (e.fileBlock != cursor || !e.blocks || uint64_t (e.partBlock) + e.blocks > partBlocks) return false;
++    cursor += e.blocks;
++  }
++  if (cursor != kPinnedFileBlocks) return false;
++  gPinnedBase = userdataFirst;
++  gPinnedPartLast = userdataLast;
++  return true;
++}
++
++// For a mapped LBA: the real LBA and how many blocks stay contiguous from it (at most `blocks`). False = not mapped.
++static bool pinnedMapLookup (uint64_t lba, uint32_t blocks, uint64_t *real, uint32_t *run)
++{
++  if (!gPinnedBase || lba < gPinnedBase || lba - gPinnedBase >= kPinnedFileBlocks) return false;
++  const uint64_t fileBlock = lba - gPinnedBase;
++  unsigned lo = 0, hi = kPinnedExtentCount;
++  while (hi - lo > 1) {
++    const unsigned mid = (lo + hi) / 2;
++    if (kPinnedExtents[mid].fileBlock <= fileBlock) lo = mid; else hi = mid;
++  }
++  const PinnedExtent &e = kPinnedExtents[lo];
++  const uint64_t into = fileBlock - e.fileBlock;
++  const uint64_t left = e.blocks - into;
++  *real = gPinnedBase + e.partBlock + into;
++  *run = left < blocks ? uint32_t (left) : blocks;
++  return true;
++}
++
++// The last mapped (virtual) LBA: the pinned file is the partition the store and log windows are cut from.
++static uint64_t pinnedVirtualLast (void) { return gPinnedBase + kPinnedFileBlocks - 1; }
++// True when [lba, lba+blocks) lies wholly inside the mapped (virtual) range.
++static bool pinnedVirtualContains (uint64_t lba, uint64_t blocks)
++{
++  return gPinnedBase && blocks && lba >= gPinnedBase && lba - gPinnedBase < kPinnedFileBlocks &&
++         blocks <= kPinnedFileBlocks - (lba - gPinnedBase);
++}

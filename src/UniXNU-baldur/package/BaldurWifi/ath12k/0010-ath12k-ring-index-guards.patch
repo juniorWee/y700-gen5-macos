@@ -1,0 +1,551 @@
+BaldurWifi 0010: ath12k: check every pointer and index that comes from a ring before it is used
+
+Why: on the sister tablet (Y700 Gen 4, WCN7861, another driver) a link-descriptor cookie that was used
+as an array index gave a kernel data abort at the moment of association (docs/PITFALLS.md, section 21 of
+chenyuhao0628/legion-y700-gen4-macos). ath12k encodes these cookies in another way
+(((id + 0x4000) << 3) | bank, the descriptor is then found by its physical address), so that very bug
+cannot happen here; but upstream ath12k uses the bank, the physical address, the converted buffer
+pointers and some statistics indexes without a check. Here a wrong value would panic the whole macOS.
+
+- link descriptors (exception ring, defragmentation, monitor): bank < 8, bank in use, address inside the
+  bank and on a descriptor boundary (ath12k_dp_link_desc_checked)
+- receive buffers: the pointer must be the one its cookie stands for, or an entry of our own tables; the
+  magic must fit and a frame must be attached (ath12k_dp_rx_desc_checked). Same for transmit completions.
+- device id from hw_links, statistics indexes, ring head/tail pointers, copy engine without a buffer
+A bad entry is skipped, counted and logged ("ring guard: ..."), at most 16 lines and then every 4096th.
+Written for this package; the code around it is Linux ath12k (BSD-3-Clause-Clear).
+
+--- a/ce.c
++++ b/ce.c
+@@ -162,6 +162,11 @@
+ 
+ 	__skb_queue_head_init(&list);
+ 	while (ath12k_ce_completed_recv_next(pipe, &skb, &nbytes) == 0) {
++		if (unlikely(!skb)) {
++			ath12k_warn(ab, "ring guard: copy engine pipe %d: no buffer posted\n",
++				    pipe->pipe_num);
++			continue;
++		}
+ 		max_nbytes = skb->len + skb_tailroom(skb);
+ 		dma_unmap_single(ab->dev, ATH12K_SKB_RXCB(skb)->paddr,
+ 				 max_nbytes, DMA_FROM_DEVICE);
+--- a/dp.c
++++ b/dp.c
+@@ -1209,6 +1209,93 @@
+ }
+ EXPORT_SYMBOL(ath12k_dp_get_tx_desc);
+ 
++/* BaldurWifi 0010: one line for the first 16 bad values, then every 4096th. */
++void ath12k_dp_guard_note(struct ath12k_dp *dp, const char *what, u64 a, u64 b)
++{
++	static u32 count;
++	u32 n = ++count;
++
++	if (n <= 16 || !(n & 4095))
++		ath12k_warn(dp->ab, "ring guard: %s 0x%llx 0x%llx skipped (%u so far)\n",
++			    what, (unsigned long long)a, (unsigned long long)b, n);
++}
++
++void *ath12k_dp_link_desc_checked(struct ath12k_dp *dp, u32 bank, dma_addr_t paddr)
++{
++	struct dp_link_desc_bank *b;
++	u64 off, room;
++
++	if (bank < DP_LINK_DESC_BANKS_MAX) {
++		b = &dp->link_desc_banks[bank];
++		if (b->vaddr_unaligned && b->vaddr && paddr >= b->paddr) {
++			off = paddr - b->paddr;
++			room = b->size - (u64)((unsigned long)b->vaddr -
++					       (unsigned long)b->vaddr_unaligned);
++			if (off + HAL_LINK_DESC_SIZE <= room &&
++			    !(off & (HAL_LINK_DESC_SIZE - 1)))
++				return (u8 *)b->vaddr + off;
++		}
++	}
++	ath12k_dp_guard_note(dp, "link descriptor (bank, address)", bank, paddr);
++	return NULL;
++}
++
++struct ath12k_rx_desc_info *ath12k_dp_rx_desc_checked(struct ath12k_dp *dp, u64 va,
++						      u32 cookie)
++{
++	struct ath12k_rx_desc_info *desc = ath12k_dp_get_rx_desc(dp, cookie);
++	u64 off, page;
++	u32 i;
++
++	/* Usual case: the pointer the chip converted is the one its cookie stands for. If the
++	 * cookie field does not say that, the pointer must still lie on an entry of our tables.
++	 */
++	if (va && va != (u64)(unsigned long)desc) {
++		desc = NULL;
++		for (i = 0; dp->rxbaddr && i < ATH12K_NUM_RX_SPT_PAGES(dp->ab); i++) {
++			page = (u64)(unsigned long)dp->rxbaddr[i];
++			off = va - page;
++			if (!page || va < page || off >= ATH12K_MAX_SPT_ENTRIES * sizeof(*desc))
++				continue;
++			if (!(off % sizeof(*desc)))
++				desc = &dp->rxbaddr[i][off / sizeof(*desc)];
++			break;
++		}
++	}
++	if (desc && desc->magic == ATH12K_DP_RX_DESC_MAGIC && desc->skb)
++		return desc;
++	/* No buffer behind it: unknown, or already given back (adding it to a list again
++	 * would destroy the list).
++	 */
++	ath12k_dp_guard_note(dp, desc ? "receive buffer without data (pointer, cookie)" :
++			     "receive buffer (pointer, cookie)", va, cookie);
++	return NULL;
++}
++
++struct ath12k_tx_desc_info *ath12k_dp_tx_desc_checked(struct ath12k_dp *dp, u64 va)
++{
++	static u32 last;
++	u32 pages = ATH12K_NUM_TX_SPT_PAGES(dp->ab);
++	u32 n, i = READ_ONCE(last);
++	u64 off, page;
++
++	for (n = 0; dp->txbaddr && n < pages; n++, i++) {
++		if (i >= pages)
++			i = 0;
++		page = (u64)(unsigned long)dp->txbaddr[i];
++		off = va - page;
++		if (!page || va < page ||
++		    off >= ATH12K_MAX_SPT_ENTRIES * sizeof(struct ath12k_tx_desc_info))
++			continue;
++		WRITE_ONCE(last, i);
++		if (off % sizeof(struct ath12k_tx_desc_info))
++			break;
++		return &dp->txbaddr[i][off / sizeof(struct ath12k_tx_desc_info)];
++	}
++	ath12k_dp_guard_note(dp, "transmit buffer (pointer)", va, 0);
++	return NULL;
++}
++
+ static int ath12k_dp_cc_desc_init(struct ath12k_base *ab)
+ {
+ 	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
+--- a/dp.h
++++ b/dp.h
+@@ -654,6 +654,8 @@
+ static inline struct ath12k_dp *
+ ath12k_dp_hw_grp_to_dp(struct ath12k_dp_hw_group *dp_hw_grp, u8 device_id)
+ {
++	if (unlikely(device_id >= ATH12K_MAX_DEVICES))
++		return NULL;
+ 	return dp_hw_grp->dp[device_id];
+ }
+ 
+@@ -697,6 +699,15 @@
+ 			      struct dp_link_desc_bank *link_desc_banks,
+ 			      u32 ring_type, struct hal_srng *srng,
+ 			      u32 n_link_desc);
++/* BaldurWifi 0010: nothing that the chip or its firmware put into a ring is used as a pointer or as
++ * an index before it was compared with what this driver handed out.
++ */
++void ath12k_dp_guard_note(struct ath12k_dp *dp, const char *what, u64 a, u64 b);
++void *ath12k_dp_link_desc_checked(struct ath12k_dp *dp, u32 bank, dma_addr_t paddr);
++struct ath12k_rx_desc_info *ath12k_dp_rx_desc_checked(struct ath12k_dp *dp, u64 va,
++						      u32 cookie);
++struct ath12k_tx_desc_info *ath12k_dp_tx_desc_checked(struct ath12k_dp *dp, u64 va);
++
+ struct ath12k_rx_desc_info *ath12k_dp_get_rx_desc(struct ath12k_dp *dp,
+ 						  u32 cookie);
+ struct ath12k_tx_desc_info *ath12k_dp_get_tx_desc(struct ath12k_dp *dp,
+--- a/dp_tx.c
++++ b/dp_tx.c
+@@ -133,6 +133,7 @@
+ 				u8 pool_id)
+ {
+ 	spin_lock_bh(&dp->tx_desc_lock[pool_id]);
++	tx_desc->skb = NULL;
+ 	tx_desc->skb_ext_desc = NULL;
+ 	list_move_tail(&tx_desc->list, &dp->tx_desc_free_list[pool_id]);
+ 	spin_unlock_bh(&dp->tx_desc_lock[pool_id]);
+@@ -250,6 +251,10 @@
+ 	guard(rcu)();
+ 
+ 	dp_pdev = ath12k_dp_to_pdev_dp(dp, pdev_idx);
++	if (!dp_pdev) {
++		dev_kfree_skb_any(msdu);
++		return;
++	}
+ 
+ 	ieee80211_free_txskb(ath12k_pdev_dp_to_hw(dp_pdev), msdu);
+ 
+--- a/hal.c
++++ b/hal.c
+@@ -345,6 +345,21 @@
+ }
+ EXPORT_SYMBOL(ath12k_hal_srng_dst_get_next_entry);
+ 
++/* BaldurWifi 0010: a head pointer outside the ring (or between two entries) would make the reap loops
++ * run for ever; keep the last good one then.
++ */
++static bool ath12k_hal_srng_ptr_ok(struct ath12k_base *ab, struct hal_srng *srng, u32 ptr)
++{
++	static u32 count;
++
++	if (likely(ptr < srng->ring_size && srng->entry_size && !(ptr % srng->entry_size)))
++		return true;
++	if (count++ < 16)
++		ath12k_warn(ab, "ring guard: ring %u pointer 0x%x of 0x%x (entry %u) ignored\n",
++			    srng->ring_id, ptr, srng->ring_size, srng->entry_size);
++	return false;
++}
++
+ int ath12k_hal_srng_dst_num_free(struct ath12k_base *ab, struct hal_srng *srng,
+ 				 bool sync_hw_ptr)
+ {
+@@ -355,8 +370,11 @@
+ 	tp = srng->u.dst_ring.tp;
+ 
+ 	if (sync_hw_ptr) {
+-		hp = *srng->u.dst_ring.hp_addr;
+-		srng->u.dst_ring.cached_hp = hp;
++		hp = READ_ONCE(*srng->u.dst_ring.hp_addr);
++		if (ath12k_hal_srng_ptr_ok(ab, srng, hp))
++			srng->u.dst_ring.cached_hp = hp;
++		else
++			hp = srng->u.dst_ring.cached_hp;
+ 	} else {
+ 		hp = srng->u.dst_ring.cached_hp;
+ 	}
+@@ -379,8 +397,11 @@
+ 	hp = srng->u.src_ring.hp;
+ 
+ 	if (sync_hw_ptr) {
+-		tp = *srng->u.src_ring.tp_addr;
+-		srng->u.src_ring.cached_tp = tp;
++		tp = READ_ONCE(*srng->u.src_ring.tp_addr);
++		if (ath12k_hal_srng_ptr_ok(ab, srng, tp))
++			srng->u.src_ring.cached_tp = tp;
++		else
++			tp = srng->u.src_ring.cached_tp;
+ 	} else {
+ 		tp = srng->u.src_ring.cached_tp;
+ 	}
+@@ -500,12 +521,13 @@
+ 	lockdep_assert_held(&srng->lock);
+ 
+ 	if (srng->ring_dir == HAL_SRNG_DIR_SRC) {
+-		srng->u.src_ring.cached_tp =
+-			*(volatile u32 *)srng->u.src_ring.tp_addr;
++		hp = *(volatile u32 *)srng->u.src_ring.tp_addr;
++		if (ath12k_hal_srng_ptr_ok(ab, srng, hp))
++			srng->u.src_ring.cached_tp = hp;
+ 	} else {
+ 		hp = READ_ONCE(*srng->u.dst_ring.hp_addr);
+ 
+-		if (hp != srng->u.dst_ring.cached_hp) {
++		if (hp != srng->u.dst_ring.cached_hp && ath12k_hal_srng_ptr_ok(ab, srng, hp)) {
+ 			srng->u.dst_ring.cached_hp = hp;
+ 			/* Make sure descriptor is read after the head
+ 			 * pointer.
+--- a/wifi7/dp_mon.c
++++ b/wifi7/dp_mon.c
+@@ -2924,9 +2924,11 @@
+ 		}
+ 
+ 		desc_bank = u32_get_bits(sw_cookie, DP_LINK_DESC_BANK_MASK);
+-		msdu_link_desc =
+-			dp->link_desc_banks[desc_bank].vaddr +
+-			(paddr - dp->link_desc_banks[desc_bank].paddr);
++		msdu_link_desc = ath12k_dp_link_desc_checked(dp, desc_bank, paddr);
++		if (!msdu_link_desc) {
++			spin_unlock_bh(&pmon->mon_lock);
++			return rx_bufs_used;
++		}
+ 
+ 		ath12k_wifi7_hal_rx_msdu_list_get(ar, msdu_link_desc, &msdu_list,
+ 						  &num_msdus);
+@@ -2959,6 +2961,10 @@
+ 
+ 			desc_info =
+ 				ath12k_dp_get_rx_desc(ar->ab->dp, msdu_list.sw_cookie[i]);
++			if (!desc_info || !desc_info->skb) {
++				drop_mpdu = true;
++				continue;
++			}
+ 			msdu = desc_info->skb;
+ 
+ 			if (!msdu) {
+--- a/wifi7/dp_rx.c
++++ b/wifi7/dp_rx.c
+@@ -644,6 +644,10 @@
+ 		hw_link_id = rxcb->hw_link_id;
+ 		partner_dp = ath12k_dp_hw_grp_to_dp(dp_hw_grp,
+ 						    hw_links[hw_link_id].device_id);
++		if (unlikely(!partner_dp)) {
++			dev_kfree_skb_any(msdu);
++			continue;
++		}
+ 		pdev_idx = ath12k_hw_mac_id_to_pdev_id(partner_dp->hw_params,
+ 						       hw_links[hw_link_id].pdev_idx);
+ 		partner_ab = partner_dp->ab;
+@@ -727,32 +731,19 @@
+ 
+ 		desc_va = ((u64)le32_to_cpu(desc->buf_va_hi) << 32 |
+ 			   le32_to_cpu(desc->buf_va_lo));
+-		desc_info = (struct ath12k_rx_desc_info *)((unsigned long)desc_va);
+ 
+ 		device_id = hw_links[hw_link_id].device_id;
+ 		partner_dp = ath12k_dp_hw_grp_to_dp(dp_hw_grp, device_id);
+ 		if (unlikely(!partner_dp)) {
+-			if (desc_info->skb) {
+-				dev_kfree_skb_any(desc_info->skb);
+-				desc_info->skb = NULL;
+-			}
+-
++			ath12k_dp_guard_note(dp, "receive ring (link, device)", hw_link_id,
++					     device_id);
+ 			continue;
+ 		}
+ 
+-		/* retry manual desc retrieval */
+-		if (!desc_info) {
+-			desc_info = ath12k_dp_get_rx_desc(partner_dp, cookie);
+-			if (!desc_info) {
+-				ath12k_warn(partner_dp->ab, "Invalid cookie in manual descriptor retrieval: 0x%x\n",
+-					    cookie);
+-				continue;
+-			}
+-		}
++		desc_info = ath12k_dp_rx_desc_checked(partner_dp, desc_va, cookie);
++		if (unlikely(!desc_info))
++			continue;
+ 
+-		if (desc_info->magic != ATH12K_DP_RX_DESC_MAGIC)
+-			ath12k_warn(ab, "Check HW CC implementation");
+-
+ 		msdu = desc_info->skb;
+ 		desc_info->skb = NULL;
+ 
+@@ -885,7 +876,6 @@
+ 	struct hal_rx_desc *rx_desc = (struct hal_rx_desc *)defrag_skb->data;
+ 	struct hal_reo_entrance_ring *reo_ent_ring;
+ 	struct hal_reo_dest_ring *reo_dest_ring;
+-	struct dp_link_desc_bank *link_desc_banks;
+ 	struct hal_rx_msdu_link *msdu_link;
+ 	struct hal_rx_msdu_details *msdu0;
+ 	struct hal_srng *srng;
+@@ -898,15 +888,17 @@
+ 	u8 dst_ind;
+ 
+ 	hal_rx_desc_sz = hal->hal_desc_sz;
+-	link_desc_banks = dp->link_desc_banks;
+ 	reo_dest_ring = rx_tid->dst_ring_desc;
++	if (!reo_dest_ring)
++		return -EINVAL;
+ 
+ 	ath12k_wifi7_hal_rx_reo_ent_paddr_get(&reo_dest_ring->buf_addr_info,
+ 					      &link_paddr, &cookie);
+ 	desc_bank = u32_get_bits(cookie, DP_LINK_DESC_BANK_MASK);
+ 
+-	msdu_link = (struct hal_rx_msdu_link *)(link_desc_banks[desc_bank].vaddr +
+-			(link_paddr - link_desc_banks[desc_bank].paddr));
++	msdu_link = ath12k_dp_link_desc_checked(dp, desc_bank, link_paddr);
++	if (!msdu_link)
++		return -EINVAL;
+ 	msdu0 = &msdu_link->msdu_link[0];
+ 	msdu_ext_info = le32_to_cpu(msdu0->rx_msdu_ext_info.info0);
+ 	dst_ind = u32_get_bits(msdu_ext_info, RX_MSDU_EXT_DESC_INFO0_REO_DEST_IND);
+@@ -1329,22 +1321,10 @@
+ 
+ 	desc_va = ((u64)le32_to_cpu(desc->buf_va_hi) << 32 |
+ 		   le32_to_cpu(desc->buf_va_lo));
+-	desc_info = (struct ath12k_rx_desc_info *)((unsigned long)desc_va);
++	desc_info = ath12k_dp_rx_desc_checked(dp, desc_va, cookie);
++	if (!desc_info)
++		return -EINVAL;
+ 
+-	/* retry manual desc retrieval */
+-	if (!desc_info) {
+-		desc_info = ath12k_dp_get_rx_desc(dp, cookie);
+-		if (!desc_info) {
+-			ath12k_warn(dp->ab,
+-				    "Invalid cookie in DP rx error descriptor retrieval: 0x%x\n",
+-				    cookie);
+-			return -EINVAL;
+-		}
+-	}
+-
+-	if (desc_info->magic != ATH12K_DP_RX_DESC_MAGIC)
+-		ath12k_warn(dp->ab, "RX Exception, Check HW CC implementation");
+-
+ 	msdu = desc_info->skb;
+ 	desc_info->skb = NULL;
+ 
+@@ -1408,25 +1388,11 @@
+ 
+ 	desc_va = (u64)le32_to_cpu(desc->buf_va_hi) << 32 |
+ 		  le32_to_cpu(desc->buf_va_lo);
+-	desc_info = (struct ath12k_rx_desc_info *)(uintptr_t)desc_va;
+-	if (!desc_info) {
+-		u32 cookie;
+-
+-		cookie = le32_get_bits(desc->buf_addr_info.info1,
+-				       BUFFER_ADDR_INFO1_SW_COOKIE);
+-		desc_info = ath12k_dp_get_rx_desc(dp, cookie);
+-		if (!desc_info) {
+-			ath12k_warn(dp->ab, "Invalid cookie in manual descriptor retrieval: 0x%x\n",
+-				    cookie);
+-			return -EINVAL;
+-		}
+-	}
+-
+-	if (desc_info->magic != ATH12K_DP_RX_DESC_MAGIC) {
+-		ath12k_warn(dp->ab, "rx exception, magic check failed with value: %u\n",
+-			    desc_info->magic);
++	desc_info = ath12k_dp_rx_desc_checked(dp, desc_va,
++					      le32_get_bits(desc->buf_addr_info.info1,
++							    BUFFER_ADDR_INFO1_SW_COOKIE));
++	if (!desc_info)
+ 		return -EINVAL;
+-	}
+ 
+ 	msdu = desc_info->skb;
+ 	desc_info->skb = NULL;
+@@ -1486,7 +1452,6 @@
+ 	struct list_head rx_desc_used_list[ATH12K_MAX_DEVICES];
+ 	u32 msdu_cookies[HAL_NUM_RX_MSDUS_PER_LINK_DESC];
+ 	int num_buffs_reaped[ATH12K_MAX_DEVICES] = {};
+-	struct dp_link_desc_bank *link_desc_banks;
+ 	enum hal_rx_buf_return_buf_manager rbm;
+ 	struct hal_rx_msdu_link *link_desc_va;
+ 	int tot_n_bufs_reaped, quota, ret, i;
+@@ -1528,6 +1493,11 @@
+ 					   HAL_REO_DEST_RING_INFO0_SRC_LINK_ID);
+ 		device_id = hw_links[hw_link_id].device_id;
+ 		partner_dp = ath12k_dp_hw_grp_to_dp(dp_hw_grp, device_id);
++		if (unlikely(!partner_dp)) {
++			ath12k_dp_guard_note(dp, "exception ring (link, device)", hw_link_id,
++					     device_id);
++			continue;
++		}
+ 
+ 		/* Below case is added to handle data packet from un-associated clients.
+ 		 * As it is expected that AST lookup will fail for
+@@ -1555,9 +1525,10 @@
+ 		pdev_idx = ath12k_hw_mac_id_to_pdev_id(partner_dp->hw_params,
+ 						       hw_links[hw_link_id].pdev_idx);
+ 
+-		link_desc_banks = partner_dp->link_desc_banks;
+-		link_desc_va = link_desc_banks[desc_bank].vaddr +
+-			       (paddr - link_desc_banks[desc_bank].paddr);
++		/* Not one of ours: it can be neither read nor given back. */
++		link_desc_va = ath12k_dp_link_desc_checked(partner_dp, desc_bank, paddr);
++		if (unlikely(!link_desc_va))
++			continue;
+ 		ath12k_wifi7_hal_rx_msdu_link_info_get(link_desc_va, &num_msdus,
+ 						       msdu_cookies, &rbm);
+ 		if (rbm != partner_dp->idle_link_rbm &&
+@@ -1780,7 +1751,8 @@
+ 	struct ath12k_skb_rxcb *rxcb = ATH12K_SKB_RXCB(msdu);
+ 	bool drop = false;
+ 
+-	dp->device_stats.rxdma_error[rxcb->err_code]++;
++	if (rxcb->err_code < HAL_REO_ENTR_RING_RXDMA_ECODE_MAX)
++		dp->device_stats.rxdma_error[rxcb->err_code]++;
+ 
+ 	switch (rxcb->err_code) {
+ 	case HAL_REO_ENTR_RING_RXDMA_ECODE_DECRYPT_ERR:
+@@ -1847,7 +1819,8 @@
+ 	struct ath12k_skb_rxcb *rxcb = ATH12K_SKB_RXCB(msdu);
+ 	bool drop = false;
+ 
+-	dp->device_stats.reo_error[rxcb->err_code]++;
++	if (rxcb->err_code < HAL_REO_DEST_RING_ERROR_CODE_MAX)
++		dp->device_stats.reo_error[rxcb->err_code]++;
+ 
+ 	switch (rxcb->err_code) {
+ 	case HAL_REO_DEST_RING_ERROR_CODE_DESC_ADDR_ZERO:
+@@ -1991,20 +1964,10 @@
+ 			continue;
+ 		}
+ 
+-		desc_info = err_info.rx_desc;
+-
+-		/* retry manual desc retrieval if hw cc is not done */
+-		if (!desc_info) {
+-			desc_info = ath12k_dp_get_rx_desc(dp, err_info.cookie);
+-			if (!desc_info) {
+-				ath12k_warn(ab, "Invalid cookie in DP WBM rx error descriptor retrieval: 0x%x\n",
+-					    err_info.cookie);
+-				continue;
+-			}
+-		}
+-
+-		if (desc_info->magic != ATH12K_DP_RX_DESC_MAGIC)
+-			ath12k_warn(ab, "WBM RX err, Check HW CC implementation");
++		desc_info = ath12k_dp_rx_desc_checked(dp, (u64)(unsigned long)err_info.rx_desc,
++						      err_info.cookie);
++		if (unlikely(!desc_info))
++			continue;
+ 
+ 		msdu = desc_info->skb;
+ 		desc_info->skb = NULL;
+--- a/wifi7/dp_tx.c
++++ b/wifi7/dp_tx.c
+@@ -553,7 +553,8 @@
+ 
+ 	wbm_status = le32_get_bits(status_desc->info0,
+ 				   HTT_TX_WBM_COMP_INFO0_STATUS);
+-	dp->device_stats.fw_tx_status[wbm_status]++;
++	if (wbm_status < MAX_FW_TX_STATUS)
++		dp->device_stats.fw_tx_status[wbm_status]++;
+ 
+ 	switch (wbm_status) {
+ 	case HAL_WBM_REL_HTT_TX_COMP_STATUS_OK:
+@@ -935,7 +936,7 @@
+ 			/* HW done cookie conversion */
+ 			desc_va = ((u64)le32_to_cpu(tx_status->buf_va_hi) << 32 |
+ 				   le32_to_cpu(tx_status->buf_va_lo));
+-			tx_desc = (struct ath12k_tx_desc_info *)((unsigned long)desc_va);
++			tx_desc = ath12k_dp_tx_desc_checked(dp, desc_va);
+ 		} else {
+ 			/* SW does cookie conversion to VA */
+ 			desc_id = le32_get_bits(tx_status->buf_va_hi,
+@@ -943,8 +944,12 @@
+ 
+ 			tx_desc = ath12k_dp_get_tx_desc(dp, desc_id);
+ 		}
+-		if (!tx_desc) {
+-			ath12k_warn(ab, "unable to retrieve tx_desc!");
++		/* No frame behind it: already completed once. Releasing it again would put it on
++		 * the free list twice.
++		 */
++		if (!tx_desc || !tx_desc->skb) {
++			ath12k_dp_guard_note(dp, "transmit completion (no buffer 0, no frame 1)",
++					     tx_desc ? 1 : 0, tx_desc ? tx_desc->desc_id : 0);
+ 			continue;
+ 		}
+ 
+@@ -955,11 +960,13 @@
+ 		/* Find the HAL_WBM_RELEASE_INFO0_REL_SRC_MODULE value */
+ 		buf_rel_source = le32_get_bits(tx_status->info0,
+ 					       HAL_WBM_RELEASE_INFO0_REL_SRC_MODULE);
+-		dp->device_stats.tx_wbm_rel_source[buf_rel_source]++;
++		if (buf_rel_source < HAL_WBM_REL_SRC_MODULE_MAX)
++			dp->device_stats.tx_wbm_rel_source[buf_rel_source]++;
+ 
+ 		rel_status = le32_get_bits(tx_status->info0,
+ 					   HAL_WBM_COMPL_TX_INFO0_TQM_RELEASE_REASON);
+-		dp->device_stats.tqm_rel_reason[rel_status]++;
++		if (rel_status < MAX_TQM_RELEASE_REASON)
++			dp->device_stats.tqm_rel_reason[rel_status]++;
+ 
+ 		/* Release descriptor as soon as extracting necessary info
+ 		 * to reduce contention
+--- a/wifi7/hal_rx.c
++++ b/wifi7/hal_rx.c
+@@ -329,7 +329,8 @@
+ 				    HAL_REO_DEST_RING_INFO0_PUSH_REASON);
+ 	err_code = le32_get_bits(desc->info0,
+ 				 HAL_REO_DEST_RING_INFO0_ERROR_CODE);
+-	dp->device_stats.reo_error[err_code]++;
++	if (err_code < HAL_REO_DEST_RING_ERROR_CODE_MAX)
++		dp->device_stats.reo_error[err_code]++;
+ 
+ 	if (push_reason != HAL_REO_DEST_RING_PUSH_REASON_ERR_DETECTED &&
+ 	    push_reason != HAL_REO_DEST_RING_PUSH_REASON_ROUTING_INSTRUCTION) {

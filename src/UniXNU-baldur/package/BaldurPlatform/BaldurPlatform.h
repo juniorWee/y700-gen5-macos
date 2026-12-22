@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The platform power functions of BALDUR (Lenovo Legion Y700 Gen 5, TB323FU, SM8850P) under macOS 27.3. Shared by the files of this
+// package only; the symbols other drivers may use are the extern "C" ones at the end.
+#pragma once
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IOService.h>
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+#include <stdint.h>
+
+#define BP_LOG(format, ...) IOLog("BALDUR Platform: " format "\n", ##__VA_ARGS__)
+
+static inline uint64_t baldur_platform_ms(void)
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000u;
+}
+
+static inline bool baldur_platform_thread(void (*body)(void *, wait_result_t), const char *name)
+{
+    thread_t thread = THREAD_NULL;
+    if (kernel_thread_start(body, nullptr, &thread) != KERN_SUCCESS) {
+        BP_LOG("no thread %s", name);
+        return false;
+    }
+    thread_set_thread_name(thread, name);
+    thread_deallocate(thread);
+    return true;
+}
+
+// A register block or a piece of shared memory, mapped uncached. Every access is an aligned 32-bit one.
+struct BaldurPlatformWindow {
+    IOMemoryMap *map = nullptr;
+    volatile uint8_t *va = nullptr;
+
+    bool open(uint64_t base, uint64_t size)
+    {
+        IODeviceMemory *memory = IODeviceMemory::withRange(base, size);
+        map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        OSSafeReleaseNULL(memory);
+        va = map ? reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress()) : nullptr;
+        return va != nullptr;
+    }
+    void close()
+    {
+        va = nullptr;
+        OSSafeReleaseNULL(map);
+    }
+    uint32_t rd(uint64_t at) const { return *reinterpret_cast<volatile uint32_t *>(va + at); }
+    void wr(uint64_t at, uint32_t value) const
+    {
+        *reinterpret_cast<volatile uint32_t *>(va + at) = value;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+};
+
+// What BaldurBattery.cpp read from the battery manager, for BaldurSmartBattery.cpp to publish.
+struct BaldurBatterySnapshot {
+    bool present, external, externalKnown, charging, statusKnown, full, critical, temperatureKnown;
+    int32_t percent, voltageMv, currentMa;              // current: positive while the battery takes charge
+    int32_t temperatureCenti;                           // hundredths of a degree Celsius
+    int32_t cycles, healthPercent, designMah, fullMah, remainingMah;
+    int32_t toEmptyMin, toFullMin;                      // -1: unknown
+    uint32_t adapterFamily;
+    int32_t adapterMv, adapterMa, adapterWatts;
+};
+bool baldur_platform_smart_battery_publish(const BaldurBatterySnapshot &snapshot);
+
+// Runs the deferred constructors of a file whose IOKit classes have Apple's names, unless one of these names is taken already.
+bool baldur_platform_late_classes(const char *const *names, unsigned count, void (*constructors)(void));
+
+// One function each. level: 1 looks and logs, 2 works (see docs/baldur-platform.md); never called with 0.
+void baldur_platform_poweroff(uint32_t level);
+void baldur_platform_battery(uint32_t level);
+void baldur_platform_buttons(uint32_t level);
+void baldur_platform_syscfg(uint32_t level);
+void baldur_platform_thermal(uint32_t level);
+void baldur_platform_acm(uint32_t mode);                // acm/: the software Apple Credential Manager, boot argument acm only
+
+extern "C" {
+void baldur_platform_start(void);                       // the entry point
+// Tenths of a degree Celsius; -1000 while unknown.
+int32_t baldur_platform_battery_temp_deci(void);
+// 1 a charger or a powered port is attached, 0 none, -1 unknown.
+int baldur_platform_usb_online(void);
+// Called by reboot_kernel() at its start when the kernel has the optional patch 0114-baldur-shutdown; halt: 1 power off, 0 restart.
+void baldur_platform_shutdown_begin(int halt);
+}

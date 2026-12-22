@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// TB323FU (baldur, SM8850P): keyboards, pointers, hubs and sticks in macOS 27.3. The one USB controller is taken over from whatever state it
+// is in, put into its host role and given to Apple's own USB stack (BaldurUsbHost.cpp).
+//
+//   baldur-usb=0        nothing at all, not even a line in the log (default)
+//   baldur-usb=1        look only: clocks, supplies, SMMU, data line switch; nothing is written except the PMIC's read command
+//   baldur-usb=2        host, USB 2 (480 Mbit/s and slower)
+//   baldur-usb=3        host, and USB 3 on the bottom connector
+//   baldur-usb-port=N   where the USB 2 lines go: 0 bottom, 1 side, 2 to both in turn until a device answers (default: 1 at level 2, 0 at 3)
+//   baldur-usb-rails=0  no supply votes
+//
+// 5 V for a device comes from the tablet's Type-C firmware or from a powered hub, never from here: this driver knows no charger and no VBUS
+// register, so it cannot switch 5 V onto a connector that a charger feeds.
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOLib.h>
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+
+#include "BaldurUsbBoard.h"
+#include "BaldurUsbCore.h"
+#include "BaldurUsbHost.h"
+#include "BaldurUsbPorts.h"
+#include "BaldurUsbRails.h"
+#include "BaldurUsbSmmu.h"
+
+// osfmk/arm64/arm_vm_init.c: the memory this kernel manages, and the second area some boards have below it (0 to 0 on this tablet)
+extern "C" {
+extern unsigned long gPhysBase, gPhysSize;
+extern uint64_t arm_vm_outside_base, arm_vm_outside_end;
+}
+
+namespace {
+
+uint32_t gStarted, gLevel, gPort, gVotes = 1;
+Controller gController;
+Stream gStream;
+SwitchPin gSwitch;
+Connector gConnector;
+RootPorts gPorts;
+PmicLook gPmic;
+SupplyVotes gSupplies;
+bool gHostUp;
+
+uint64_t milliseconds()
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000;
+}
+
+// Before the first access to something that may be without clock: when the machine stops there, this is the last line of the log.
+void next(const char *what)
+{
+    usb_log("next: %s", what);
+    usb_flush();
+}
+
+uint64_t streamTable()              // for the life of the system
+{
+    static uint64_t pa;
+    if (pa) return pa;
+    IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+        IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), 0x4000, 0xfffffc000ull);
+    if (!memory) return 0;
+    uint64_t *table = static_cast<uint64_t *>(memory->getBytesNoCopy());
+    const uint64_t at = memory->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
+    const MemoryRange owned[] = {{gPhysBase, gPhysBase + gPhysSize}, {arm_vm_outside_base, arm_vm_outside_end}};
+    if (!table || !at || (at & 0xfff) || at < owned[0].begin || at >= owned[0].end || owned[0].end > 64ull << 30) return 0;
+    for (uint32_t i = 0; i < kStreamTableWords; ++i) table[i] = streamTableEntry(i, owned, 2);
+    usb_log("SMMU: the controller may reach %#llx to %#llx and %#llx to %#llx", owned[0].begin, owned[0].end, owned[1].begin, owned[1].end);
+    for (uint32_t i = 0; i < kStreamTableWords; i += 8) __asm__ volatile("dc cvac, %0" : : "r"(table + i) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+    return pa = at;
+}
+
+void stop(const char *why)
+{
+    usb_log("stopping: %s", why);
+    if (gHostUp) baldur_usb_host_leave();
+    gHostUp = false;
+    gController.shutDown();         // no DMA after this
+    gStream.off();
+    gSwitch.giveBack();
+    usb_flush();
+}
+
+bool start()
+{
+    next("power domain and clocks");
+    if (!gController.powerUp()) return false;
+    next("the controller's registers");
+    gController.look("powered");
+    next("PHY setup and core reset");
+    if (!gController.initialise()) return false;
+    gSwitch.select(gConnector.now());
+    (void)baldur_usb_hid_rules();
+    next(gLevel >= 3 ? "USB 3 PHY and host role" : "host role");
+    if (!gController.enterHost(gLevel >= 3)) return false;
+    gController.look("host");
+    if (!gPorts.find(gController.registers())) {
+        usb_log("the xHCI's ports are not where they should be");
+        return false;
+    }
+    next("SMMU");
+    const uint64_t table = streamTable();
+    if (!table) usb_log("no translation table for the memory at %#lx, %#lx bytes", gPhysBase, gPhysSize);
+    if (!table || !gStream.on(table)) return false;
+    next("AppleUSBXHCI");
+    const int step = baldur_usb_host_enter();
+    if (step) {
+        usb_log("AppleUSBXHCI does not start (step %d)", step);
+        return false;
+    }
+    gHostUp = true;
+    baldur_usb_host_tend(0);
+    usb_log("host is up: %u root ports (USB 3: %#x), %s connector%s", gPorts.count, gPorts.usb3, connectorName(gConnector.now()),
+            gConnector.automatic() ? ", looking at both" : "");
+    usb_flush();
+    return true;
+}
+
+// ---------------------------------------------------------------- while the host runs
+
+unsigned gLines;
+bool mayLog()                       // the log is small and everything here can repeat
+{
+    constexpr unsigned most = 400;
+    if (gLines == most) usb_log("no more lines about ports and devices");
+    return ++gLines <= most;
+}
+
+void portNews(uint32_t (&seen)[RootPorts::kMost], bool *usb2, bool *usb3)
+{
+    static const char *const links[] = {"U0", "U1", "U2", "U3", "disabled", "waiting", "inactive", "polling", "recovery", "hot reset",
+                                        "compliance", "test", "?", "?", "?", "resume"};
+    *usb2 = *usb3 = false;
+    for (unsigned i = 0; i < gPorts.count; ++i) {
+        const uint32_t status = gPorts.status(gController.registers(), i);
+        if (connected(status)) *(gPorts.isUsb3(i) ? usb3 : usb2) = true;
+        if (!((status ^ seen[i]) & kPortNews)) continue;
+        seen[i] = status;
+        if (!mayLog()) continue;
+        usb_log("root port %u (USB %u): %s, %s, %s, link %s%s%s (%08x)", i + 1, gPorts.isUsb3(i) ? 3 : 2, connected(status) ? "connected" : "empty",
+                speedName(status), status & 2 ? "enabled" : "not enabled", links[(status >> 5) & 0xf], status & 0x10 ? ", in reset" : "",
+                status & 8 ? ", OVER-CURRENT" : "", status);
+    }
+}
+
+void watch()
+{
+    constexpr uint32_t tick = 50;                                                                   // ms
+    constexpr uint64_t devicesEvery = 500, reportEvery = 2000, countersEvery = 60000;
+    uint32_t seen[RootPorts::kMost] = {}, stateSeen = 0;
+    char report[256] = "", reported[256] = "";
+    BaldurUsbCounts counts = {};
+    uint64_t countAt = 0, reportAt = 0, countersAt = milliseconds() + 10000;
+    for (;;) {
+        baldur_usb_host_tend(tick);
+        const uint64_t now = milliseconds();
+        bool usb2 = false, usb3 = false;
+        portNews(seen, &usb2, &usb3);
+        if (now >= countAt) {
+            baldur_usb_host_counts(&counts);
+            countAt = now + devicesEvery;
+        }
+        const unsigned before = gConnector.now(), wanted = gConnector.next(now, usb2, usb3, counts.devices != 0);
+        if (wanted != before) {
+            gSwitch.select(wanted);
+            if (usb2 && mayLog()) usb_log("nothing answers on the %s connector, the %s one is next", connectorName(before), connectorName(wanted));
+        }
+        if (now >= reportAt) {
+            reportAt = now + reportEvery;
+            baldur_usb_host_report(report, sizeof report);
+            if (strcmp(report, reported)) {
+                strlcpy(reported, report, sizeof reported);
+                if (mayLog()) {
+                    usb_log("%s; lines to the %s connector", report, connectorName(gConnector.now()));
+                    usb_flush();
+                }
+            }
+            // USBSTS: halted, host system error, host controller error
+            const uint32_t state = gController.registers().get(gPorts.operational + 4) & (1u << 0 | 1u << 2 | 1u << 12);
+            if (state != stateSeen && mayLog()) {
+                usb_log("the controller %s%s%s", state & 1 ? "is stopped" : "runs", state & 1u << 2 ? ", BUS ERROR" : "",
+                        state & 1u << 12 ? ", INTERNAL ERROR" : "");
+            }
+            stateSeen = state;
+            uint64_t address = 0;
+            uint32_t status = 0, detail = 0;
+            if (gStream.fault(&address, &status, &detail) && mayLog()) {
+                usb_log("SMMU refused an access to %#llx (%08x, %08x)", static_cast<unsigned long long>(address), status, detail);
+            }
+        }
+        if (now >= countersAt && mayLog()) {
+            countersAt = now + countersEvery * (now > 600000 ? 10 : 1);
+            usb_log("%u interrupts, %u stray; transfers served %u times, looked for %u times", counts.interrupts, counts.stray, counts.served,
+                    counts.polls);
+        }
+    }
+}
+
+void work(void *, wait_result_t)
+{
+    usb_log("level %u, %s connector%s", gLevel, connectorName(gPort), gVotes ? "" : ", no supply votes");
+    if (gController.open() && gSwitch.open()) {
+        next("clock controller");
+        gController.look("as found");
+        usb_log("as found: data line switch %08x, level %u: %s connector", gSwitch.config(), gSwitch.level(), connectorName(gSwitch.level()));
+        next("PMIC arbiter");
+        gPmic.open();
+        gPmic.look("as found");
+        next("SMMU");
+        (void)gStream.look();
+        if (gLevel == 1) {
+            usb_log("look only: nothing was changed");
+        } else {
+            if (gVotes) {
+                next("supply votes");
+                if (gSupplies.vote() != kSupplyCount) usb_log("going on: fastboot leaves these supplies on");
+                gPmic.look("after the votes");
+            }
+            gConnector.begin(gPort, milliseconds());
+            if (start()) watch();
+            stop("the step above failed");
+        }
+    } else {
+        usb_log("the registers cannot be mapped");
+    }
+    usb_flush();
+    (void)thread_terminate(current_thread());
+}
+
+}  // namespace
+
+extern "C" void baldur_usb_start(void)
+{
+    if (!PE_parse_boot_argn("baldur-usb", &gLevel, sizeof gLevel) || !gLevel) return;
+    if (__atomic_exchange_n(&gStarted, 1u, __ATOMIC_ACQ_REL)) return;
+    if (gLevel > 3) gLevel = 3;
+    gPort = gLevel >= 3 ? unsigned(Bottom) : unsigned(Side);
+    (void)PE_parse_boot_argn("baldur-usb-port", &gPort, sizeof gPort);
+    if (gPort > Automatic) gPort = Side;
+    (void)PE_parse_boot_argn("baldur-usb-rails", &gVotes, sizeof gVotes);
+    thread_t thread = nullptr;
+    if (kernel_thread_start(work, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}

@@ -1,0 +1,29 @@
+The shared shader cache under the name our Metal plugin looks for.
+
+NMAdrenoMetal.bundle (NativeMetal, iceland-gpu-userland) reads /Library/GPUBundles/NMAdrenoMetal.cache/air-v3 in every process and
+fills /private/var/tmp/NMAdrenoMetal.cache/air-v3 from WindowServer; UniXNU's kernel view (gpucache-system-shader-cache-view) uses the
+name of its own plugin. The boot log's plugin probe follows the same name.
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9828,9 +9828,9 @@
+ static void
+ native_owner_macos_gpu_shader_cache(proc_t p, user_addr_t scratch, bool covered)
+ {
+-	static const char cache[] = "/private/var/tmp/NativeAdrenoMetal.cache";
+-	static const char point[] = "/Library/GPUBundles/NativeAdrenoMetal.cache";
+-	static const char covered_point[] = "/private/var/ngpu/no-bundles/NativeAdrenoMetal.cache";
++	static const char cache[] = "/private/var/tmp/NMAdrenoMetal.cache";
++	static const char point[] = "/Library/GPUBundles/NMAdrenoMetal.cache";
++	static const char covered_point[] = "/private/var/ngpu/no-bundles/NMAdrenoMetal.cache";
+ 	struct mkdir_args request = {.path = scratch + 0xc00, .mode = 0755};
+ 	int32_t result = 0;
+ 	uint32_t asked = 1;
+@@ -9907,7 +9907,7 @@
+ 	/* The plugin is a file of the Data volume's /Library/GPUBundles (GPUBundles/ files of the addon), not a union view. */
+ 	vnode_t probe = NULLVP;
+ 	native_gpu_addon_stage = 1;
+-	native_gpu_addon_status = vnode_lookup("/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist", 0, &probe,
++	native_gpu_addon_status = vnode_lookup("/Library/GPUBundles/NMAdrenoMetal.bundle/Contents/Info.plist", 0, &probe,
+ 	    vfs_context_current());
+ 	if (native_gpu_addon_status) {
+ 		/* The CPU renderer ships NativeSoftMetal.bundle instead of NativeAdrenoMetal.bundle. */

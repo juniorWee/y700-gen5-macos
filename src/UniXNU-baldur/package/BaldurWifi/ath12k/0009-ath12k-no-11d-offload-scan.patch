@@ -1,0 +1,30 @@
+BaldurWifi 0009: ath12k: no firmware 11d country scan behind every scan (knob NW_WCN7860_SCAN_11D, default 0)
+
+Upstream starts the 11d offload scan after every station scan until a country was found. Ath12kWifi 24e29df
+(ath12k-fast-scan-no-11d.patch) measured a 4.88 s stall per scan and switched it off; the regulatory domain
+then stays the one of the board file, with cfg80211's own beacon hints on top. Build with
+-DNW_WCN7860_SCAN_11D=1 for the upstream behaviour.
+
+--- a/mac.c
++++ b/mac.c
+@@ -10084,6 +10084,10 @@
+ 	}
+ 	return false;
+ }
++
++#ifndef NW_WCN7860_SCAN_11D
++#define NW_WCN7860_SCAN_11D 0
++#endif
+ 
+ void ath12k_mac_11d_scan_start(struct ath12k *ar, u32 vdev_id)
+ {
+@@ -10092,6 +10096,9 @@
+ 
+ 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+ 
++	if (!NW_WCN7860_SCAN_11D)
++		goto fin;
++
+ 	if (ar->regdom_set_by_user)
+ 		goto fin;
+ 

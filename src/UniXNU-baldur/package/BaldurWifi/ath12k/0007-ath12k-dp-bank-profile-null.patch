@@ -1,0 +1,38 @@
+BaldurWifi 0007: ath12k: no TX bank access after a failed or finished datapath teardown
+
+Same purpose as Ath12kWifi aa9a1b0 tools/patches/ath12k-dp-bank-profile-null.patch (written again for the
+1846d2d tree): ath12k_dp_tx_put_bank_profile() ran on a freed bank_profiles array when a vdev was removed
+after the datapath had already been torn down, which is a NULL dereference (a panic) in our kernel.
+
+--- a/dp.c
++++ b/dp.c
+@@ -343,6 +343,8 @@
+ 	bool configure_register = false;
+ 
+ 	/* convert vdev params into hal_tx_bank_config */
++	if (!dp->bank_profiles)
++		return DP_INVALID_BANK_ID;
+ 	bank_config = ath12k_dp_arch_tx_get_vdev_bank_config(dp, arvif);
+ 
+ 	spin_lock_bh(&dp->tx_bank_lock);
+@@ -387,8 +389,11 @@
+ 
+ void ath12k_dp_tx_put_bank_profile(struct ath12k_dp *dp, u8 bank_id)
+ {
++	if (!dp || !dp->bank_profiles || bank_id >= dp->num_bank_profiles)
++		return;
+ 	spin_lock_bh(&dp->tx_bank_lock);
+-	dp->bank_profiles[bank_id].num_users--;
++	if (dp->bank_profiles[bank_id].num_users)
++		dp->bank_profiles[bank_id].num_users--;
+ 	spin_unlock_bh(&dp->tx_bank_lock);
+ }
+ 
+@@ -398,6 +403,7 @@
+ 
+ 	kfree(dp->bank_profiles);
+ 	dp->bank_profiles = NULL;
++	dp->num_bank_profiles = 0;
+ }
+ 
+ static int ath12k_dp_init_bank_profiles(struct ath12k_base *ab)

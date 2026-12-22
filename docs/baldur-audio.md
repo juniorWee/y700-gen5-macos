@@ -1,0 +1,107 @@
+# baldur-audio: the built-in speakers under macOS on the Y700 Gen 5
+
+Status 2026-12-22: the kernel part (`check-undef.py`: 0 missing) and the CoreAudio plug-in compile, the logic is tested on the Mac against models of
+the amplifiers, the DSP, the secure world and the audio server, **nothing has run on the tablet yet**. No microphone, no headphones.
+
+    macOS audio server -> ShengAudio.driver (plug-in) -> ring in shared memory -> kernel thread -> audio DSP -> I2S -> two AW88461 -> speakers
+
+## What it does (`package/BaldurAudio`)
+
+1. Looks at shared memory. The audio DSP is off when macOS starts (Android starts it itself; UEFI only starts SOCCP and SPSS). Should it already
+   run, the driver leaves it alone and there is no sound.
+2. Holds both amplifiers in reset, releases them, checks their identification (0x2308).
+3. Reads `adsp_dtb` and `adsp` from the modem partition of the active slot (read only), votes for bus and rails, lets TrustZone check Lenovo's
+   signature and start the DSP.
+4. Opens the link (GLINK, `adsp_apps`), builds one playback graph: 48 kHz, 16-bit stereo, out as 32-bit I2S slots on data line 1.
+5. Loads the tablet's own amplifier profile, plays the test tone if asked, then publishes the service `ShengAudio`. The plug-in waits for it, so
+   macOS gets its "Speaker" only when it can be heard. After the last sound the stream runs on for 5 s, then everything powers down.
+
+If a step fails, it is logged, undone and macOS simply has no speaker. A DSP that runs is never stopped: that takes the whole SoC down.
+
+## What protects the speakers
+
+- **The amplifiers get what Android gives them**, apart from attenuation, mute and power: the "Music" profile of this tablet's `aw882xx_acf.bin`,
+  74 registers each, in the file's order and read back. One difference, or a profile without the battery brown-out protection, and the amplifier
+  never powers up. Android's live registers equal the profile, so the format is understood. Test, trim and fuse registers are never written.
+- **20 dB below Android** by default (attenuation 224, Android 11, 0.094 dB a step). No boot argument and no file gets closer than 12 dB. A high-pass
+  at 130 Hz and a limiter come before it, nothing amplifies.
+- Muted until zeros demonstrably came back from the DSP; unmuted into silence; on the way down silence, mute, power off, only then the clock.
+- While an amplifier is on, its status is read every 50 ms. Over-current, booster or supply fault, an unreadable status: both into reset, silent
+  until the next boot. A stream that stands still for 200 ms: muted, three tries, then without amplifiers. Both play or none.
+- Restart and power-off mute first. The amplifiers never drive the feedback line; our data line drives with 2 mA.
+
+## Board differences
+
+| what | iceland (SM8850P, macOS) | TB323FU | live.dts (line) |
+|---|---|---|---|
+| amplifiers | six TFA9866, 0x34/0x36/0x37 on I2C 0x00a80000 and 0x01a8c000 | two AW88461: 0x34 left, 0x37 right, on 0x00a90000 (SE4) | `i2c@a90000/aw882xx_smartpa@34`, `@37` (24229) |
+| reset lines | GPIO 2/114/115, 160/116/117 | GPIO 114 (left), 71 (right), low = reset | `reset-gpio = <… 0x72>`, `<… 0x47>` |
+| bus pins, clock votes | GPIO 80/83, 121/84; 0x52008 bits 18-22, 0x52018 | GPIO 36/37; 0x52008 bits 18-21 and 26 | `qupv3_se4_i2c_*_active` (2220); bits: Linux gcc-kaanapali.c |
+| I2S | TDM, 8 slots of 32 bit, 12.288 MHz | primary MI2S, 2 slots of 32 bit, 3.072 MHz, sound on data line 1 | `canoe_snd` (38722), `qcom,pri-mi2s-gpios`, mode from the profile |
+| I2S pins | GPIO 122-125, all on function 1 | 122 clock, 125 word, 124 data on function 1; 123 (feedback) stays an input | `i2s0_*_active` (5130) |
+| ADSP memory | 0xa1400000 + 0x5000000 | 0xa1400000 + 0x4600000 | `adspslpi_region` (634) |
+| ADSP device tree | 0xa1380000 + 0x80000, PAS 36; main image PAS 1 | the same | `q6_adsp_dtb_region` (628), `remoteproc-adsp` (11753) |
+| firmware | a file, or modem_a, then modem_b | modem partition of the active slot, then the other | partition table of LUN 4 |
+| RPMh command slot | 0 | 1 | `rsc@18900000`, `qcom,tcs-config` (7700) |
+| sample buffer | 0xac000000 + 64 KiB, SIDs 0x1001/0x80, 0x1041/0x20 | the same; free in our memory map | `qcom,msm-audio-ion` (36320) |
+| SMEM, mutex, IPCC, AOSS | 0x81d00000, 0x01f43000, 0x01106000, 0x0c300000; SMP2P 443/429, GLINK 478-480 | the same | 436, 912, 892, 931, 987 |
+
+## Boot arguments
+
+| argument | meaning |
+|---|---|
+| `baldur-audio=0/1/2/3` | off / look: read and log, start nothing / sound / like 2 with the amplifiers held in reset |
+| `baldur-adsp=1..4` | with `baldur-audio=2` or `3`, stop: 1 after the votes, 2 after the DSP's device tree (both undone), 3 DSP running, 4 its audio framework ready |
+| `baldur-audio-tone=1` | once, before macOS gets the speaker: 0.5 s of 1 kHz left, 0.5 s right, -12 dBFS on top of the 20 dB |
+| `baldur-audio-db=12..60` | decibels below Android, default 20 |
+| `baldur-audio-fw=0/1/2` | firmware from the active slot / modem_a / modem_b |
+
+First boots: `baldur-audio=1`; then `baldur-audio=3`; then `baldur-audio=2 baldur-audio-tone=1`. `BaldurDrivers` starts this driver last, with
+`baldur-drivers-late` not before that time; from there to sound it should take less than 10 s, so `baldur-lab` has to leave room.
+
+## Files
+
+- `local/audio-fw/aw882xx_acf.bin` (private, 1792 bytes, from the tablet's `/vendor/firmware`): linked into the kernel by the build.
+  `BALDUR_AUDIO_FW_DIR` names another directory. Without it the build stops.
+- ADSP firmware (about 25 MB): **not copied**, read from the tablet's own modem partition. `local/audio-fw/adsp` is only for the tests.
+- `ShengAudio.driver` goes to `/Library/Audio/Plug-Ins/HAL/` on the Data volume, as root, folders and program 755, the rest 644, CDHash in the
+  trust bundle. `scripts/build-baldur-audio.py OUTDIR arm64e-apple-macos27.0` makes it. No launchd job, no other plist, no kernel patch.
+- Mixer paths and ACDB are not used: the graph is built from the numbers in `BaldurAudioReach.c`.
+
+## Shared with other drivers
+
+RPMh slots: USB 0, this 1, Wi-Fi 2. Free entries of the apps SMMU: touch, USB, Wi-Fi and this driver, which reads back what it wrote. GCC vote
+0x52008: Wi-Fi's PCIe uses bits 0-6. TCSR mutex 3: the battery driver takes it with the same owner number. TrustZone: the GPU driver; "busy" is waited out.
+None has a common lock; `BaldurDrivers` starts them seconds apart. Own state is on the ADSP edge only (SMEM host 2, IPCC client 3).
+
+## The log (`BALDUR Audio:`)
+
+| line | meaning |
+|---|---|
+| `amp 0x34: id=0x2308` | bus and amplifier work. `amplifier bus not usable: -19`: serial engine 4 has no I2C firmware. `no amplifier answers`: 1.8 V supply or reset |
+| `firmware partition modem_b: rc=0`, `firmware adsp: rc=0 … 55 segments` | files found and whole |
+| `vote lcx.lvl … ok`, `load state on: taken` | `FAILED` or `NOT TAKEN`: the rails or the always-on processor refuse |
+| `adsp: signature check and start: 0/0` | anything else: TrustZone refuses (-12 is "busy") |
+| `DSP running after … ms` | `DSP step 5 failed`: started but never ready; the line before may hold its crash text |
+| `DSP audio framework ready` | step 7 or 8: the link stands, the framework does not |
+| `profile loaded and verified … different=0` | otherwise the profile was not taken: no sound, by design |
+| `smmu: match N = 0x80801001` | `NOT TAKEN`: the hypervisor refuses, step 4 |
+| `DSP graph open (step 0)` | `REFUSED (step …)`: 1 speaker graph, 2 its settings, 4 stream, 8, 16 settings, 32 memory |
+| `on, muted: status=0x0211` | clock locked, booster up. Without clock bits (0x0011): the I2S does not arrive |
+| `test tone played: 0.5 s left, 0.5 s right`, `ready for sound (both amplifiers)` | done; `system_profiler SPAudioDataType` lists the speaker |
+| `run N ended: … late 0, holes 0` | large numbers: macOS writes too late, crackling |
+| `run N ABORTED: <reason>`, `speakers off until the next boot` | muted by the driver; the reason says who complained |
+| `no sound in this boot (DSP step …, audio step …)` | the last line; negative: the step that failed (`[adsp]`, `[audio]` of the boot log, `BaldurAudio.cpp`) |
+
+## Not verified
+
+Everything on the hardware. Least certain: TrustZone's answer to a start from macOS (iceland and the sister tablet get a yes), new SMMU entries under
+the hypervisor (touch does the same), and that macOS loads an ad-hoc signed plug-in from the owner's trust bundle. The numbers of the graph are proven
+on the sister tablet only. Fairly safe: serial engine 4 has its firmware (it comes from the boot chain's `qupfw` partition) and the amplifiers have
+their 1.8 V (`pmh0101_l12`, whose only user is the panel). Sources, licence (BSD-2-Clause-Patent), changes: `UPSTREAM`.
+
+## Tests on the Mac
+
+`package/BaldurAudio/tests/run.sh` (about 2 minutes): parameter file and filter; amplifier logic with thousands of broken transfers; the whole sound path in
+virtual time, macOS's plug-in included, 27 situations and 600 random ones, every sample compared; packets against the original; firmware reader and
+DSP start with copies of the modem partitions, if they are in `local/audio-fw` (`modem_a.img`, `modem_b.img`, `gpt-lun4.bin`; deleted again).

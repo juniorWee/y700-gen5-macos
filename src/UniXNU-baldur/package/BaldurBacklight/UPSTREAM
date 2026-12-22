@@ -1,0 +1,13 @@
+BaldurBacklight was written for the TB323FU (baldur). Licence: BSD-2-Clause-Patent. What it builds on:
+
+- UniXNU/UniXNU-sheng 358df514adf2, package/AppleARMBacklight.cpp, and zhangxucheng018/UniXNU-iceland ed9dc17c91cf,
+  package/power/IcelandBacklight.cpp (both BSD-2-Clause-Patent): how the service answers Apple's metaclass on arm64e, which properties
+  macOS reads, and the requests it sends. The metaclass definitions in BaldurBacklight.cpp follow them closely.
+  Different here: another chip and bus, one worker thread instead of a work loop with timers, no fade of its own, no switching off,
+  LminProduct and LmidProduct in 16.16 nits (as BrightnessControl of 26C5035r reads them; K1ym/UniXNU-wuji found the same).
+- yzddmr6/onepluspad-2pro-macos 619a2d3b81c0, drivers/board/erhai/backlight (BSD-2-Clause-Patent): the idea of driving the two pins only for
+  the length of one operation, and the worker that takes the newest request. BitI2c.h was written from the I2C specification.
+- chenyuhao0628/legion-y700-gen4-macos b8d86ae63557, docs/PITFALLS.md section 17 (sister tablet, same chip): fault registers are latched and
+  clear on read, no code below 35, write the brightness again after the chip was switched on.
+- Read from this tablet: the aw99706a tables and the write order of Android's display driver, the values UEFI leaves, Android's table of
+  brightness and nits. joonhoekim/tb323fu-linux patch 0028 and Linux drivers/video/backlight/aw99706.c (GPL-2.0): facts only, no code.

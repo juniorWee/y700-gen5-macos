@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Builds the tablet's desktop tools into an addon tree: baldur-rotated (landscape), baldur-osk (on-screen keyboard) and Y700.app (their
+menu bar item), ad hoc signed with 4 KiB code pages, and the LaunchAgents that start them. usage: build-baldur-desktop-tools.py --out DIR
+DIR/bin -> /private/var/ngpu/bin, DIR/Library -> /Library, DIR/Applications -> /Applications (build-baldur-boot-runtime.py)."""
+import argparse
+import os
+import plistlib
+import shutil
+import subprocess
+from pathlib import Path
+
+DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or Path(__file__).resolve().parents[1])
+SOURCE = DEVICE / 'package/BaldurDesktop'
+
+
+def build(source, output, identifier, frameworks, extra=(), entitlements=None):
+    sdk = subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], check=True, capture_output=True, text=True).stdout.strip()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['xcrun', 'clang', '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk, '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-fobjc-arc', '-fblocks', '-Wl,-segalign,0x1000', f'-I{SOURCE}', *extra, str(source), '-o', str(output),
+                    *(word for name in frameworks for word in ('-framework', name))], check=True)
+    output.chmod(0o755)
+    sign = ['codesign', '--force', '--sign', '-', '--pagesize', '4096', '--identifier', identifier]
+    if entitlements:
+        sign += ['--entitlements', str(entitlements)]
+    # An app is signed as a whole (its Info.plist belongs to the signature), a tool by itself.
+    subprocess.run([*sign, str(output.parents[2] if output.parent.name == 'MacOS' else output)], check=True)
+
+
+def agent(out, label, program):
+    path = out / 'Library/LaunchAgents' / f'{label}.plist'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(plistlib.dumps({'Label': label, 'ProgramArguments': [program], 'LimitLoadToSessionType': ['Aqua'], 'RunAtLoad': True,
+                                     'KeepAlive': {'SuccessfulExit': False}, 'ThrottleInterval': 10}))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', required=True, type=Path)
+    out = parser.parse_args().out
+    shutil.rmtree(out, ignore_errors=True)
+    build(SOURCE / 'rotate/baldur-rotated.m', out / 'bin/baldur-rotated', 'org.baldur.rotated',
+          ('Foundation', 'CoreFoundation', 'CoreGraphics', 'IOKit'))
+    build(SOURCE / 'osk/baldur-osk.m', out / 'bin/baldur-osk', 'org.baldur.osk', ('Foundation', 'CoreFoundation', 'IOKit'),
+          (f'-I{SOURCE / "osk"}',), SOURCE / 'osk/entitlements.plist')
+    contents = out / 'Applications/Y700.app/Contents'
+    contents.mkdir(parents=True)
+    (contents / 'Info.plist').write_bytes(plistlib.dumps({
+        'CFBundleExecutable': 'Y700', 'CFBundleIdentifier': 'org.baldur.menu', 'CFBundleName': 'Y700', 'CFBundlePackageType': 'APPL',
+        'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleShortVersionString': '1.0', 'CFBundleVersion': '1',
+        'LSMinimumSystemVersion': '14.0', 'LSUIElement': True, 'NSHighResolutionCapable': True}))
+    build(SOURCE / 'menu/BaldurMenu.m', contents / 'MacOS/Y700', 'org.baldur.menu', ('AppKit', 'Foundation', 'CoreFoundation', 'CoreGraphics', 'IOKit'))
+    agent(out, 'org.baldur.rotated', '/private/var/ngpu/bin/baldur-rotated')
+    agent(out, 'org.baldur.osk', '/private/var/ngpu/bin/baldur-osk')
+    agent(out, 'org.baldur.menu', '/Applications/Y700.app/Contents/MacOS/Y700')
+    print('desktop tools:', ', '.join(str(p.relative_to(out)) for p in sorted(out.rglob('*')) if p.is_file()))
+
+
+if __name__ == '__main__':
+    main()

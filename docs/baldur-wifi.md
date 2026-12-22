@@ -1,0 +1,134 @@
+# baldur-wifi: Wi-Fi (WCN7860 "Peach", 17cb:110e) for macOS on the Y700 Gen 5
+
+**Nothing here has run on the tablet.** It compiles for the 26C5035r kernel with 0 missing symbols; everything else is comparison with
+`hwinfo/live.dts`, Android's sysfs and Linux on this tablet.
+
+`package/BaldurWifi` + `scripts/build-baldur-wifi.py` -> `libBaldurWifi.a`: rails and PCIe 0 link, memory and SMMU entry, the Ath12kWifi core
+(Linux ath12k/mac80211/cfg80211 on a shim, compiled from source), en0 as a Wi-Fi interface, and the firmware. Origins and licences: `UPSTREAM`
+in the package. mac80211, cfg80211, MHI and QRTR are GPL-2.0: a kernel with this archive is for private use only.
+
+## Boot arguments
+
+| argument | effect |
+|---|---|
+| `baldur-wifi` | 0/absent: nothing. 1: look (registers, PMIC, SMMU, memory attribute); chip stays off. 3: chip on, link, SMMU entry, stop. 4: firmware and one scan, no en0. 2: everything |
+| `log-wifi=1` | the core's debug lines, four times the log budget |
+| `wifi-hw-csum=1` | checksums by the radio (default: by macOS) |
+| `wcn-hv=1` | upstream's higher rail voltages |
+| `en0=0` | no en0 at all, neither ours nor the plain one |
+
+Order for a first test: 1, 3, 4, 2. The start function returns at once; a line `next: ...` is flushed to storage before each step that can hang.
+
+## Kernel patch (required)
+
+`package/BaldurWifi/kernel-patches/0114-baldur-wifi-dma-normal-nc.patch`, after 0113. The radio's memory is 0xb0000000 + 128 MiB, low DDR that is
+neither reserved in the device tree nor used by another of our drivers. XNU would map it as device memory, on which the core's copies fault.
+The driver reads the attribute back and stops before it powers the chip when the patch is missing.
+
+## Differences to iceland (OnePlus Pad 3 Pro)
+
+| what | iceland | here | where |
+|---|---|---|---|
+| chip rails | 6 | 7: L3K_E1 1200 mV added | `qcom,cnss-peach` vdd-wlan-ant-share |
+| S1J, S2J / S7F / S8F | 1000 / 1340 / 1960 mV | 892 / 1328 / 1876 mV, Android's vote (`wcn-hv=1`: upstream's) | vdd-wlan-*-config |
+| Bluetooth antenna rail | - | L6K_E1 1800 mV | `wcn786x` qcom,bt-ant-ldo |
+| pmk8850 gpio3 | sleep clock, written | thermistor input, never written | `lcm_therm` |
+| PCIe bus vote | QPC0 | SN4 | interconnect of pcie@1c00000 |
+| RPMh slot | 0 | 2 | rsc@18900000 qcom,tcs-config |
+| BT_EN before Wi-Fi's power-up | untouched | low once, unless Bluetooth used it | Linux on this tablet |
+| PARF interrupt mask 0x22c | not set | bits 23-30 on | SPI 141 "msi0" |
+| SMMU | Gunyah bypass | free entry with UFS's one-to-one context | iommu-map 0x1400, 0x1401 |
+| firmware | files of the OnePlus | this tablet's own | below |
+
+Unchanged and compared: pins 16, 18, 19, 102, 103, 104, 204, 205; GCC votes, domains, resets; the 189-entry PHY table; the BDF table; BAR window.
+Not voted: CX at nominal, which Linux asks for at Gen 3 (it is up for other blocks).
+
+Link-descriptor cookies: this core never uses a cookie as an index (it reads only its bank bits and finds the descriptor by physical address), so
+the paged cookies that crashed the Gen 4 driver do not apply; ring values used as an index are range checked by `ath12k/0010`.
+
+## Firmware
+
+From the tablet's `/vendor/firmware_mnt/image/peach` into `local/wifi-fw/` (private, mode 600): `amss20.bin`, `phy_ucode20.elf`, `aux_ucode20.elf`,
+`bdwlan.elf`, `regdb.bin`, `qdss_trace_config_v2.cfg`, 7.9 MB. The build links them into the kernel (`BALDUR_WIFI_FW_DIR` for another folder), so
+the radio works before login and without a volume.
+
+The board file is a guess: 72 variants exist and the board id is not in any log. `bdwlan.elf` is the default one. The log line with `board_id`
+decides: if a variant `local/wifi-fw/bdwlan/bdwlan.*` has that id, copy it over `local/wifi-fw/bdwlan.elf` and build again.
+
+## User space: choosing a network
+
+Networks are chosen in **macOS's own Wi-Fi menu or System Settings**. airportd talks to en0 (a user client, else ioctls); the driver passes the
+join to `unixnu-wpa_supplicant`, a root daemon that does the WPA handshake. **Without the daemon there are no scans and no joins.**
+
+- Build: `build-baldur-wifi.py OUT macos27` (arm64e, signed ad hoc, 4 KiB pages). It has the shape of `[payload.runtime] wifi_tool`.
+- Places: `/private/var/ngpu/bin/unixnu-wpa_supplicant`, `/private/var/ngpu/etc/wifi/wpa_supplicant.conf` (no network in it),
+  `/Library/LaunchDaemons/org.unixnu.wifi.supplicant.plist`. Its CDHash must be in our trust bundle; the runtime builder does that by itself.
+- Password: typed by the user on the tablet, once, into the Wi-Fi window; macOS keeps it in its keychain. Nothing of ours stores or logs it.
+  Easiest with a USB keyboard. Without one: the on-screen keyboard (Y700 menu), one key at a time. On the Gen 4 that keyboard hit wrong keys
+  while the picture was rotated in software (its PITFALLS 15): use portrait, or test it in TextEdit first. "Show password" helps.
+- Kinds of network: open and WPA2 personal (8 to 63 characters), WPA3 personal is compiled in but untried. No company login (802.1X).
+- `baldur-lab=280` restarts the tablet after 280 s, which is too short to type a password: raise it or drop it for level 2.
+
+en0 exists from early boot, long before the radio; until then it answers as switched on and busy. The first "power off" airportd sends at
+start-up is ignored once, because this macOS never had a radio and may have "off" stored. A later "off" by the user works.
+
+## After a failure
+
+The driver logs why, drops the SMMU entry and WLAN_EN and ends or parks its thread; en0 stays, without a link. The power domain, clocks and rails stay on until the
+next restart. If the core stops on one of macOS's threads (not expected), that thread never returns and airportd hangs; the desktop goes on.
+
+## Shared WCN786x power sequencer (for Bluetooth, USB, video)
+
+File `package/BaldurWifi/BaldurWcnPower.cpp` (from iceland's `package/power/IcelandWcnPower.cpp`), linked in
+`libBaldurWifi.a`. The upstream names are kept, so upstream callers work unchanged. **Do not compile a second copy**
+(duplicate symbols). Declarations: `package/BaldurWifi/BaldurWcnPower.h` (add `-I package/BaldurWifi`). Log prefix: `BALDUR Wcn:`.
+A kernel with Bluetooth needs `build-baldur-wifi.py` in its archive list even when Wi-Fi stays off (`baldur-wifi` absent): our kernel link
+refuses an undefined `weak_import`, so the only alternative is a weak hidden stand-in as in `BaldurDriverDefaults.c`.
+
+```c
+extern "C" {
+/* radio: 0 = WLAN, 1 = Bluetooth. Turns the chip's shared rails, its RF clock and the PCIe NoC vote on, once; later
+ * calls return at once. radio 1 additionally votes the Bluetooth antenna LDO L6K_E1 (1800 mV, wcn786x qcom,bt-ant-ldo)
+ * and pulses BT_EN: low 100 ms, high, 100 ms, unless this driver has already set it high.
+ * 0 = ok, -5 = a vote was refused or timed out, -12 = mapping or memory, else the errors of iceland_wcn_bt_reset
+ * (for radio 1 a BT_EN failure is reported too; upstream hid it; BT_EN is not touched when a chip rail failed). A failed
+ * call may be repeated. */
+int  iceland_wcn_power_get(unsigned radio);
+/* BT_EN = pmh0104@9 (SPMI bus 1) gpio5. 0 ok, -12 mapping failed, -13 pin not found / not owned by the application
+ * processor, -14 the identity check of the PMIC block failed (nothing was written), -5 the PMIC refused a write,
+ * -110 PMIC bus timeout. */
+int  iceland_wcn_bt_reset(bool high);
+/* Read-only dump of the rails and of BT_EN to the log. */
+void iceland_wcn_power_dump(const char *tag);
+
+int  iceland_pcie0_phy_power_get(void);              /* L3I_E0, L1D_E0: Wi-Fi's PCIe PHY only */
+int  iceland_usb_power_get(void);                    /* USB PHY / repeater rails, once */
+int  iceland_eusb2_repeater_mode(bool host);         /* only votes the USB rails here, see below */
+int  iceland_video_rpmh_vote(uint32_t *foundMask);   /* mmcx/mxc nominal, MM0/MM1/SH1/CN0 */
+int  iceland_video_rpmh_unvote(void);
+}
+```
+
+Rules for callers
+
+- Thread context only: the functions take a mutex and sleep (up to about 0.4 s). Never from an interrupt or a timer.
+- Nothing powers the rails down again. Wi-Fi and Bluetooth each only drop their own enable pin (WLAN_EN = TLMM gpio16,
+  BT_EN = PMIC gpio5), as Android does on this chip.
+- **BT_EN belongs to Bluetooth.** Wi-Fi drives it low once before its first power-up (what Linux does on this tablet: the
+  PMIC pin keeps its level over a warm reboot), and only if Bluetooth has not used it: after the first
+  `iceland_wcn_bt_reset()` or `iceland_wcn_power_get(1)` Wi-Fi never touches BT_EN again. So the start order of the two
+  drivers does not matter.
+- WLAN_EN, SW_CTRL (TLMM gpio18, function `wcn_sw_ctrl`) and WLAN_SW (gpio19) are set up by Wi-Fi. Bluetooth may read
+  gpio18 but must not write it.
+- RPMh: this file uses **TCS 2** of the application processor's RSC (upstream: TCS 0), with its own mutex. Our device tree
+  has three active slots (0 to 2). Drivers that bring their own RPMh code from iceland use TCS 0, so they do not collide
+  with this file, but they do collide with each other: they need one common lock or different slots.
+- That slot is polled with its interrupt masked, so nothing here needs the RSC's interrupt line (SPI 5). The mask register is shared by
+  all slots and is changed read-modify-write without a lock against other files.
+- The bus vote for PCIe goes to SN4 (upstream: QPC0, which is not on the PCIe-to-memory path of this chip).
+- `baldur_wifi_bluetooth_pin_low_once()` is Wi-Fi's own. Boot argument `wcn-hv=1`: upstream's higher rail voltages, still inside Android's limits.
+- There is no exported `iceland_power_log`; every driver needs its own static logger.
+- USB: on this board the USB PHY's repeater is an external NXP PTN3222 on I2C (`hsphy@88e3000 usb-repeater` ->
+  `eusb2_repeater@4f`, bus `i2c@a94000`; Android binds `eusb2-repeater-nxp` to 5-004f). The PMIC repeater pmih010x@7 fd00 that
+  upstream switches is not in the path, so `iceland_eusb2_repeater_mode()` writes nothing to it: the USB port has to program the NXP
+  chip itself.

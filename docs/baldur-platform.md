@@ -1,0 +1,96 @@
+# baldur-platform: battery, buttons, restart, SysCfg, thermal levels, software ACM for macOS on the Y700 Gen 5
+
+Status 2026-12-22: it compiles (`check-undef.py`: 0 missing) and the logic is tested on the Mac against models of the hardware.
+**Nothing has run on the tablet yet.** Package `package/BaldurPlatform`, archive `libBaldurPlatform.a`. Sources, licences and changes:
+`UPSTREAM` in the package (BSD-2-Clause-Patent, mostly from UniXNU-iceland). Firmware: none. User space: nothing to install.
+
+## Boot arguments
+
+`baldur-platform=<level>` sets every function but the ACM; a function's own argument wins. 0 or absent: no thread, no log, nothing.
+
+| argument | 1 | 2 |
+|---|---|---|
+| `baldur-poweroff` | logs the stages of a restart and how long each took | own handler, flash cache and log written, limits per stage |
+| `baldur-battery` | maps the shared memory, logs what is there, writes nothing | attaches to the SOCCP, publishes `AppleSmartBattery` |
+| `baldur-buttons` | logs the key presses | HID device with power, volume up, volume down |
+| `baldur-syscfg` | logs only | publishes `AppleDiagnosticDataAccessReadOnly` |
+| `baldur-thermal` | logs only | `mTPL` for thermalmonitord, `Thermal_Level_Warning` for powerd |
+
+Extra: `baldur-poweroff-wait=<s>` (limit of the file system stage, default 120; 0: no limit is enforced in any stage). Upstream's `icesyscfg=0`,
+`icethermal=0` and `icethermal_iopm=0` still switch those parts off. `acm=1..3`: see below, **not to be set today**.
+
+## Restart and shut-down
+
+`BootReset.c` already installs a platform handler that makes the right PSCI calls (`[power] platform handler installed off=1 reset=1` in every
+log). None of the logs up to m3-log17 contains an attempt to restart or shut down, so what fails today is not known. Found by reading: that
+handler writes neither the flash cache nor our log before the PSCI call; no stage of the way there has a limit that ends in a restart; XNU's
+own limit (30 s for the devices) ends in a panic, which `panic-hold=1` then holds.
+
+What this driver does: it stands in front of that handler. Restart: `SYSTEM_RESET`. Shut-down: `SYSTEM_OFF`; if the firmware returns from it,
+`SYSTEM_RESET`; if that returns too, the hypervisor's watchdog is no longer served and resets the tablet. Before the call, the flash cache and the
+log are written (at most 8 s). Limits: processes 60 s after launchd began (then `reboot_kernel()`), file systems 120 s, devices 10 s. A panic goes
+to the old handler unchanged.
+
+- A shut-down whose processes or file systems hang ends as a **restart**: XNU says only at the device stage which of the two it is.
+  `work/drivers/platform/0114-baldur-shutdown.patch` (optional) tells the driver earlier and cuts XNU's wait for busy drivers from 30 to 5 s.
+- With a charger attached, Android's boot loader may show its charging screen after a shut-down. That is firmware behaviour.
+- A panic is held only until the watchdog bites (about 30 s): the panic log stops the pings. And the hold begins at XNU's first call into the
+  platform, before `panic(cpu …)` and the backtrace are printed. Both are so today and unchanged.
+
+## Battery
+
+The SOCCP (always-on processor) charges the tablet by itself. The driver attaches to the running SOCCP as Android does (SMP2P item, ping, GLINK,
+channel `PMIC_RTR_SOCCP_APPS`) and only asks: battery properties (0x30), USB properties (0x32), "tell me about changes" (0x04), all to owner 32778.
+There is no code that sets a property or talks to the USB-PD owners. Charging, its limits (Android keeps 70/80 % thresholds) and the USB-PD contract
+stay as the firmware has them. Readings every 20 s and within about a second of a change; macOS sees percent, mAh, mV, mA, temperature, cycles, health
+and the adapter. If the SOCCP falls silent, macOS keeps the last readings.
+
+Not covered: no shut-down of our own at an empty battery (the driver sets `AtCriticalLevel` at 2 %, what macOS makes of it is not known); charging
+cannot be controlled from macOS; Android's "the system restarts" notice to the charger firmware is not sent.
+
+**One owner:** a second driver that attaches to the SOCCP's GLINK edge (UCSI, USB-PD) would break both. It has to go through this one.
+
+## Buttons
+
+Power and volume down come from the PMIC's power-on block (read through the arbiter's observer channel, never written), volume up from TLMM gpio101.
+Polled 20 to 50 times a second. A short power press is stretched to 420 ms, because loginwindow ignores shorter ones (upstream's finding). It should at
+most turn the display off or lock; a long hold should show macOS's shut-down dialog. Neither is tested. Sleep stays impossible (`sleep-disabled = 1`, no
+wake source). The PMIC's own long-press reset is not touched.
+
+## SysCfg and thermal levels
+
+SysCfg: 24 bytes 0xff, "nothing recorded". Without the service each sandboxed process that uses MobileGestalt waits 5 s (says upstream; not measured
+here). It only helps processes that start after it. Thermal: CPU 90 / 105 / 112 C and battery 41 / 45 / 51 C give moderate / heavy / trapping. It only
+reports; warnings to powerd stop at 10, because 100 and more put a Mac to sleep.
+
+## Software ACM (administrator password dialogs)
+
+**Recommendation: leave it off.** The kernel contains Apple's own `AppleCredentialManager`, put there on purpose by UniXNU's OS profile, and
+`acm_fastsim=1` runs Apple's software dispatcher in it: m3-log17 has `isFastSim = YES`, `ready=YES`, and clients open it. On onepluspad-2pro exactly
+that fixed the administrator dialogs. No log shows a failing dialog here; try one first.
+
+Only if it fails: `[os_overrides."macos-27.3-26C5035r".kernel.prelink] extra_args = ["--root", "!com.apple.driver.AppleCredentialManager"]` and
+`acm=3` in place of `acm_fastsim=1`. No linked kext imports from Apple's kext, and neither AppleKeyStoreState nor BaldurMacos27Services mentions it; its
+sysctl `security.mac.acm.root_pivot_occurred` and the TRM service go with it. While Apple's kext is there, `acm=…` does nothing but log
+`NOT started (-16)`. The replacement never says that a policy is satisfied and refuses unknown commands. Like upstream, it does not check
+entitlements: any process that may open the service can make contexts.
+
+## Board differences
+
+| what | iceland (OPD2513) | TB323FU | live.dts |
+|---|---|---|---|
+| PON 0x1300 bit 6 (resin) | volume up | **volume down** | `pon_hlos@1300/resin`, code 0x72 (line 10010) |
+| PON 0x1300 bit 7 | power | the same | `pwrkey`, code 0x74 (10004) |
+| third key | volume down, pmh0101 gpio6 | **volume up, TLMM gpio101**, low when pressed, pull-up | `gpio_keys/vol_up` (39255), `key-vol-up-default-state` (5790) |
+| SPMI arbiter | v8, core 0x0c400000, map 0x0c403000, owner 0x0c42a000, observer 0x0c4c0000 | the same | `arbiter@c400000` (9842) |
+| SMEM, its mutex | 0x81d00000 + 2 MiB, TCSR mutex 3 at 0x01f43000 | the same | `smem_region@81d00000` (436), `syscon@1f40000` (912) |
+| doorbell | IPCC 0x01106000, client 13, signals 0 (GLINK) and 2 (SMP2P) | the same | `ipcc@1106000` (892), `remoteproc-soccp@a3380000` (11702) |
+| SMP2P | items 617 in, 616 out, ping bit 8, pong bit 9, host 19 | the same | `smp2p-soccp` (1170) |
+| battery | 12140 mAh | 9000 mAh, one voltage of up to 4.5 V | Android's power_supply |
+
+## Tests on the Mac
+
+`work/drivers/platform/host/run.sh battery|buttons|poweroff` builds the real source files against models, with the address and undefined-behaviour
+sanitizers; then `host/build/<name> <scenario>`. Battery: 16 scenarios with a made-up SOCCP (among them: silent, crashing, small FIFOs, unread messages of
+the boot loader); each fails if anything but a question is sent. Buttons: 6. Power-off: 14. `acm/tests/minimal_acm_host_test.c`: upstream's test,
+extended. These tests check the logic, not the hardware facts.

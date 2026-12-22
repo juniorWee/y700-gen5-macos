@@ -1,0 +1,27 @@
+BaldurPlatform: battery, buttons, restart and power-off, SysCfg, thermal levels and a software ACM for the TB323FU (baldur).
+Licence: BSD-2-Clause-Patent (acm/LICENSE for acm/). What it is made from:
+
+- zhangxucheng018/UniXNU-iceland ed9dc17c91cf, package/power (BSD-2-Clause-Patent, OnePlus Pad 3 Pro, the same SM8850P):
+  - IcelandBatteryProbe.cpp -> BaldurBattery.cpp (the battery manager's requests) and BaldurSmartBattery.cpp (the published services).
+    Removed: everything that sets something (charge current, 9 V / 27 W contract, SuperVOOC, OEM properties) and its telemetry properties.
+    New: one request at a time with a timeout, a refused or unanswered property does not stop the others, no charge is invented before the
+    first reading, the thermal level forgets the temperature when the SOCCP falls silent.
+  - IcelandButtonsProbe.cpp -> BaldurButtons.cpp (observer channel of the power-on block, 420 ms power press). Different here: resin is
+    volume down, volume up is TLMM gpio101 instead of a PMIC gpio, the keys are polled (upstream sets the PMIC's interrupt up, which takes
+    PMIC writes and the one line all peripherals of that bus share), HID device from package/BaldurTouch.
+  - IcelandPlatformPower.cpp -> BaldurPowerOff.cpp (idea and PSCI numbers only, written anew): it goes in front of BootReset.c's hook instead
+    of replacing it, forces a step only after its limit (60 / 120 / 10 s) instead of after 10 to 12 s, and needs no kernel patch.
+  - IcelandSysCfg.cpp -> BaldurSysCfg.cpp, IcelandThermalLevel.cpp -> BaldurThermalLevel.cpp (without Low Power Mode and the GPU's sensor).
+- The same repository, package/acm (BSD-2-Clause-Patent) -> acm/: MinimalAppleACMAbi.h and LICENSE unchanged. Changed, each place marked
+  "baldur" in the source: a context's 16 bytes and the seeds of data types 13 and 14 are random (upstream: a fixed text and a counter), the
+  audit in the log and the IORegistry stops before those 16 bytes, an out-of-line answer reports its size, the framework's locking for user
+  clients is on, symbols renamed (minimal_appleacm_ -> baldur_platform_acm_, minimal_acm_ -> baldur_platform_acmreg_), no hook file. The
+  starter (MinimalAppleACMProbe.cpp) is new: it refuses while Apple's own kext is in the kernel. What is refused stays refused: a policy is
+  never satisfied by it, unknown commands are "not supported".
+- ixame/wuji a265cd91e8c7, package/WujiSoccp.cpp and ShengBattmgr.c (BSD-2-Clause-Patent, Legion Y700 TB324ZC, the same SM8850P): attaching to
+  the SOCCP that the boot loader started (SMP2P item, ping, then GLINK from the indices found) and what its battery manager answered there.
+- UniXNU/UniXNU-sheng 358df514adf2 through package/BaldurQcom: GLINK, SMEM and SMP2P.
+- Linux drivers/spmi/spmi-pmic-arb.c, drivers/hwspinlock/qcom_hwspinlock.c, drivers/mailbox/qcom-ipcc.c, drivers/rpmsg/qcom_glink_smem.c,
+  drivers/power/supply/qcom_battmgr.c (GPL-2.0) and joonhoekim/tb323fu-linux 26d6c9172850 (this tablet): facts only, no code.
+- Read from this tablet under Android: the live device tree, the message layouts and property numbers in qti_battery_charger.ko, and the
+  values in /sys/class/power_supply. Nothing of it is included.

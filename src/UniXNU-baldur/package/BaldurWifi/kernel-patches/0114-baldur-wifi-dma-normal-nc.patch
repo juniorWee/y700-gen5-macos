@@ -1,0 +1,38 @@
+# From UniXNU-iceland iceland-wifi-dma-normal-nc: low DDR 0xb0000000..0xb8000000 is the Wi-Fi radio's memory. XNU does not own it and would
+# map it as device memory when asked for write-combined, where the ath12k core's unaligned and zeroing accesses fault; here it becomes
+# normal, not cached memory.
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -1987,6 +1987,13 @@ baldur_scanout_pa(pmap_paddr_t pa)
+ }
+ #define BALDUR_SCANOUT_MEM_ATTR (ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB) | ARM_PTE_SH(SH_OUTER_MEMORY))
+ 
++/* TB323FU Wi-Fi: the radio's 128 MiB of low DDR, which XNU does not own (package/BaldurWifi/BaldurWifiDma.cpp). */
++static inline bool
++baldur_wifi_dma_pa(pmap_paddr_t pa)
++{
++	return pa >= 0xb0000000ULL && pa < 0xb8000000ULL;
++}
++
+ vm_map_address_t
+ pmap_map_bd_with_options(
+ 	vm_map_address_t virt,
+@@ -2019,7 +2026,7 @@ pmap_map_bd_with_options(
+ 
+ 	switch (options & PMAP_MAP_BD_MASK) {
+ 	case PMAP_MAP_BD_WCOMB:
+-		if (is_dram_addr(start)) {
++		if (is_dram_addr(start) || baldur_wifi_dma_pa(start)) {
+ 			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS
+@@ -6169,7 +6176,7 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+ 		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+ 		break;
+ 	case VM_WIMG_WCOMB:
+-		if (is_dram_addr(pa)) {
++		if (is_dram_addr(pa) || baldur_wifi_dma_pa(pa)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS

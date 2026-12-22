@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "os_profile": "macos-27.3-26C5035r",
+  "unixnu": {"commit": "733ec93c4b6e41e9b08eef71c7062a9f4758418f"},
+  "ipsw": {"build": "26C5035r", "kernelcache_sha256": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9"}
+}

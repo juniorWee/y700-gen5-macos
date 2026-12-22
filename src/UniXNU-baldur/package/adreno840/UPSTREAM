@@ -1,0 +1,3 @@
+Adreno 840 kernel driver from zhangxucheng018/UniXNU-iceland ed9dc17 (package/adreno840, BSD-2-Clause-Patent; same SM8850P).
+Local changes (TB323FU): GPU level table from this tablet's device tree (qcom,gpu-pwrlevels-1, speed bin 0xfc: 1100 and 1000 MHz
+instead of 967 and 539), this tablet's own firmware, baldur-gpu boot argument, software GPU as the way back, log to the kernel log.

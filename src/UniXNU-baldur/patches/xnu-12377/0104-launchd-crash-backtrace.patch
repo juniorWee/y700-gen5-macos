@@ -1,0 +1,64 @@
+baldur: on a critical (launchd) exit, print the user registers, frame chain, main image base and shared cache slide.
+From wuji 0012's sheng_dump_user_backtrace; launchd's abort after its boot tasks leaves no reason otherwise.
+
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1998,6 +1998,14 @@
+ #endif /* DEVELOPMENT */
+ 
+ 	char *exit_reason_desc = exit_reason_get_string_desc(p->p_exit_reason);
++
++#if __arm64__
++	/* baldur: launchd's own crash (an abort leaves no reason) shows where it was: registers, frame chain, image bases. */
++	if (current_proc() == p) {
++		extern void baldur_dump_user_backtrace(const char *tag);
++		baldur_dump_user_backtrace(proc_best_name(p));
++	}
++#endif /* __arm64__ */
+ 
+ 	if (p->p_exit_reason == OS_REASON_NULL) {
+ 		printf("pid %d exited -- no exit reason available -- (signal %d, exit %d)\n",
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -960,6 +960,41 @@
+ 	return exception_triage_thread(exception, code, codeCnt, thread);
+ }
+ 
++#if __arm64__
++/*
++ * baldur (from wuji's sheng_dump_user_backtrace): print the current thread's user registers and frame-pointer chain, with
++ * the main image's load address and the shared cache slide so the return addresses can be symbolicated offline.
++ */
++void baldur_dump_user_backtrace(const char *tag);
++void
++baldur_dump_user_backtrace(const char *tag)
++{
++	arm_saved_state_t *ss = find_user_regs(current_thread());
++	task_t task = current_task();
++	if (ss == NULL) {
++		return;
++	}
++	printf("baldur-ubt %s: main=0x%llx cache_slide=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx\n", tag,
++	    (unsigned long long)task->mach_header_vm_address, (unsigned long long)task->task_shared_region_slide,
++	    get_saved_state_pc(ss), get_saved_state_lr(ss), get_saved_state_sp(ss), get_saved_state_fp(ss));
++	printf("baldur-ubt %s: x0=0x%llx x1=0x%llx x2=0x%llx x3=0x%llx x8=0x%llx x16=0x%llx x19=0x%llx x20=0x%llx\n", tag,
++	    get_saved_state_reg(ss, 0), get_saved_state_reg(ss, 1), get_saved_state_reg(ss, 2), get_saved_state_reg(ss, 3),
++	    get_saved_state_reg(ss, 8), get_saved_state_reg(ss, 16), get_saved_state_reg(ss, 19), get_saved_state_reg(ss, 20));
++	uint64_t fp = get_saved_state_fp(ss);
++	for (int i = 0; i < 40 && fp != 0 && (fp & 7) == 0; i++) {
++		uint64_t frame[2];
++		if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
++			break;
++		}
++		printf("baldur-ubt %s: #%d ret=0x%llx\n", tag, i, frame[1] & 0x00007fffffffffffULL);
++		if (frame[0] <= fp) {
++			break;
++		}
++		fp = frame[0];
++	}
++}
++#endif /* __arm64__ */
++
+ kern_return_t
+ bsd_exception(
+ 	exception_type_t        exception,

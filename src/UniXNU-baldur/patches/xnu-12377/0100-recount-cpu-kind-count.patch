@@ -1,0 +1,24 @@
+From: TB323FU bring-up
+Subject: recount: size per-kind usage for every CPU kind on AMP
+
+M1 panic on TB323FU: Kernel data abort in recount_switch_thread+0x84 (ldadd at
+usage + 1 * 24, far = next page + 4) with only the efficiency CPU0 online.
+
+--- a/osfmk/kern/recount.c	2026-12-21 16:13:26
++++ b/osfmk/kern/recount.c	2026-12-21 16:13:26
+@@ -161,6 +161,15 @@
+ 		cpu_kind_bits |= 1 << _topo_cpu_kinds[i];
+ 	}
+ 	_recount_cpu_kind_count = __builtin_popcount(cpu_kind_bits);
++#if __AMP__
++	/*
++	 * Usage arrays are indexed by the CPU kind itself (P = 0, E = 1), not by a dense rank, so a
++	 * system that brings up only efficiency cores (TB323FU M1 boots with cpus=1) would size them
++	 * for one kind and index [1]: an out-of-bounds atomic in recount_switch_thread that faults on
++	 * the next page. Always size them for every kind.
++	 */
++	_recount_cpu_kind_count = RECOUNT_CPU_KIND_COUNT;
++#endif // __AMP__
+ 	assertf(_recount_cpu_kind_count <= RECOUNT_CPU_KIND_COUNT,
+ 	    "detected number of CPU kinds (%u) greater-than expected (%u), from bits 0x%x",
+ 	    _recount_cpu_kind_count, RECOUNT_CPU_KIND_COUNT, cpu_kind_bits);

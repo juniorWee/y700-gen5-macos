@@ -1,0 +1,4 @@
+BaldurGopDisplay, BaldurMacos27Services, BaldurSoftMetal and scripts/{build-baldur-*,baldur_archive_util}.py,
+scripts/{legacy-display,net-ether}-26C5035r.json come from https://github.com/minghangfeng-maker/y700g5-macos
+at 21fab549f5a8af0f12ddaf5b035ed0cf96a61d93 (SPDX BSD-2-Clause-Patent per file; see the LICENSE files kept beside them).
+Local changes: no USB CDC, no Adreno 840 firmware loader or driver, native_exit_trace stays with BootUiTraceProbe.c.

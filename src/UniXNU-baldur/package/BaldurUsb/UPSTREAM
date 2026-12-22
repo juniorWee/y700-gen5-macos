@@ -1,0 +1,29 @@
+USB host driver for the TB323FU (baldur, SM8850P) under macOS 27.3. Not a copy of one file: the register sequences, the interrupt scheme and
+the way Apple's AppleUSBXHCI is used come from the four sources below; the code was written for this tablet.
+
+UniXNU/UniXNU-sheng, drivers/QcomDwc3 (BSD-2-Clause-Patent), through
+zhangxucheng018/UniXNU-iceland ed9dc17c91cf, package/usb/IcelandDwc3.cpp (BSD-2-Clause-Patent)
+    power domain, clock, PHY and host role order for the SM8850P; one-to-one SMMU context; provider for AppleUSBXHCI
+mzakamin-hub/UniXNU-iceland a059578f5718, drivers/xnu/iokit/Native/IcelandUsbHost/IcelandXhciHost.cpp and
+bsd/dev/hakios_iceland_usbh_smmu.h (BSD-2-Clause-Patent)
+    interrupters 1 and 2 served without a line; choice of a free SMMU entry and context; ports held at full power (there: a kernel patch)
+5aaee9/tb322fc-unixnu-macos 8341b1ca05da, package/Tb322fcUsbHost/Tb322fcXhciHost.cpp (BSD-2-Clause-Patent)
+    AppleUSBXHCI taken from the running kernel's kext, with its four replaced methods
+joonhoekim/tb323fu-linux 26d6c9172850, userspace/platform/libexec/tb323fu-usb-port (MIT) and docs
+    facts about this tablet only, no code: GPIO 30 switches the USB 2 lines between the connectors, 5 V comes from the Type-C firmware
+this tablet's own Android module dwc3-msm.ko
+    facts only, no code: the firmware's on/off register, PIPE clock order, two host settings (GUCTL1 packet gap, GUCTL3 retries)
+yzddmr6/onepluspad-2pro-macos, CHANGELOG
+    a fact only, no code: a DMA mapping wider than macOS's memory turns bad accesses into resets of the machine
+
+Different here
+    Host only: no AppleUSBXDCI, no UCSI, no charger and no VBUS register.
+    The controller is taken over from any state, without touching a block that has no clock, and everything is undone after a failure.
+    The SMMU context maps only the memory macOS owns.
+    Table entries of the SMMU context are "not global", its ASID is one no other context uses.
+    Ports are held at full power with Apple's own AppleUSBHostPort::setPowerFloor instead of a patch to the kernel's power management.
+    Class layout and the HID driver rules are read from the pinned kernel collection at build time (scripts/build-baldur-usb.py).
+    Tables and addresses are from this tablet's device tree.
+    tests/usb_model.cpp: the register sequences against a model of the hardware.
+
+Licence: BSD-2-Clause-Patent, see LICENSE.

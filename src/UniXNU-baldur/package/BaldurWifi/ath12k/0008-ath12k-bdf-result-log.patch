@@ -1,0 +1,20 @@
+BaldurWifi 0008: ath12k: log the result of every board file download
+
+Log lines only (idea from Ath12kWifi aa9a1b0 tools/patches/ath12k-bdf-fallback.patch): the board id the chip
+reports and the size and QMI result of regdb and board file decide whether the radio can transmit at all.
+
+--- a/qmi.c
++++ b/qmi.c
+@@ -3305,7 +3305,11 @@
+ 
+ 	ret = ath12k_qmi_load_file_target_mem(ab, bd.data, fw_size, type);
+ 	if (ret < 0)
+-		ath12k_warn(ab, "qmi failed to load bdf file\n");
++		ath12k_warn(ab, "qmi failed to load bdf file (type %d, %u bytes, ret %d)\n",
++			    type, fw_size, ret);
++	else
++		ath12k_info(ab, "qmi bdf type %d loaded: %u bytes, board_id 0x%x\n",
++			    type, fw_size, ab->qmi.target.board_id);
+ 
+ out:
+ 	ath12k_core_free_bdf(ab, &bd);

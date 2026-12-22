@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The power key and the two volume keys as one HID consumer-control device.
+//   Power        PMK8850's power-on block (PMIC bus 0, address 0, 0x1300), status bit 7
+//   Volume down  the same block's "resin" input, status bit 6 (on iceland's tablet this is volume up)
+//   Volume up    TLMM gpio101, low while pressed (iceland: a PMIC gpio, volume down)
+// hwinfo/live.dts: qcom,pmk8850@0/pon_hlos@1300 with pwrkey (code 0x74) and resin (code 0x72); soc/gpio_keys/vol_up (code 0x73,
+// gpio 101 active low) with its pin state "input-enable, bias-pull-up".
+//
+// The keys are looked at 20 times a second, 50 times while in use. No interrupt: the PMIC arbiter's is one line for every peripheral of
+// that bus. The PMIC is only read, through the arbiter's observer channel of that one block; no PMIC register is ever written.
+//
+// Level 1 logs the presses and publishes nothing. Level 2 publishes the device (package/BaldurTouch/BaldurHidDevice.cpp).
+// The PMIC's own long-press reset stays as the firmware set it.
+//
+// Register use and the 420 ms press from iceland's package/power/IcelandButtonsProbe.cpp.
+#include "BaldurPlatform.h"
+#include "BaldurHidDevice.h"
+#include <IOKit/IOBufferMemoryDescriptor.h>
+
+namespace {
+
+// spmi@c400000 (arbiter version 8): core, channel map, channel owners, observer channels (0x20 bytes each for execution environment 0).
+constexpr uint64_t kCore = 0x0c400000, kMap = 0x0c403000, kOwners = 0x0c42a000, kObservers = 0x0c4c0000, kPin = 0x0f165000;
+constexpr uint32_t kChannels = 0x2000, kPonBlock = 0x013;                      // PMIC address 0, peripheral 0x13
+constexpr uint32_t kCommand = 0x00, kStatus = 0x08, kReadData = 0x18, kReadLong = 1u << 27, kDone = 1u << 0, kErrors = 0x7e;
+constexpr uint8_t kRegType = 0x04, kRegSubtype = 0x05, kRegLevels = 0x10;
+constexpr uint8_t kPonPower = 1u << 7, kPonResin = 1u << 6;
+constexpr uint8_t kPower = 1u << 0, kVolumeUp = 1u << 1, kVolumeDown = 1u << 2;   // the report's bits
+constexpr uint32_t kPowerPressMs = 420;   // loginwindow ignores a shorter press of a Mac's power key
+
+// Consumer control: three keys, five bits of padding.
+const uint8_t kDescriptor[] = {0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x09, 0x30,
+                               0x09, 0xe9, 0x09, 0xea, 0x81, 0x02, 0x95, 0x05, 0x81, 0x01, 0xc0};
+
+BaldurPlatformWindow gPon, gVolume;
+uint32_t gLevel, gPonErrors;
+bool gUsePon, gUsePin;
+
+bool readPon(uint8_t reg, uint8_t *value)
+{
+    gPon.wr(kCommand, kReadLong | uint32_t(reg) << 4);   // one byte
+    for (unsigned n = 0; n < 1000; ++n) {
+        const uint32_t status = gPon.rd(kStatus);
+        if (!(status & kDone)) {
+            IODelay(1);
+            continue;
+        }
+        if (status & kErrors) return false;
+        *value = uint8_t(gPon.rd(kReadData));
+        return true;
+    }
+    return false;
+}
+
+void findPon()
+{
+    BaldurPlatformWindow core, map, owners;
+    uint32_t version = 0, channels = 0, owner = 0;
+    int channel = -1;
+    if (core.open(kCore, 0x3000) && map.open(kMap, 4 * kChannels) && owners.open(kOwners, 4 * kChannels)) {
+        version = core.rd(0);
+        channels = core.rd(4) & 0x1fff;
+        if (version >= 0x80000000u && version < 0x90000000u)
+            for (uint32_t n = 0; n < channels; ++n) {
+                const uint32_t word = map.rd(4 * n);
+                if ((word & 0x1fff) != kPonBlock) continue;
+                const uint32_t who = owners.rd(4 * n) & 7;
+                if (channel >= 0 && (who || !owner)) continue;   // the first one, unless a later one is ours
+                channel = int(n);
+                owner = who;
+            }
+    }
+    core.close();
+    map.close();
+    owners.close();
+    uint8_t type = 0, subtype = 0, levels = 0;
+    const bool read = channel >= 0 && gPon.open(kObservers + 0x20 * uint64_t(channel), 0x20) && readPon(kRegType, &type) &&
+                      readPon(kRegSubtype, &subtype) && readPon(kRegLevels, &levels);
+    gUsePon = read && type == 0x01 && subtype == 0x09;
+    BP_LOG("buttons: PMIC arbiter %#x with %u channels, power-on block on channel %d (owner %u): type %#x/%#x, levels %#x%s", version, channels,
+           channel, owner, type, subtype, levels, gUsePon ? "" : "; power and volume down are OFF");
+}
+
+void findPin()
+{
+    if (!gVolume.open(kPin, 0x1000)) {
+        BP_LOG("buttons: gpio101 not mapped");
+        return;
+    }
+    const uint32_t before = gVolume.rd(0);
+    gUsePin = !(before & 0x3c) && !(before & 1u << 9);   // plain gpio, not driven
+    if (gUsePin && gLevel >= 2 && (before & 3) != 3) gVolume.wr(0, before | 3);   // the pull-up of its pin state, nothing else
+    BP_LOG("buttons: gpio101 setting %#x -> %#x, level %u%s", before, gVolume.rd(0), gVolume.rd(4) & 1, gUsePin ? "" : "; volume up is OFF");
+}
+
+uint8_t look()
+{
+    uint8_t keys = gUsePin && !(gVolume.rd(4) & 1) ? kVolumeUp : 0, levels = 0;
+    if (!gUsePon) return keys;
+    if (readPon(kRegLevels, &levels)) {
+        gPonErrors = 0;
+        if (levels & kPonPower) keys |= kPower;
+        if (levels & kPonResin) keys |= kVolumeDown;
+    } else if (++gPonErrors == 100) {
+        gUsePon = false;
+        BP_LOG("buttons: the PMIC no longer answers, power and volume down are OFF");
+    }
+    return keys;
+}
+
+// The class is made by the touch driver as well, and making it twice at the same moment is not possible: give it the time it needs.
+void waitForClass()
+{
+    const OSSymbol *name = OSSymbol::withCString("BaldurHidDevice");
+    for (unsigned waited = 0; name && waited < 30000 && !OSMetaClass::getMetaClassWithName(name); waited += 250) IOSleep(250);
+    OSSafeReleaseNULL(name);
+    IOSleep(250);
+}
+
+void keyThread(void *, wait_result_t)
+{
+    IOService *device = nullptr;
+    IOBufferMemoryDescriptor *report = nullptr;
+    if (gLevel >= 2) {
+        waitForClass();
+        BaldurHidConfig config = {};
+        config.transport = "SPMI";
+        config.manufacturer = "BALDUR";      // not Apple's name: Apple's own drivers would take the device
+        config.product = "TB323FU Buttons";
+        config.vendorId = 0x1af4;
+        config.productId = 0x5042;
+        config.locationId = 0x42544e53;
+        config.primaryUsagePage = 0x0c;
+        config.primaryUsage = 0x01;
+        config.reportDescriptor = kDescriptor;
+        config.reportDescriptorLen = sizeof kDescriptor;
+        IOService *platform = IOService::getPlatform();
+        device = platform ? baldur_hid_create_device(platform, &config) : nullptr;
+        report = IOBufferMemoryDescriptor::withCapacity(1, kIODirectionOut, false);
+        BP_LOG("buttons: HID device %s", device && report ? "published" : "FAILED, only watching");
+        if (report) report->setLength(1);
+    }
+    uint8_t seen = look(), sent = 0, ignored = seen;   // a key that is down from the start counts after it was released once
+    if (ignored) BP_LOG("buttons: down from the start, ignored until released: %#x", ignored);
+    uint64_t usedMs = baldur_platform_ms(), powerMs = 0;
+    uint32_t told = 0, errors = 0;
+    for (;;) {
+        IOSleep(sent || baldur_platform_ms() - usedMs < 10000 ? 20 : 50);
+        uint8_t raw = look();
+        if (raw != seen) {
+            IOSleep(10);
+            if (look() != raw) continue;   // still bouncing
+            seen = raw;
+            if (++told <= 40)
+                BP_LOG("buttons: %s%s%s%s", raw & kPower ? "power " : "", raw & kVolumeUp ? "volume-up " : "", raw & kVolumeDown ? "volume-down " : "",
+                       raw ? "down" : "all released");
+        }
+        const uint64_t now = baldur_platform_ms();
+        if (seen) usedMs = now;
+        ignored &= seen;
+        uint8_t keys = seen & ~ignored;
+        if (keys & ~sent & kPower) powerMs = now;
+        if (sent & ~keys & kPower && now - powerMs < kPowerPressMs) keys |= kPower;
+        if (keys == sent) continue;
+        if (device && report) {
+            *static_cast<uint8_t *>(report->getBytesNoCopy()) = keys;
+            const IOReturn rc = baldur_hid_handle_report(device, report, 0, 0);
+            if (rc != kIOReturnSuccess) {   // tried again on the next look: a key must not stay down in macOS
+                if (++errors <= 5) BP_LOG("buttons: report error %#x", rc);
+                continue;
+            }
+        }
+        sent = keys;
+    }
+}
+
+}  // namespace
+
+void baldur_platform_buttons(uint32_t level)
+{
+    gLevel = level;
+    findPon();
+    findPin();
+    if (gUsePon || gUsePin) (void)baldur_platform_thread(keyThread, "baldur-buttons");
+}

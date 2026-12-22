@@ -1,0 +1,42 @@
+# Board XNU 12377 patches for production macos-26 + Xcode 26.6 builds, in application order.
+# TB323FU M1: minimal set for the first macOS XNU verbose boot; 0010 is upstream as macos-verbose-text-console.patch.
+0001-arm64-platform-sleep-hook.patch
+0003-owner-root-inert-globals.patch
+0006-unixnu-kernel-stack-shift.patch
+0007-darwin26-posix-spawnattr.patch
+0008-sm8850-amp-edge-scheduler.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0009-wuji-ufs-driver.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0010-wuji-vc-text-console.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0011-wuji-adreno-grant-all.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0012-ipados27-arm64e-4k-runtime.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0013-ipados27-appsync.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0014-ipados27-daily-quiet.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0015-wuji-launch-policy.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0016-wuji-wifi-xnu.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0017-wuji-migration-rerun.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0018-wuji-adsp-audio-xnu.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0019-wuji-bluetooth-xnu.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0020-wuji-compositor-prime.patch
+# M1 off (Wuji iPadOS/peripheral or now upstream; full list in series.wuji-full): 0021-wuji-cpu-idle-mach.patch
+# ArmCpu optional board symbols, inert for M1.
+0099-baldur-m1-armcpu-weak-defaults.patch
+# recount usage arrays sized for every CPU kind (M1 panic in recount_switch_thread with cpus=1).
+0100-recount-cpu-kind-count.patch
+0101-source-storage-runtime.patch
+0102-panic-record-to-ufs.patch
+0103-macos-47bit-user-va-pmap.patch
+0104-launchd-crash-backtrace.patch
+0105-lockdown-mode-state-public.patch
+0106-macos-desiredvnodes.patch
+0107-baldur-services-softmetal-stderr.patch
+0108-baldur-scanout-writecombine.patch
+# From y700g5-macos (same tablet): no set/way cache flush in WFI, cpu_ttep cleaned for secondary CPUs; zone map VA 8 GiB so an 8 GiB window fits.
+0109-oryon-wfi-and-ttbr-clean.patch
+0110-zone-map-va-8g.patch
+# From UniXNU-iceland (same SoC): copy blocks whose descriptor and isa Apple's kexts signed.
+0111-signed-block-descriptors.patch
+# baldur: a second boot argument line for the board drivers (/chosen baldur-boot-args).
+0112-baldur-more-boot-args.patch
+0113-baldur-nm-shader-cache-view.patch
+# From UniXNU-iceland: the Wi-Fi radio's low DDR as normal, not cached memory (package/BaldurWifi).
+0114-baldur-wifi-dma-normal-nc.patch
