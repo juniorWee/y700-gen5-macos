@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# How macOS gets on with the Bluetooth controller, for a test that nobody watches. As root for all of it; takes up to a minute. The last
+# three bytes of every Bluetooth address are blanked.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+say() { printf '\n== %s\n' "$*"; }
+{
+    say 'driver (qbt_boot: 0 = up, else an errno; it waits for a start under way)'
+    ls -l /dev/cu.BLTH
+    sysctl kern.qbt_boot kern.qbt_firmware
+    say 'service'
+    ioreg -r -n bluetooth -d 1 -w 0 | grep -v local-mac-address
+    say 'what the start-up job left for the daemons (org.unixnu.baldur-bluetooth)'
+    ls -l /private/etc/bluetool
+    defaults read /Library/Preferences/com.apple.MobileBluetooth.debug GATT
+    say 'daemons'
+    ps axo pid,etime,time,command | grep -E '[b]luetooth(d|userd|audiod)|[B]lueTool|[B]luetoothSetup'
+    for job in com.apple.bluetoothd com.apple.BlueTool; do
+        echo "$job"
+        launchctl print "system/$job" | grep -E '^[[:space:]](state|runs|pid|last exit code|last terminating signal) ='
+    done
+    say 'macOS'
+    system_profiler SPBluetoothDataType
+    say 'keyboards and pointing devices'
+    hidutil list --matching '[{"PrimaryUsagePage":1,"PrimaryUsage":2},{"PrimaryUsagePage":1,"PrimaryUsage":6}]'
+    say 'the daemons in the log, last ten minutes'
+    log show --last 10m --info --style compact --predicate 'process == "bluetoothd" OR process == "BlueTool"' | tail -n 400
+} 2>&1 | sed -E 's/(([0-9A-Fa-f]{2}[:-]){3})([0-9A-Fa-f]{2}[:-]){2}[0-9A-Fa-f]{2}/\1xx:xx:xx/g'

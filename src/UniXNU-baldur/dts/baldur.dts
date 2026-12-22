@@ -13,13 +13,13 @@
         status = "okay";
     };
 
-    // Export /arm-io/bluetooth in ADT before launchd evaluates bluetoothd/BlueTool.
-    // wuji_bt.cpp populates local-mac-address and IOService("bluetooth") synchronously at boot.
+    // Export /arm-io/bluetooth in ADT before launchd evaluates bluetoothd/BlueTool. BaldurBluetooth fills in the address.
     bluetooth {
         device_type = "bluetooth";
         compatible = "qcom,wcn7860-bt";
         unixnu,adt-name = "bluetooth";
-        transport-encoding = <1>;
+        // 3: the stock BlueTool has a way for it without a boot script (docs/baldur-bluetooth.md).
+        transport-encoding = <3>;
         transport-speed = <3200000>;
         status = "okay";
     };

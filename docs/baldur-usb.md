@@ -1,7 +1,8 @@
 # baldur-usb: keyboards, mice, hubs and sticks for macOS on the Y700 Gen 5
 
 Status 2026-12-22: it compiles (`check-undef.py`: 0 missing) and the register sequences are tested on the Mac against a model of the hardware.
-**On the tablet only level 1 (look, change nothing) has run.** It found the three supplies on, and the USB 2 repeater (NXP) still held in reset. Package `package/BaldurUsb`, archive `libBaldurUsb.a`. Firmware: none. User space: nothing to install.
+**On the tablet level 2 starts the host** (2026-12-22): AppleUSBXHCI runs, two root ports, the repeater is out of reset, the SMMU entry is taken.
+Nothing has been plugged in yet. Package `package/BaldurUsb`, archive `libBaldurUsb.a`. Firmware: none. User space: nothing to install.
 
 ## What to plug in where
 
@@ -57,7 +58,7 @@ Source: UniXNU-iceland (same SoC). Lines: `hwinfo/live.dts`.
 | plug orientation | GPIO 60 | the same (bottom connector only) | 25600 |
 | connectors | one | **two on one controller** | |
 | USB 2 line switch | none | **GPIO 30**: low bottom, high side | 12380-12383 |
-| repeater | PMIH0108 over SPMI, needs a clock bit | **NXP PTN3222**, I2C 0x4f, reset PMH0110 F GPIO 14: only looked at | 24384, 25670 |
+| repeater | PMIH0108 over SPMI, needs a clock bit | **NXP PTN3222**, I2C 0x4f, reset PMH0110 F GPIO 14: raised if found low | 24384, 25670 |
 | 5 V | reads UCSI and the boost converter | nothing, the firmware does it | |
 | supplies | L4F, L15B, L5B, L1D, L3D | L4F 880 mV, L15B 1800 mV, L5B 3104 mV; L1D and L3D belong to storage | 8602, 8252, 8066 |
 | firmware's on/off register | not read | 0x1fc6000 | 25571 |
@@ -70,7 +71,7 @@ Lines begin with `BALDUR Usb:`. Before each risky step there is a `next: …` li
 | line | meaning |
 |---|---|
 | `look only: nothing was changed` | level 1 is through |
-| `the repeater's reset line is LOW` | USB 2 cannot work, the repeater is held in reset |
+| `the repeater's reset line is LOW` | before the host: USB 2 cannot work. As found: level 2 raises it (`taken out of reset`) |
 | `core reset (…) does not finish` | a PHY gives no clock |
 | `SMMU: no context bank` / `no entry for the stream` | the hypervisor refuses |
 | `AppleUSBXHCI is not the expected build` | the kernel collection changed: build the archive again |

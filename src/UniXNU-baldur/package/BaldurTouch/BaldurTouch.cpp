@@ -318,6 +318,7 @@ void worker(void *, wait_result_t)
     bool useSum = true, down = false;
     uint64_t lastGoodMs = nowMs(), lastTouchMs = 0;
     uint32_t heldBefore = 0;
+    int32_t sentX[NVT_MAX_FINGERS + 1] = {}, sentY[NVT_MAX_FINGERS + 1] = {};
     auto send = [&](const pianotouch::GestureOut &out) {
         for (unsigned r = 0; r < out.n; ++r) {
             uint8_t bytes[pianotouch::kMaxReportBytes] = {};
@@ -327,7 +328,7 @@ void worker(void *, wait_result_t)
             if (rc != kIOReturnSuccess && ++reportErrors <= 5u) IOLog("BALDUR Touch: report error %#x\n", rc);
             ++reports;
         }
-        for (unsigned n = 0; n < out.noteCount && touches <= 40u; ++n)
+        for (unsigned n = 0; n < out.noteCount && touches <= 5u; ++n)
             IOLog("BALDUR Touch: gesture %u at %d,%d after %u ms\n", unsigned(out.notes[n].kind), out.notes[n].x, out.notes[n].y,
                   out.notes[n].ms);
     };
@@ -407,7 +408,7 @@ void worker(void *, wait_result_t)
         }
         for (unsigned i = 0; i <= NVT_MAX_FINGERS; ++i)
             if (!seen[i]) slotFrames[i] = 0;
-        if (n && !down && !toggled && ++touches <= 40u)
+        if (n && !down && !toggled && ++touches <= 5u)   // no more: taps on an on-screen keyboard spell passwords
             IOLog("BALDUR Touch: touch %u fingers=%u raw=%u,%u pixel=%d,%d reports=%u errors=%u\n", touches, n, fingers[0].x,
                   fingers[0].y, contacts[0].x, contacts[0].y, reports, reportErrors);
         // Five fingers held: the other kind of input, once per hold.
@@ -425,14 +426,20 @@ void worker(void *, wait_result_t)
             IOSleep(4);
             continue;
         }
-        // Resting or moving fingers go out 60 times a second; every other change goes out at once.
+        // A finger that comes or goes is sent at once, a moving one about 140 times a second (more often than the panel draws), a resting
+        // one 60 times.
         uint32_t held = 0;
-        for (unsigned i = 0; i < n; ++i) held |= 1u << contacts[i].id;
-        if (direct && n && down && held == heldBefore && now - lastTouchMs < 16u) {
-            IOSleep(4);
+        bool moved = false;
+        for (unsigned i = 0; i < n; ++i) {
+            held |= 1u << contacts[i].id;
+            moved = moved || contacts[i].x != sentX[contacts[i].id] || contacts[i].y != sentY[contacts[i].id];
+        }
+        if (direct && n && down && held == heldBefore && now - lastTouchMs < (moved ? 6u : 16u)) {
+            IOSleep(2);
             continue;
         }
         heldBefore = held;
+        for (unsigned i = 0; i < n; ++i) sentX[contacts[i].id] = contacts[i].x, sentY[contacts[i].id] = contacts[i].y;
         if ((n || down) && direct) {
             pianotouch::NativeContact touching[NVT_MAX_FINGERS];
             for (unsigned i = 0; i < n; ++i)
@@ -447,7 +454,7 @@ void worker(void *, wait_result_t)
             lastTouchMs = now;
         }
         down = n != 0;
-        IOSleep(now - lastTouchMs < 3000u ? 4 : 15);
+        IOSleep(n ? 2 : now - lastTouchMs < 3000u ? 4 : 8);
     }
 }
 

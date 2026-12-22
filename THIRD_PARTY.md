@@ -4,6 +4,7 @@ Every driver folder under `src/UniXNU-baldur/package/` has an `UPSTREAM` file th
 
 | Source | Used for | Licence of the files used |
 | --- | --- | --- |
+| [breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong), [UniXNU/QcaBluetooth](https://github.com/UniXNU/QcaBluetooth) | Bluetooth: answers to Apple's vendor commands, serial device | BSD-2-Clause-Patent |
 | [K1ym/UniXNU-wuji](https://github.com/K1ym/UniXNU-wuji) (branch `ipados27`) | The board repository this one started from (Y700 TB324ZC): layout, SoC layer, kernel patches | SPDX tags in the source files: BSD-2-Clause-Patent |
 | [UniXNU/UniXNU](https://github.com/UniXNU/UniXNU), [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) | Framework; storage glue, boot log, Qualcomm helpers, audio, clock and backlight models | BSD-2-Clause-Patent |
 | [UniXNU/ShengUfs](https://github.com/UniXNU/ShengUfs) | Storage driver (only our patch is here) | BSD-2-Clause |
@@ -13,7 +14,7 @@ Every driver folder under `src/UniXNU-baldur/package/` has an `UPSTREAM` file th
 | [Droid-VM/macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) | Plug-in entry of the software Metal renderer | BSD-2-Clause-Patent |
 | [ixame/wuji](https://github.com/ixame/wuji) | Speaker path | BSD-2-Clause-Patent |
 | [Nothing1024/y700-gen3-macos](https://github.com/Nothing1024/y700-gen3-macos) | Rotation helper and on-screen keyboard | see `package/BaldurDesktop/LICENSE.y700-gen3-macos` |
-| [5aaee9/tb322fc-unixnu-macos](https://github.com/5aaee9/tb322fc-unixnu-macos), [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos), [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro) | USB, backlight and touch parts | BSD-2-Clause-Patent; Apache-2.0 for the touch files that say so |
+| [5aaee9/tb322fc-unixnu-macos](https://github.com/5aaee9/tb322fc-unixnu-macos), [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos), [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro) | USB, backlight, touch and Bluetooth parts | BSD-2-Clause-Patent; Apache-2.0 for the touch files that say so |
 | [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) | UEFI platform package and BootShim patch | BSD-2-Clause-Patent |
 | [apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu) | The kernel patches quote a few lines of context around each change | APSL-2.0 |
 | [UniXNU/Ath12kWifi](https://github.com/UniXNU/Ath12kWifi) (Linux ath12k, mac80211) | Not here; fetched when building. The patches in `package/BaldurWifi/ath12k` apply to it | BSD-3-Clause-Clear and GPL-2.0 |

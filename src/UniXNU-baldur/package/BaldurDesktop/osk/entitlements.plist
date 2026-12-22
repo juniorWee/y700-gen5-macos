@@ -4,5 +4,10 @@
 <dict>
 	<key>com.apple.private.accessibility.visuals</key>
 	<true/>
+	<key>com.apple.private.tcc.allow</key>
+	<array>
+		<string>kTCCServiceAccessibility</string>
+		<string>kTCCServiceListenEvent</string>
+	</array>
 </dict>
 </plist>

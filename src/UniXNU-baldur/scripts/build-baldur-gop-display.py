@@ -1156,8 +1156,10 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         ('    IOMemoryMap *bootMapping=nullptr;\n    void *shadow=nullptr;',
          '    IOMemoryMap *bootMapping=nullptr;\n'
          '    uint32_t panelTurn;   // 0, 90 or 270; no initializer: IOKit objects are zero-allocated\n'
-         '    uint32_t panelWidth(uint32_t width,uint32_t height) const {return panelTurn?height:width;}\n'
-         '    uint32_t panelHeight(uint32_t width,uint32_t height) const {return panelTurn?width:height;}\n'
+         '    static uint32_t onPanel(uint32_t pixels) {return baldur_panel_large()?pixels/3*4:pixels;}\n'
+         '    static uint32_t ofPanel(uint32_t pixels) {return baldur_panel_large()?pixels/4*3:pixels;}\n'
+         '    uint32_t panelWidth(uint32_t width,uint32_t height) const {return panelTurn?onPanel(height):width;}\n'
+         '    uint32_t panelHeight(uint32_t width,uint32_t height) const {return panelTurn?onPanel(width):height;}\n'
          '    bool panelIs(const PE_Video &video,uint32_t width,uint32_t height) const {\n'
          '        return video.v_width==panelWidth(width,height) && video.v_height==panelHeight(width,height);\n'
          '    }\n'
@@ -1165,6 +1167,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         ('extern "C" void native_legacy_direct_snapshot(void);\nclass NativeLegacyDisplay : public IOMobileFramebufferLegacy {\n',
          'extern "C" void native_legacy_direct_snapshot(void);\n'
          'extern "C" uint32_t baldur_panel_turn(void);\n'
+         'extern "C" uint32_t baldur_panel_large(void);\n'
          'extern "C" void *baldur_panel_canvas(uint64_t);\n'
          'extern "C" bool baldur_panel_turn_copy(volatile void *,uint64_t,uint64_t,const void *,uint64_t,uint64_t,uint32_t,uint32_t,bool);\n'
          'class NativeLegacyDisplay : public IOMobileFramebufferLegacy {\n'),
@@ -1213,7 +1216,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
          '            valid=width==video.v_width && height==video.v_height;\n',
          '            panelTurn=baldur_panel_turn();\n'
-         '            installBootDimensions(uint32_t(panelTurn?video.v_height:video.v_width),uint32_t(panelTurn?video.v_width:video.v_height));\n'
+         '            installBootDimensions(uint32_t(panelTurn?ofPanel(video.v_height):video.v_width),uint32_t(panelTurn?ofPanel(video.v_width):video.v_height));\n'
          '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
          '            valid=panelIs(video,width,height);\n'),
     )
@@ -1354,6 +1357,9 @@ def main():
         obj = output / (source.stem + '.o')
         command = build_compile_cmd(cpp_record, source, obj, includes, stage_flags)
         command = ['--target=arm64e-apple-ios27.0' if v.startswith('--target=') else v for v in command]
+        if source.name == 'PanelTurn.cpp':
+            # Turns 5.8 million pixels a frame: with vector registers. The kernel saves q0..q31 at every exception (SPILL_REGISTERS).
+            command = [v for v in command if v != '-mgeneral-regs-only']
         result = subprocess.run(command, cwd=cpp_record['directory'], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         (output / (source.stem + '.log')).write_text(result.stdout)

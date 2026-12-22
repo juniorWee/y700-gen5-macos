@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Evidence from a test nobody watches: pictures of the panel and macOS's own reports, kept in the log's export region on UFS (256 MiB
 // below the log window; tools/pull-lab.sh reads it from Android), and a restart after a set time, which brings Android back.
-// Boot arguments: baldur-shots=<s>: seconds between pictures (0: none). baldur-lab=<s>: restart macOS that long after its start (0: never).
+// Boot arguments: baldur-shots=<s>: seconds between pictures (0: none), baldur-shots-until=<s>: the last one then (0: no end). baldur-lab=<s>: restart macOS that long after its start (0: never).
+// baldur-lab-apps=0: do not open the test programs (someone is there to do it).
 // /dev/baldurlab: the first read returns "mode <lab seconds>", every later one waits for the next collection ("collect <second>").
 // /dev/baldurlab.report: what is written between open and close is one report, its first line the name (package/BaldurDesktop/lab.sh).
 #include <IOKit/IODeviceMemory.h>
@@ -50,7 +51,7 @@ static_assert(sizeof(Head) <= kHeadBlocks * kBlock, "header blocks");
 IOLock *gLock, *gWriteLock;   // readers and events; the head and the region
 Head *gHead;
 uint8_t *gStage;
-uint32_t gLab, gShotEvery = 10, gRegion, gNextBlock = kFirstReport, gStageUsed, gWritten;
+uint32_t gLab, gApps = 1, gShotEvery = 10, gShotsUntil = 0, gRegion, gNextBlock = kFirstReport, gStageUsed, gWritten;
 bool gReportOpen, gReportBad, gModeSent;
 uint32_t gCollect, gServed;
 char gText[48];
@@ -141,6 +142,7 @@ void shotThread(void *, wait_result_t)
             writeHead();
         }
         IOLockUnlock(gWriteLock);
+        if (gShotsUntil && seconds() >= gShotsUntil) (void)thread_terminate(current_thread());     // nobody's passwords, typed on the on-screen keyboard, end up in a picture
         IOSleep((now < 420 ? gShotEvery : gShotEvery * 6) * 1000);
     }
 }
@@ -268,7 +270,7 @@ int labRead(dev_t dev, struct uio *uio, int)
     while (gTextAt == gTextLength && !error) {
         if (!gModeSent) {
             gModeSent = true;
-            gTextLength = uint32_t(snprintf(gText, sizeof gText, "mode %u\n", gLab));
+            gTextLength = uint32_t(snprintf(gText, sizeof gText, "mode %u\n", gApps ? gLab : 0));
             gTextAt = 0;
         } else if (gServed != gCollect) {
             gServed = gCollect;
@@ -319,7 +321,9 @@ void startThread(void *, wait_result_t)
 void baldur_lab_start(void)
 {
     (void)PE_parse_boot_argn("baldur-lab", &gLab, sizeof gLab);
+    (void)PE_parse_boot_argn("baldur-lab-apps", &gApps, sizeof gApps);
     (void)PE_parse_boot_argn("baldur-shots", &gShotEvery, sizeof gShotEvery);
+    (void)PE_parse_boot_argn("baldur-shots-until", &gShotsUntil, sizeof gShotsUntil);
     if (gLab && gLab < 120) gLab = 120;
     gLock = IOLockAlloc();
     gWriteLock = IOLockAlloc();

@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Pairs a Bluetooth keyboard and mouse on a tablet that has neither, without typing or clicking: Apple's own setup assistant in its
+# automatic mode. It turns Bluetooth on, looks for keyboards and then for mice (classic and LE), pairs with the first one it finds in
+# pairing mode and shows the code where a keyboard wants one typed. The touch screen and the on-screen keyboard may count as a mouse and
+# a keyboard for it: it is told to ignore what is there.
+#   baldur-bt-pair            starts the assistant; ends it when it runs
+#   baldur-bt-pair settings   System Settings > Bluetooth
+case ${1:-} in
+'') ;;
+settings) exec /usr/bin/open 'x-apple.systempreferences:com.apple.BluetoothSettings' ;;
+*)
+    echo 'usage: baldur-bt-pair [settings]' >&2
+    exit 2
+    ;;
+esac
+/usr/bin/killall BluetoothSetupAssistant 2>/dev/null && exit 0
+exec /usr/bin/open -n -a /System/Library/CoreServices/BluetoothSetupAssistant.app --args -autoConfigure -ignoreMice -ignoreKeyboards

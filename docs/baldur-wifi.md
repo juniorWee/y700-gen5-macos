@@ -1,7 +1,8 @@
 # baldur-wifi: Wi-Fi (WCN7860 "Peach", 17cb:110e) for macOS on the Y700 Gen 5
 
-**On the tablet only level 1 (look, the chip stays off) has run**, on 2026-12-22, without a complaint: pins, resets, SMMU and the radio's memory (mapped normal,
-not cached) are as expected. Everything else is comparison with
+**On the tablet level 4 (firmware and one scan) works** since 2026-12-22: link gen 3 x2 after 13 ms, the radio ready after 1.3 s, 39 networks (16 at 2.4 GHz,
+23 at 5 GHz), no SMMU fault. The chip reports board id 0xff, so the default `bdwlan.elf` is right. Level 2 shows the networks in macOS's own
+menu and ran ten minutes with 31 scans and no error. Joining a network is not tested. The rest is comparison with
 `hwinfo/live.dts`, Android's sysfs and Linux on this tablet.
 
 `package/BaldurWifi` + `scripts/build-baldur-wifi.py` -> `libBaldurWifi.a`: rails and PCIe 0 link, memory and SMMU entry, the Ath12kWifi core

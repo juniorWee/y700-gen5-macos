@@ -295,6 +295,8 @@ archives = [
   "build-baldur-usb.py",
   # Built-in speakers (docs/baldur-audio.md); links in local/audio-fw/aw882xx_acf.bin (private).
   "build-baldur-audio.py",
+  # Bluetooth, powered through build-baldur-wifi.py (docs/baldur-bluetooth.md).
+  "build-baldur-bluetooth.py",
 ]
 
 [os_overrides."macos-27.3-26C5035r".components]
@@ -343,7 +345,7 @@ kernel_args = [
   # Report a copied frame as shown; without it nothing retires and WindowServer stops after one frame per 5 s (m3-log12, retire=0).
   "offline-legacy-cpu-present=1",
   "ml-timeout-sched-preemption=0", "ml-timeout-interrupt-masked=0",
-  "fb-half=2", "fb-bgra=1", "vsync=60", "vsync-fixed=1", "stderr-log=1", "msgbuf=524288",
+  "fb-half=2", "fb-bgra=1", "vsync=120", "vsync-fixed=1", "stderr-log=1", "msgbuf=524288",
   # sample=1 logs how much of a frame is black. The display waits for the GPU's fence only while the Adreno driver has one.
   "baldur-gop-sample=1",
 ]
@@ -355,12 +357,12 @@ kernel_args = [
 [os_overrides."macos-27.3-26C5035r".adt.chosen.string]
 # iceland-gpu-perf=14, iceland-gpu-dcvs-max=14: at most 902 MHz until the GPU has run here; above that Android uses voltage and current
 # protections (ACD, BCL, CLX) which this driver does not set up.
-baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-max=14 baldur-clock=2 baldur-backlight=2 baldur-battery=2 baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-shots=0"
+baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-max=14 baldur-clock=2 baldur-backlight=2 baldur-battery=2 baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=bluetoothd,BlueTool baldur-wifi=2 baldur-drivers-late=50 baldur-shots=0"
 
 [os_overrides."macos-27.3-26C5035r".payload.adt]
 chip_id = "6050"
-# 8 GiB of the high bank (0x8c0000000..0xc00000000), as y700g5-macos on this tablet; 0x180000000 (6 GiB) is the known-good value.
-owned_memory_size = "0x200000000"
+# 12 GiB of the high bank (0x8c0000000..0xc00000000), one run without holes; 0x200000000 (8 GiB) is what y700g5-macos uses.
+owned_memory_size = "0x300000000"
 
 [os_overrides."macos-27.3-26C5035r".bootimg.image]
 ramdisk_compression = "uefi-chunks"

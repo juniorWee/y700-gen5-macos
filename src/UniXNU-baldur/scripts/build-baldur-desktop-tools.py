@@ -8,6 +8,7 @@ import os
 import plistlib
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or Path(__file__).resolve().parents[1])
@@ -42,7 +43,8 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     build(SOURCE / 'rotate/baldur-rotated.m', out / 'bin/baldur-rotated', 'org.baldur.rotated',
           ('Foundation', 'CoreFoundation', 'CoreGraphics', 'IOKit'))
-    build(SOURCE / 'osk/baldur-osk.m', out / 'bin/baldur-osk', 'org.baldur.osk', ('Foundation', 'CoreFoundation', 'IOKit'),
+    build(SOURCE / 'osk/baldur-osk.m', out / 'bin/baldur-osk', 'org.baldur.osk',
+          ('Foundation', 'CoreFoundation', 'IOKit', 'AppKit', 'ApplicationServices', 'Carbon'),
           (f'-I{SOURCE / "osk"}',), SOURCE / 'osk/entitlements.plist')
     contents = out / 'Applications/Y700.app/Contents'
     contents.mkdir(parents=True)
@@ -54,6 +56,7 @@ def main():
     agent(out, 'org.baldur.rotated', '/private/var/ngpu/bin/baldur-rotated')
     agent(out, 'org.baldur.osk', '/private/var/ngpu/bin/baldur-osk')
     agent(out, 'org.baldur.menu', '/Applications/Y700.app/Contents/MacOS/Y700')
+    subprocess.run([sys.executable, str(DEVICE / 'package/BaldurBluetooth/userland/build.py'), '--out', str(out)], check=True)
     print('desktop tools:', ', '.join(str(p.relative_to(out)) for p in sorted(out.rglob('*')) if p.is_file()))
 
 

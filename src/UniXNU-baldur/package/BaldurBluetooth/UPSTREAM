@@ -1,0 +1,36 @@
+BaldurBluetooth: the WCN7860's Bluetooth side for the unmodified bluetoothd and BlueTool of macOS 27.3 on the TB323FU (baldur).
+Licence: BSD-2-Clause-Patent, see LICENSE. What it is made from (all of it BSD-2-Clause-Patent):
+
+- lenzhang/UniXNU-xiaomipad8pro 3365412ecd7b (Leo Zhang), by way of yzddmr6/onepluspad-2pro-macos v0.14.1, drivers/soc/bluetooth
+  (OnePlus Pad 2 Pro, SM8750P, WCN7860):
+  - Sm8750Bluetooth.cpp -> BaldurBluetooth.cpp. Rewritten around the same steps: a plain object with its own thread instead of an IOKit
+    driver class, level 0 maps nothing, a failed start is tried again at the next open (three times), whole packets between UART, shim and
+    serial device also when a client leaves in the middle of one.
+  - BtBringup.h -> BtBringup.h. Without the power part (package/BaldurWifi's), four routes in turn, one byte a FIFO word on the receiving side.
+  - QcaCodec.h -> QcaCodec.h. This chip revision's file names, repeated queries, the peripheral-side sequence.
+  - GeniUart.h, GeniSerial.h, HciH4.h, ErhaiBtUartIrq.h (BtUartIrq.h), Sm8750BtTtyState.h (BtTtyState.h), Address.h (BtAddress.h),
+    qbt_transport.h (BtTransport.h), BtFirmware.{h,c}: same names or as given; what changed is said at the top of each file.
+  - BtHw.h: its shape only, every value is this tablet's.
+- breezeczz/UniXNU-caihong 53670d214535, package/PadBluetoothHciShim.inc (Copyright 2026 breezeczz and yzddmr6), by way of
+  Nothing1024/y700-gen3-macos b45af7ce525c, package/Tb321fuBtHciShim.h -> BtHciShim.h (onepluspad-2pro-macos has it as ErhaiBtHciShim.h): the
+  answers to Apple's Broadcom vendor commands. Changed: names, bounds, time limits (top of the file), six commands answered with two bytes more
+  (next item).
+- chenyuhao0628/legion-y700-gen4-macos b8d86ae63557, patches/onepluspad-2pro-macos-v0.14.0-elden.patch and docs/PITFALLS.md section 18
+  (Legion Y700 Gen 4, WCN7861): the peripheral-side sequence at 8 Mbit/s with TME-L, the answer 0xfc to every 0xfd of the chip, peripheral-side
+  bytes taken out for as long as the port lives, the form of the six vendor answers that bluetoothd's parser wants.
+- UniXNU/QcaBluetooth effe4ec5c57c, src/qbt_tty.c, by way of the two repositories above -> BtTty.c: the serial device /dev/cu.BLTH.
+- zhangxucheng018/UniXNU-iceland ed9dc17c91cf, package/bluetooth/IcelandBluetoothProbe.cpp (OnePlus Pad 3 Pro, the same SM8850P): one byte a
+  FIFO word, stale count and receive interrupt, the TLV route, and BtLeAssist.h (shorter connection intervals for LE keyboards and mice).
+- UniXNU/UniXNU-sheng 358df514adf2 through package/BaldurQcom/FatVolume.{h,c} -> BtFat.{h,c}: FAT12 added.
+- K1ym/UniXNU-wuji d3bea0e765e3, scripts/wuji_bt.cpp: ideas only (emptying the TX FIFO after a stopped command, 115200 as the last resort).
+- mzakamin-hub/UniXNU-iceland a059578f5718, drivers/xnu/bsd/dev/hakios_iceland_bt.c: an idea only (icebt_kick: the driver has bluetoothd started
+  again) -> BtDaemons.{h,c}.
+
+Facts only, no code: joonhoekim/tb323fu-linux 26d6c9172850 (Linux on this tablet: patch 0030, notes), Linux drivers/bluetooth/btqca.c and
+hci_qca.c, drivers/tty/serial/qcom_geni_serial.c, drivers/clk/qcom/gcc-kaanapali.c, drivers/pinctrl/qcom/pinctrl-kaanapali.c (GPL-2.0), this
+tablet's live device tree and Android's properties, and the names and strings in macOS's own bluetoothd, BlueTool and BluetoothSetupAssistant.
+
+The firmware is Lenovo's and Qualcomm's: read from the tablet's own partitions while it runs, never part of this folder.
+
+New here: tests/ (a model of the board and the chip in virtual time; the driver itself on a fake kernel, with its loads and stores caught),
+userland/ (pairing without a keyboard or mouse, a status report).

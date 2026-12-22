@@ -56,6 +56,7 @@ collect() {
     report windowserver-sample.txt 40 'sample WindowServer 3 5 -mayDie -file /dev/stdout'
     report ioreg.txt.gz 40 'ioreg -lw0 | gzip -1'
     report hardware.txt 40 'system_profiler SPDisplaysDataType SPAudioDataType SPUSBDataType SPBluetoothDataType SPPowerDataType SPNetworkDataType'
+    report bluetooth.txt 60 '/private/var/ngpu/bin/baldur-bt-status'
     report crashes.tar.gz 20 'boot=$(sysctl -n kern.bootsessionuuid)
         find /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports -name "*.ips" -exec grep -li "$boot" {} + 2>/dev/null |
             head -60 | tar czf - -T - 2>/dev/null'

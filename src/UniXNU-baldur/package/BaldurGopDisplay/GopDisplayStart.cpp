@@ -86,6 +86,7 @@ static OSData *baldur_display_edid(void)
     e[127] = (uint8_t)(256 - (sum & 0xFF));
     return OSData::withBytes(e, sizeof(e));
 }
+extern "C" uint32_t baldur_panel_large(void);
 extern "C" void baldur_gop_meta_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 extern "C" IOService *native_legacy_display_allocate(void);
 
@@ -399,7 +400,7 @@ static IOService *publish_gop_memory(IOService *resources)
     /* getDotPitch() reads "dot-pitch" from fAppleARMIODevice as OSData holding
      * one uint32 dots-per-inch value. 408 dpi is the density of the 8.8"
      * 1904x3040 BALDUR panel; baldur-gop-dpi overrides it. */
-    uint32_t dotPitch = 408;
+    uint32_t dotPitch = baldur_panel_large() ? 306 : 408;   /* fewer pixels on the same glass */
     PE_parse_boot_argn("baldur-gop-dpi", &dotPitch, sizeof(dotPitch));
     if (dotPitch) {
         OSData *pitch = OSData::withBytes(&dotPitch, sizeof(dotPitch));

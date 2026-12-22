@@ -3,9 +3,10 @@
 // The supplies of the USB PHYs and of the repeater chip behind them. They are on after fastboot or UEFI in every known case, but nothing
 // else in macOS would keep or raise them, so each gets the vote Android gives it. What they feed at the same time (L1D, L3D: storage) is on
 // anyway and is left alone. Votes go through one request slot of the application processor's RPMh interface that no other driver uses
-// (Wi-Fi has slot 2, audio slot 1). The PMIC itself is only read, through the arbiter's observer channels.
-// The repeater's reset line (eusb2_repeater@4f, reset-gpio: PMH0110 F, GPIO 14) is only read as well. Linux on this tablet never touches it
-// and has a working USB host, so the boot loader leaves it high.
+// (Wi-Fi has slot 2, audio slot 1). The PMIC is read through the arbiter's observer channels, which cannot write.
+// The repeater's reset line (eusb2_repeater@4f, reset-gpio: PMH0110 F, GPIO 14; high = the repeater runs) is the one PMIC pin this driver may
+// write, and only when it is found low. The boot loader leaves the pin as a plain output (mode 1), whose input buffer is off: the real-time
+// status (0x10) then says 0 whatever the pin does, so the level comes from the output register (0x44 bit 7) unless the input is on.
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include "BaldurUsbIo.h"
@@ -23,7 +24,7 @@ constexpr unsigned kSupplyCount = sizeof kSupplies / sizeof kSupplies[0];
 constexpr uint32_t kRepeaterReset = 0x595;      // PMIC address << 8 | peripheral, as above
 
 class PmicLook {
-    Window core_ = {}, map_ = {}, observer_ = {};
+    Window core_ = {}, map_ = {}, observer_ = {}, owner_ = {}, own_ = {};
     uint32_t channels_ = 0;
     bool usable_ = false;
 
@@ -43,6 +44,27 @@ class PmicLook {
         if (!observer_.wait(at + 8, 1, 1, 20000, 5) || (observer_.get(at + 8) & 0x1e)) return false;
         *value = uint8_t(observer_.get(at + 0x18));
         return true;
+    }
+
+    // Through the application processor's own channel, the only one that can write.
+    bool own(int channel, bool read, uint8_t reg, uint8_t *value) const
+    {
+        const uint32_t at = 0x200 * uint32_t(channel);
+        if (!read) own_.put(at + 0x10, *value);
+        own_.put(at, (read ? 1u << 27 : 0u) | uint32_t(reg) << 4);
+        if (!own_.wait(at + 8, 1, 1, 20000, 5) || (own_.get(at + 8) & 0x1e)) return false;
+        if (read) *value = uint8_t(own_.get(at + 0x18));
+        return true;
+    }
+
+    struct Pin {
+        uint8_t type, status, mode, out, enable;
+        bool high() const {return (enable & 0x80) && (mode == 1 ? out & 0x80 : status & 1);}
+    };
+    bool readPin(int channel, Pin *pin) const
+    {
+        return read(channel, 0x04, &pin->type) && read(channel, 0x10, &pin->status) && read(channel, 0x40, &pin->mode) &&
+               read(channel, 0x44, &pin->out) && read(channel, 0x46, &pin->enable);
     }
 
 public:
@@ -68,14 +90,35 @@ public:
             usb_log("%s: supply %s %u mV %s (type %02x status %02x)", when, supply.resource, unsigned(high) << 8 | low, enable & 0x80 ? "on" : "OFF",
                     type, status);
         }
-        uint8_t type = 0, level = 0, mode = 0, enable = 0;
+        Pin pin = {};
         const int at = usable_ ? channel(kRepeaterReset) : -1;
-        if (at >= 0 && read(at, 0x04, &type) && read(at, 0x10, &level) && read(at, 0x40, &mode) && read(at, 0x46, &enable)) {
-            usb_log("%s: the repeater's reset line is %s (type %02x mode %02x enable %02x)", when,
-                    level & 1 ? "high: it works" : "LOW: IT IS IN RESET, USB 2 cannot work", type, mode, enable);
+        if (at >= 0 && readPin(at, &pin)) {
+            usb_log("%s: the repeater's reset line is %s (type %02x mode %02x out %02x enable %02x status %02x)", when,
+                    pin.high() ? "high: it works" : "LOW: IT IS IN RESET", pin.type, pin.mode, pin.out, pin.enable, pin.status);
         } else {
             usb_log("%s: the repeater's reset line cannot be read (channel %d)", when, at);
         }
+    }
+
+    // After the supplies: takes the repeater out of reset if it is in reset, as Android does (eusb2_reset_ctrl_default: input and output on,
+    // no pull, power source 1, medium strength). Nothing is written unless the block is ours and says twice that it is a PMIC pin.
+    void releaseRepeater()
+    {
+        Pin pin = {};
+        const int at = usable_ ? channel(kRepeaterReset) : -1;
+        if (at < 0 || !readPin(at, &pin) || pin.high()) return;
+        if (!owner_.open(0x0c42a000, 0x8000) || !own_.open(0x0c900000, 0x400000)) return;
+        const uint32_t owner = owner_.get(4 * uint32_t(at)) & 7;
+        uint8_t type = 0;
+        if (owner || pin.type != 0x10 || !own(at, true, 0x04, &type) || type != 0x10) {
+            usb_log("the repeater stays in reset: channel %d, owner %u, type %02x/%02x", at, owner, pin.type, type);
+            return;
+        }
+        struct {uint8_t reg, value;} writes[] = {{0x42, 5}, {0x41, 1}, {0x45, 2}, {0x44, 0x80}, {0x40, 2}, {0x46, 0x80}};
+        bool ok = true;
+        for (auto &w : writes) ok = ok && own(at, false, w.reg, &w.value);
+        usb_pause(20000);
+        usb_log("the repeater is taken out of reset: %s", ok ? "written" : "THE PMIC REFUSED IT");
     }
 };
 

@@ -218,8 +218,10 @@ void work(void *, wait_result_t)
             if (gVotes) {
                 next("supply votes");
                 if (gSupplies.vote() != kSupplyCount) usb_log("going on: fastboot leaves these supplies on");
-                gPmic.look("after the votes");
             }
+            next("the repeater's reset line");
+            gPmic.releaseRepeater();
+            gPmic.look("before the host");
             gConnector.begin(gPort, milliseconds());
             if (start()) watch();
             stop("the step above failed");

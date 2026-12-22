@@ -1,7 +1,7 @@
 # baldur-audio: the built-in speakers under macOS on the Y700 Gen 5
 
 Status 2026-12-22: the kernel part (`check-undef.py`: 0 missing) and the CoreAudio plug-in compile, the logic is tested on the Mac against models of
-the amplifiers, the DSP, the secure world and the audio server, **nothing has run on the tablet yet**. No microphone, no headphones.
+the amplifiers, the DSP, the secure world and the audio server, **on the tablet only level 1 (look) has run**: both amplifiers answer (id 0x2308) and the DSP firmware is found. No microphone, no headphones.
 
     macOS audio server -> ShengAudio.driver (plug-in) -> ring in shared memory -> kernel thread -> audio DSP -> I2S -> two AW88461 -> speakers
 
