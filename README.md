@@ -10,7 +10,7 @@ This is a hobby experiment, still in development. Read [Risks and limits](#risks
 
 ## Progress
 
-As of 22 December 2026, macOS starts, logs in by itself and shows a landscape desktop drawn by the GPU. Touch works, and System Settings, Safari and Chess open. The Wi-Fi menu lists the networks around, and Bluetooth is on and sees nearby devices. Joining a network and pairing a device are the next tests.
+As of 22 December 2026, macOS starts, logs in by itself and shows a landscape desktop drawn by the GPU. Touch works, and System Settings, Safari and Chess open. It joins a Wi-Fi network from macOS's own menu, password typed on the screen, and goes online. Bluetooth is on and sees nearby devices; pairing one is still to be tested.
 
 ### Status
 
@@ -20,17 +20,17 @@ As of 22 December 2026, macOS starts, logs in by itself and shows a landscape de
 | --- | --- | --- |
 | UEFI, UniXNU, XNU | Verified | Mu-Silicium platform package `baldurPkg` |
 | Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition |
-| Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, 60 Hz so far. 120 Hz and a picture enlarged by a third (easier to hit with a finger) are in the next test |
+| Display | Verified | 1904 x 3040 panel, turned to landscape by the driver. macOS is told 120 Hz since the last test; the panel's real rate is not measured yet. A picture enlarged by a third is easier to hit with a finger, but text gets soft: the panel's own pixels will be the default again |
 | Adreno 840 graphics (Metal) | Verified | Capped at 902 MHz for now; no recovery yet when the GPU hangs |
 | Touch | Verified | Published as a native ten-finger touch screen; gestures with several fingers are not confirmed |
-| On-screen keyboard | Partly | macOS's Accessibility Keyboard. It does not open by itself in text fields yet; a floating button for it is in the next test |
+| On-screen keyboard | Partly | macOS's Accessibility Keyboard, with a floating button on the screen to call it. It works but opens slowly, because macOS starts a program for it every time |
 | Battery | Verified | Level, charging state, voltage, temperature |
 | Date and time | Verified | From the PMIC's counter and Android's stored offset; nothing is written |
 | Screen brightness | Verified | macOS's own brightness control |
 | Restart into Android | Verified | File systems are written first |
-| Power and volume keys | Partly | The driver starts; the keys are not confirmed one by one |
+| Power and volume keys, sleep | Partly | The driver starts; the keys are not confirmed one by one. The screen stays on: no sleep yet |
 | Thermal levels | Partly | The service starts; no hot tablet has been tested |
-| Wi-Fi (WCN7860) | Partly | macOS's own Wi-Fi menu lists the networks (2.4 and 5 GHz); joining one is not tested yet |
+| Wi-Fi (WCN7860) | Verified | macOS's own Wi-Fi menu lists the networks (2.4 and 5 GHz), joins one with a password and goes online. Speed and long use are not measured |
 | USB host (keyboard, mouse, storage) | Partly | The host controller runs on the side connector; nothing has been plugged in yet |
 | Speakers | Hardware looked at | Both amplifiers answer; no sound yet |
 | Bluetooth (WCN7860) | Partly | macOS's own bluetoothd runs on it and finds nearby devices; pairing is not tested yet |
@@ -38,24 +38,33 @@ As of 22 December 2026, macOS starts, logs in by itself and shows a landscape de
 | Cameras, microphones, sensors | Not started | |
 | Starting without a computer | Not yet | Every start needs `fastboot boot` |
 
-### From the last test
+### From the last tests
 
-One boot of about ten minutes on 22 December 2026, with 12 GB of memory, Wi-Fi, Bluetooth and the USB host on:
+Two boots on 22 December 2026, with 12 GB of memory, Wi-Fi, Bluetooth and the USB host on.
 
-- Wi-Fi: 31 scans, between 24 and 64 networks each, no error. Nobody could type a password, because the on-screen keyboard did not come up.
+First boot, about ten minutes, from its log:
+
+- Wi-Fi: 31 scans, between 24 and 64 networks each, no error.
 - Bluetooth: the controller's firmware loaded at 3.2 Mbit/s, bluetoothd reported "On" and took in more than 2,200 advertising reports in about five minutes.
 - Display: turning a frame for the panel takes 1.7 ms on average with four threads. macOS never received a refresh tick, so it kept to 60 frames a second.
 - macOS wrote no crash report, and the tablet went back to Android by itself.
 
+Second boot, seen on the tablet (its log is not evaluated yet):
+
+- Wi-Fi: joined a network with a password, and web access works.
+- The on-screen keyboard opens slowly.
+- The enlarged picture looks blurry next to text drawn in the panel's own pixels. The driver now enlarges with a Catmull-Rom filter instead of plain blending. That is sharper in a test on a Mac and has not run on the tablet, and it does not reach the panel's own pixels either.
+
 ### Next
 
-1. Join a Wi-Fi network, pair a Bluetooth keyboard.
-2. 120 Hz, a larger picture and faster touch reports.
-3. USB keyboards, mice and storage on the side connector.
-4. The speakers.
-5. The panel's 144 and 165 Hz modes and switching between rates. They need the panel's clock and commands, which macOS has no driver for here.
-6. GPU recovery after a hang, and the clock levels above 902 MHz.
-7. Starting macOS without a computer.
+1. The panel's own pixels again, and larger text and controls through macOS's own settings.
+2. An on-screen keyboard of our own that opens at once, in the style of a tablet, with a full layout and a nine-key one for Chinese.
+3. The power key turns the screen off and on, and the tablet sleeps when idle.
+4. Pair a Bluetooth keyboard; USB keyboards, mice and storage on the side connector.
+5. The speakers.
+6. The panel's 144 and 165 Hz modes and switching between rates. They need the panel's clock and commands, which macOS has no driver for here.
+7. GPU recovery after a hang, and the clock levels above 902 MHz.
+8. Starting macOS without a computer.
 
 ## Risks and limits
 

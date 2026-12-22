@@ -30,7 +30,7 @@ void draw(const baldur_turn::Job &job, bool stale, uint32_t round, uint32_t coun
         uint64_t next = __atomic_load_n(&gNext, __ATOMIC_ACQUIRE);
         if (uint32_t(next >> 32) != round || uint32_t(next) >= count) return;
         if (!__atomic_compare_exchange_n(&gNext, &next, next + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
-        const uint32_t size = baldur_turn::bandRows(job), beside = job.large ? 1 : 0;       // a large band reads one row on either side as well
+        const uint32_t size = baldur_turn::bandRows(job), beside = job.large ? baldur_turn::kBeside : 0;
         const uint32_t start = uint32_t(next) * size, y = start > beside ? start - beside : 0;
         const uint32_t end = job.height - start > size + beside ? start + size + beside : job.height;
         if (stale) flush_dcache64(reinterpret_cast<uint64_t>(job.picture + uint64_t(y) * job.pictureStride), unsigned((end - y) * job.pictureStride), 0);

@@ -4,7 +4,8 @@
 // WindowServer rotation macOS 27.3's Assistive Control reads touches 90 degrees off (legion-y700-gen4-macos docs/PITFALLS.md 15).
 // turn = 90:  picture (x, y) -> panel (y, picture width - 1 - x), the panel's lower left corner is the picture's upper left one.
 // turn = 270: picture (x, y) -> panel (picture height - 1 - y, x).
-// large: macOS gets three quarters of the panel's pixels each way (2280 x 1428), and every 3 x 3 of them become 4 x 4 on the panel, blended.
+// large: macOS gets three quarters of the panel's pixels each way (2280 x 1428), and every 3 x 3 of them become 4 x 4 on the panel, through
+// Catmull-Rom's cubic: between two pixels plain blending made text visibly soft.
 // macOS's buttons are made for a mouse: at the panel's own size they are 2.7 mm high here, a finger needs all that can be had.
 #pragma once
 #include <stdint.h>
@@ -105,37 +106,38 @@ inline void band(const Job &j, uint32_t index)
     }
 }
 
-// Four pixels: (a * wa + b * (8 - wa)) / 8 for every byte. With vector registers where the file is built with them (the kernel saves them at
-// every exception, exception_asm.h), else two pixels at a time in ordinary ones, at a third of the speed.
-__attribute__((always_inline)) inline void blend(const void *a, const void *b, uint32_t wa, void *out)
+// Four pixels from four neighbours each: (b * w[1] + c * w[2] - a * w[0] - d * w[3]) / 128 for every byte, kept within 0..255. With vector
+// registers where the file is built with them (the kernel saves them at every exception, exception_asm.h), else byte by byte.
+__attribute__((always_inline)) inline void blend(const void *a, const void *b, const void *c, const void *d, const uint8_t w[4], void *out)
 {
 #if defined(__ARM_NEON)
-    uint8x16_t x, y;
-    __builtin_memcpy(&x, a, 16);
-    __builtin_memcpy(&y, b, 16);
-    const uint8x8_t wx = vdup_n_u8(uint8_t(wa)), wy = vdup_n_u8(uint8_t(8 - wa));
-    const uint16x8_t low = vmlal_u8(vmull_u8(vget_low_u8(x), wx), vget_low_u8(y), wy);
-    const uint16x8_t high = vmlal_u8(vmull_u8(vget_high_u8(x), wx), vget_high_u8(y), wy);
-    const uint8x16_t z = vrshrn_high_n_u16(vrshrn_n_u16(low, 3), high, 3);
+    uint8x16_t p, q, r, s;
+    __builtin_memcpy(&p, a, 16);
+    __builtin_memcpy(&q, b, 16);
+    __builtin_memcpy(&r, c, 16);
+    __builtin_memcpy(&s, d, 16);
+    const uint8x16_t w0 = vdupq_n_u8(w[0]), w1 = vdupq_n_u8(w[1]), w2 = vdupq_n_u8(w[2]), w3 = vdupq_n_u8(w[3]);
+    const uint16x8_t low = vqsubq_u16(vmlal_u8(vmull_u8(vget_low_u8(q), vget_low_u8(w1)), vget_low_u8(r), vget_low_u8(w2)),
+                                      vmlal_u8(vmull_u8(vget_low_u8(p), vget_low_u8(w0)), vget_low_u8(s), vget_low_u8(w3)));
+    const uint16x8_t high = vqsubq_u16(vmlal_high_u8(vmull_high_u8(q, w1), r, w2), vmlal_high_u8(vmull_high_u8(p, w0), s, w3));
+    const uint8x16_t z = vqrshrn_high_n_u16(vqrshrn_n_u16(low, 7), high, 7);
     __builtin_memcpy(out, &z, 16);
 #else
-    constexpr uint64_t kEven = 0x00ff00ff00ff00ffull, kHalf = 0x0004000400040004ull;
-    const uint64_t wb = 8 - wa;
-    uint64_t x[2], y[2], z[2];
-    __builtin_memcpy(x, a, 16);
-    __builtin_memcpy(y, b, 16);
-    for (unsigned i = 0; i < 2; ++i) {
-        const uint64_t even = ((x[i] & kEven) * wa + (y[i] & kEven) * wb + kHalf) >> 3 & kEven;
-        const uint64_t odd = ((x[i] >> 8 & kEven) * wa + (y[i] >> 8 & kEven) * wb + kHalf) >> 3 & kEven;
-        z[i] = even | odd << 8;
+    const uint8_t *p = static_cast<const uint8_t *>(a), *q = static_cast<const uint8_t *>(b);
+    const uint8_t *r = static_cast<const uint8_t *>(c), *s = static_cast<const uint8_t *>(d);
+    for (unsigned i = 0; i < 16; ++i) {
+        const int32_t v = (q[i] * w[1] + r[i] * w[2] - p[i] * w[0] - s[i] * w[3] + 64) >> 7;
+        static_cast<uint8_t *>(out)[i] = uint8_t(v < 0 ? 0 : v > 255 ? 255 : v);
     }
-    __builtin_memcpy(out, z, 16);
 #endif
 }
 
-// Panel pixel n of a group of four lies between picture pixels kFirst[n] and kFirst[n] + 1 of its three (-1 and 3: the neighbours).
-constexpr int kFirst[4] = {-1, 0, 1, 2};
-constexpr uint32_t kFirstWeight[4] = {1, 3, 5, 7};
+// Panel pixel n of a group of four lies an eighth, three, five or seven eighths behind picture pixel n - 1 of its three; it is made of that
+// one, the one before it and the two after it. So sixteen panel pixels need the picture's twelve and two more on either side: sixteen too.
+constexpr uint32_t kBeside = 2;
+constexpr uint32_t kLargeSpan = kLargeTile + 2 * kBeside;
+constexpr uint8_t kCubic[4][4] = {{1, 12, 123, 6}, {6, 50, 93, 9}, {9, 93, 50, 6}, {6, 123, 12, 1}};
+inline uint32_t largeFirst(uint32_t n) { return n / 4 * 3 + n % 4; }    // of the span: the first of the four
 
 inline void largeBand(const Job &j, uint32_t index)
 {
@@ -143,24 +145,23 @@ inline void largeBand(const Job &j, uint32_t index)
     const uint32_t panelWidth = onPanel(j.height, true), panelHeight = onPanel(j.width, true);
     const bool left = j.turn == 90;
     const uint32_t panelX = left ? index * kTile : panelWidth - (index + 1) * kTile;
-    const uint8_t *rows[kLargeTile + 2];                    // rows y0 - 1 to y0 + 12, the edge ones repeated
-    for (int32_t k = 0; k < int32_t(kLargeTile) + 2; ++k) {
-        int32_t y = y0 - 1 + k;
+    const uint8_t *rows[kLargeSpan];                        // rows y0 - 2 to y0 + 13, the edge ones repeated
+    for (int32_t k = 0; k < int32_t(kLargeSpan); ++k) {
+        int32_t y = y0 - int32_t(kBeside) + k;
         y = y < 0 ? 0 : y >= height ? height - 1 : y;
         rows[k] = j.picture + uint64_t(y) * j.pictureStride;
     }
     for (int32_t x0 = 0; x0 < width; x0 += kLargeTile) {
-        // Sixteen pixels of each row from x0 - 1 on, of which 14 count.
-        const bool edge = x0 == 0 || x0 + 15 > width;
-        alignas(16) uint32_t edges[kLargeTile + 2][16];
-        const uint8_t *in[kLargeTile + 2];
-        for (uint32_t k = 0; k < kLargeTile + 2; ++k) {
+        const bool edge = x0 == 0 || x0 + int32_t(kLargeTile + kBeside) > width;
+        alignas(16) uint32_t edges[kLargeSpan][kLargeSpan];
+        const uint8_t *in[kLargeSpan];
+        for (uint32_t k = 0; k < kLargeSpan; ++k) {
             if (!edge) {
-                in[k] = rows[k] + uint64_t(x0 - 1) * 4;
+                in[k] = rows[k] + uint64_t(x0 - int32_t(kBeside)) * 4;
                 continue;
             }
-            for (int32_t c = 0; c < 16; ++c) {
-                int32_t x = x0 - 1 + c;
+            for (int32_t c = 0; c < int32_t(kLargeSpan); ++c) {
+                int32_t x = x0 - int32_t(kBeside) + c;
                 x = x < 0 ? 0 : x >= width ? width - 1 : x;
                 __builtin_memcpy(&edges[k][c], rows[k] + uint64_t(x) * 4, 4);
             }
@@ -168,10 +169,11 @@ inline void largeBand(const Job &j, uint32_t index)
         }
         alignas(64) Pixels4 across[kTile][4];               // sixteen blended rows, in the order of the panel's columns
         for (uint32_t r = 0; r < kTile; ++r) {
-            const uint32_t s = left ? r : kTile - 1 - r, a = uint32_t(int32_t(s / 4 * 3) + 1 + kFirst[s % 4]);
-            for (uint32_t c = 0; c < 4; ++c) blend(in[a] + c * 16, in[a + 1] + c * 16, kFirstWeight[s % 4], &across[r][c]);
+            const uint32_t s = left ? r : kTile - 1 - r, a = largeFirst(s);
+            for (uint32_t c = 0; c < 4; ++c)
+                blend(in[a] + c * 16, in[a + 1] + c * 16, in[a + 2] + c * 16, in[a + 3] + c * 16, kCubic[s % 4], &across[r][c]);
         }
-        alignas(64) Pixels4 column[kTile][4];               // [picture column x0 - 1 + n][of the sixteen rows]
+        alignas(64) Pixels4 column[kTile][4];               // [picture column x0 - 2 + n][of the sixteen rows]
         for (uint32_t r = 0; r < kTile; r += 4)
             for (uint32_t c = 0; c < 4; ++c) {
                 Pixels4 turned[4];
@@ -180,10 +182,10 @@ inline void largeBand(const Job &j, uint32_t index)
                 for (uint32_t k = 0; k < 4; ++k) column[c * 4 + k][r / 4] = turned[k];
             }
         for (uint32_t n = 0; n < kTile; ++n) {
-            const uint32_t a = uint32_t(int32_t(n / 4 * 3) + 1 + kFirst[n % 4]), at = uint32_t(x0) / kLargeTile * kTile + n;
+            const uint32_t a = largeFirst(n), at = uint32_t(x0) / kLargeTile * kTile + n;
             uint8_t *out = j.panel + uint64_t(left ? panelHeight - 1 - at : at) * j.panelStride + uint64_t(panelX) * 4;
             alignas(16) Pixels4 line[4];
-            for (uint32_t c = 0; c < 4; ++c) blend(&column[a][c], &column[a + 1][c], kFirstWeight[n % 4], &line[c]);
+            for (uint32_t c = 0; c < 4; ++c) blend(&column[a][c], &column[a + 1][c], &column[a + 2][c], &column[a + 3][c], kCubic[n % 4], &line[c]);
             if (!((uintptr_t)out & 15)) {
                 volatile Pixels4 *to = (volatile Pixels4 *)out;
                 for (uint32_t c = 0; c < 4; ++c) to[c] = line[c];

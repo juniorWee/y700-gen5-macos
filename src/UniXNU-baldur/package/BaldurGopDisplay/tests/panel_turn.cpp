@@ -16,8 +16,18 @@ static double sample(const std::vector<uint32_t> &p, int w, int h, double x, dou
         cx = cx < 0 ? 0 : cx >= w ? w - 1 : cx, cy = cy < 0 ? 0 : cy >= h ? h - 1 : cy;
         return double(p[size_t(cy) * size_t(w) + size_t(cx)] >> (8 * channel) & 255);
     };
-    const double fx = x - x0, fy = y - y0;
-    return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+    auto cubic = [](double d) {     // Catmull-Rom
+        d = std::fabs(d);
+        return d < 1 ? (1.5 * d - 2.5) * d * d + 1 : d < 2 ? ((-0.5 * d + 2.5) * d - 4) * d + 2 : 0;
+    };
+    auto kept = [](double v) { return v < 0 ? 0 : v > 255 ? 255 : v; };
+    double sum = 0;
+    for (int i = -1; i <= 2; ++i) {
+        double column = 0;
+        for (int j = -1; j <= 2; ++j) column += at(x0 + i, y0 + j) * cubic(y - y0 - j);
+        sum += kept(column) * cubic(x - x0 - i);
+    }
+    return kept(sum);
 }
 
 int main()
@@ -40,7 +50,7 @@ int main()
                 }
             }
         printf("turn %u: largest difference %.2f of 255\n", turn, worst);
-        if (worst > 1.01) return 1;
+        if (worst > 4) return 1;      // weights in 128ths, rounded twice
         const auto start = std::chrono::steady_clock::now();
         for (int i = 0; i < 20; ++i) for (uint32_t b = 0; b < bands(job); ++b) largeBand(job, b);
         const auto large = std::chrono::steady_clock::now();
