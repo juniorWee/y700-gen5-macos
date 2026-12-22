@@ -1,6 +1,7 @@
 # baldur-wifi: Wi-Fi (WCN7860 "Peach", 17cb:110e) for macOS on the Y700 Gen 5
 
-**Nothing here has run on the tablet.** It compiles for the 26C5035r kernel with 0 missing symbols; everything else is comparison with
+**On the tablet only level 1 (look, the chip stays off) has run**, on 2026-12-22, without a complaint: pins, resets, SMMU and the radio's memory (mapped normal,
+not cached) are as expected. Everything else is comparison with
 `hwinfo/live.dts`, Android's sysfs and Linux on this tablet.
 
 `package/BaldurWifi` + `scripts/build-baldur-wifi.py` -> `libBaldurWifi.a`: rails and PCIe 0 link, memory and SMMU entry, the Ath12kWifi core

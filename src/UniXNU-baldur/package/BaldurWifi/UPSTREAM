@@ -1,4 +1,4 @@
-Wi-Fi driver of the TB323FU (baldur, SM8850P, WCN7860 "Peach") for macOS 27.3. Nothing of it has run on the tablet yet.
+Wi-Fi driver of the TB323FU (baldur, SM8850P, WCN7860 "Peach") for macOS 27.3. Only level 1 (look) has run on the tablet so far.
 
 zhangxucheng018/UniXNU-iceland ed9dc17c91cf (BSD-2-Clause-Patent)
     package/wifi/IcelandWifiRuntime.cpp, *Power.inc, *Pcie.inc, *Dma.inc, *Net.cpp, IcelandPciePhyTable.h -> BaldurWifi.cpp, BaldurWifiPcie.cpp,

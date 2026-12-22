@@ -35,12 +35,12 @@ if len(found) != 1:
     sys.exit(f'expected one account in the data seed, found {len(found)}')
 (name, stored), = found.items()
 for _ in range(5):
-    password = getpass.getpass(f'平板 macOS 账户 {name} 的密码（输入时不显示）: ')
+    password = getpass.getpass(f'Password of the macOS account {name} on the tablet (not shown): ')
     if hashlib.pbkdf2_hmac('sha512', password.encode(), stored['salt'], stored['iterations'], len(stored['entropy'])) == stored['entropy']:
         break
-    print('不对，再试一次')
+    print('Wrong, try again')
 else:
-    sys.exit('没有保存')
+    sys.exit('Not saved')
 path = LAB / 'local/autologin.json'
 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 os.fchmod(fd, 0o600)

@@ -1,7 +1,7 @@
 # baldur-usb: keyboards, mice, hubs and sticks for macOS on the Y700 Gen 5
 
 Status 2026-12-22: it compiles (`check-undef.py`: 0 missing) and the register sequences are tested on the Mac against a model of the hardware.
-**Nothing has run on the tablet yet.** Package `package/BaldurUsb`, archive `libBaldurUsb.a`. Firmware: none. User space: nothing to install.
+**On the tablet only level 1 (look, change nothing) has run.** It found the three supplies on, and the USB 2 repeater (NXP) still held in reset. Package `package/BaldurUsb`, archive `libBaldurUsb.a`. Firmware: none. User space: nothing to install.
 
 ## What to plug in where
 

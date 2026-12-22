@@ -1,7 +1,7 @@
 # baldur-platform: battery, buttons, restart, SysCfg, thermal levels, software ACM for macOS on the Y700 Gen 5
 
-Status 2026-12-22: it compiles (`check-undef.py`: 0 missing) and the logic is tested on the Mac against models of the hardware.
-**Nothing has run on the tablet yet.** Package `package/BaldurPlatform`, archive `libBaldurPlatform.a`. Sources, licences and changes:
+Status 2026-12-22: **battery, restart, SysCfg and the thermal service work on the tablet at level 2**; the buttons' HID device is published, the keys are not
+confirmed one by one. The software ACM has not been tried. The rest of this page was written before that test. Package `package/BaldurPlatform`, archive `libBaldurPlatform.a`. Sources, licences and changes:
 `UPSTREAM` in the package (BSD-2-Clause-Patent, mostly from UniXNU-iceland). Firmware: none. User space: nothing to install.
 
 ## Boot arguments

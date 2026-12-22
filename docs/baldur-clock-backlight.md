@@ -1,6 +1,7 @@
 # baldur-clock, baldur-backlight: time and screen brightness for macOS on the Y700 Gen 5
 
-Status 2026-12-22: both compile (`check-undef.py`: 0 missing), the logic is tested on the Mac, **nothing has run on the tablet yet**.
+Status 2026-12-22: **both work on the tablet at level 2.** The calendar was right to within 0.3 s from the first second on, and macOS's own brightness
+requests reach the backlight chip. The rest of this page was written before that test.
 
 ## Clock (`package/BaldurClock`)
 
