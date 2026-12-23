@@ -17,6 +17,7 @@
 // Boot arguments (nothing at all happens without the first):
 //   baldur-audio       1 look (read identification, start nothing), 2 sound, 3 like 2 with the amplifiers left off
 //   baldur-audio-db    decibels below Android's level, default 20, at least 12
+//   baldur-audio-effect 0: the sound as it is, 1: corrected for these speakers, 2 (default): music, 3: film (hal/SpeakerEffect.h); also in the menu
 //   baldur-audio-tone  1: after the start half a second of 1 kHz left, then right, at -12 dBFS (on top of the 20 dB)
 //   baldur-audio-fw    firmware partition: 0 the active slot's, 1 modem_a, 2 modem_b
 //   baldur-adsp        stop early: 1 after the votes, 2 after the DSP's device tree, 3 DSP running, 4 DSP's audio framework ready
@@ -35,6 +36,8 @@
 #include "BaldurAudio.h"
 #include "BaldurAudioBoard.h"
 #include "BaldurAudioFilter.h"
+
+extern "C" uint32_t baldur_panel_turn(void);                        // PanelTurn.cpp: 90 or 270
 #include "BaldurAudioReach.h"
 #include "BaldurSensors/BaldurSensors.h"
 #include "ShengAudioAbi.h"
@@ -117,7 +120,7 @@ struct Audio {
     volatile uint32_t want, generation, published, serving, quiet;
 
     // The stream; periods are numbered on the time line that starts at anchor.
-    BaldurHighPass filter[2];
+    BaldurSpeaker filter[2];
     uint64_t next, done, first, settled, mark, returnedAt, checkedAt, startedAt, stopAt, retryAt;
     int64_t distance;
     volatile uint32_t powered;                                      // amplifiers that are on
@@ -129,6 +132,7 @@ struct Audio {
 
 IOLock *gWaitLock;
 bool gWoken;
+volatile uint32_t gEffect = 2;                                      // which sound (hal/SpeakerEffect.h): 0 as it is, 1 corrected, 2 music, 3 film
 
 uint64_t now()                                                      // milliseconds
 {
@@ -694,6 +698,9 @@ bool submit()
     __atomic_store_n(&c->out_consumed, end, __ATOMIC_SEQ_CST);      // first: a writer that comes late now leaves these frames alone
     barrier();
     const uint32_t tone = a->toneLeft;
+    // The correction belongs in front of the plug-in's limiter; when the plug-in says it did it there, it is not done twice.
+    const bool tuned = gEffect && !(__atomic_load_n(&c->state, __ATOMIC_ACQUIRE) & ShengAudioOutputShaped);
+    const bool turned = baldur_panel_turn() == 270;                 // the tablet is held the other way round: left is right
     for (uint32_t i = 0; i < kPeriod; ++i) {
         uint32_t *f = &a->frame[(at + i) & (kRingFrames - 1)];
         const uint32_t v = *f;
@@ -713,8 +720,13 @@ bool submit()
             to[i] = 0;
             continue;
         }
-        left = baldur_high_pass(&a->filter[0], left);
-        right = baldur_high_pass(&a->filter[1], right);
+        if (turned) {
+            const int16_t other = left;
+            left = right;
+            right = other;
+        }
+        left = baldur_speaker(&a->filter[0], left, tuned);
+        right = baldur_speaker(&a->filter[1], right, tuned);
         to[i] = static_cast<uint16_t>(left) | static_cast<uint32_t>(static_cast<uint16_t>(right)) << 16;
     }
     barrier();
@@ -840,10 +852,11 @@ void halt(const char *how)
     memset(a->frame, 0, kRingFrames * 4);
     __atomic_store_n(&a->page->out_consumed, kNobody, __ATOMIC_SEQ_CST);
     if (a->why || told())
-        BA_LOG("run %u %s%s%s: %llu ms, %u periods, %u checks, peak %d, late %u, holes %u, dropped %u, resynced %d, strays %u, lead %u", a->starts,
+        BA_LOG("run %u %s%s%s: %llu ms, %u periods, %u checks, peak %d, late %u, holes %u, dropped %u, resynced %d, strays %u, lead %u, sound %u%s", a->starts,
                how, a->why ? ": " : "", a->why ? a->why : "", now() - a->startedAt, a->sent, a->checks, native_audio_service[7] & 0xffff,
                a->page->out_late - a->before[0], a->page->out_holes - a->before[1], a->page->late_drops - a->before[2],
-               native_audio_sync[0] - static_cast<int32_t>(a->before[3]), a->strays, a->page->lead_frames);
+               native_audio_sync[0] - static_cast<int32_t>(a->before[3]), a->strays, a->page->lead_frames,
+               gEffect, __atomic_load_n(&a->page->state, __ATOMIC_ACQUIRE) & ShengAudioOutputShaped ? " (by the plug-in)" : "");
 }
 bool fail()
 {
@@ -966,6 +979,7 @@ bool prepare()
     c->in_channels = 0;
     c->period_frames = kPeriod;
     c->ring_frames = kRingFrames;
+    c->effects_mode = gEffect;
     c->zero_period_frames = kRingFrames;
     c->lead_frames = kLead;
     c->ticks_per_frame_q32 = (a->hz << 32) / kRate;
@@ -1119,6 +1133,16 @@ void run(void *, wait_result_t)
 
 }  // namespace
 
+// The menu's switch (through the backlight's service, which takes the desktop's settings).
+extern "C" bool baldur_audio_effect(uint32_t which)
+{
+    if (which > 3) return false;
+    gEffect = which;
+    if (a && a->page) __atomic_store_n(&a->page->effects_mode, which, __ATOMIC_RELEASE);
+    BA_LOG("sound %u", which);
+    return true;
+}
+
 extern "C" void baldur_audio_start(void)
 {
     uint32_t level = 0;
@@ -1135,6 +1159,9 @@ extern "C" void baldur_audio_start(void)
     (void)PE_parse_boot_argn("baldur-audio-fw", &s->slot, sizeof s->slot);
     (void)PE_parse_boot_argn("baldur-audio-db", &s->quieter, sizeof s->quieter);
     (void)PE_parse_boot_argn("baldur-audio-tone", &s->tone, sizeof s->tone);
+    uint32_t effect = gEffect;
+    if (PE_parse_boot_argn("baldur-audio-effect", &effect, sizeof effect) && effect <= 3) gEffect = effect;
+    BA_LOG("sound %u, speaker correction: %s", gEffect, BALDUR_TUNED ? "linked in" : "none");
     if (s->slot > 2) s->slot = 0;
     s->failed = ~0u;
     a = s;

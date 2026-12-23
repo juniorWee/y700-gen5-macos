@@ -6,7 +6,8 @@
 // been recognized. Every step that does not work out leaves the display as it was found: 120 Hz, one buffer.
 //
 // Boot arguments: baldur-hz=<rate> (165; 0: as the boot loader left it), baldur-flip=0 (one buffer), baldur-idle=0 (always the full rate),
-// baldur-mdp=0 (do not raise the controller's clock). With baldur-hz=0 and baldur-flip=0 no register is touched at all.
+// baldur-mdp=0 (do not raise the controller's clock), baldur-white=0 (white as the panel makes it, 7400 K; 1 or absent: D65; a larger number: three
+// bytes of red, green, blue). With baldur-hz=0 and baldur-flip=0 no register is touched at all.
 //
 // Registers: Linux drm/msm dpu1 (dpu_hw_sspp_v13.c, dpu_hw_ctl.c, dpu_hw_intf.c, dpu_13_0_kaanapali.h), dispcc-kaanapali.c. Order of the writes:
 // UniXNU-iceland package/IcelandDpuDirect.cpp (same chip), tb323fu-linux patches 0065 and 0110 (same panel).
@@ -19,6 +20,7 @@
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
 #include <string.h>
+#include "PanelColor.h"
 #include "PanelPower.h"
 #include "PanelScan.h"
 #include "PanelTiming.h"
@@ -235,6 +237,58 @@ bool startFlips()
             }
     }
     return true;
+}
+
+// ---- white --------------------------------------------------------------------------------------------------------------------------
+
+// A diagonal matrix behind each of the two mixers, taken over with a refresh. The boot loader leaves everything there switched off; if it does not,
+// the colours are left alone.
+constexpr uint32_t kDspp[2] = {0x105000, 0x10d000}, kPcc = 0x1700, kLut = 0x17c0, kGamut = 0x1000, kMixers = 0x130, kDsppFlush = 0x13c;
+constexpr uint32_t kColourFlush = 1u << 29;
+bool gWhiteOk;
+uint32_t gWhite = kAsMade, gWhiteD65 = kD65;
+
+bool setWhite(uint32_t gains)
+{
+    if (!gWhiteOk) return false;
+    {
+        Locked lock;
+        clearOfRefresh();
+        for (unsigned side = 0; side < 2; ++side) {
+            for (unsigned out = 0; out < 3; ++out)
+                for (unsigned in = 0; in < 3; ++in) put(kDspp[side] + kPcc + pccAt(out, in), pccWord(gains, out, in));
+            put(kDspp[side] + kPcc, gains != kAsMade);
+            put(gFlushAt - kFlush + kDsppFlush + 4 * side, 1u << 4);
+        }
+        put(gFlushAt, get(gFlushAt) | kColourFlush);
+        gWhite = gains;
+    }
+    for (uint32_t i = 0; i < 80; ++i) {
+        IOSleep(1);
+        if (!(get(gFlushAt) & kColourFlush)) return true;
+    }
+    return false;
+}
+
+void startWhite()
+{
+    uint32_t wanted = 1;
+    (void)PE_parse_boot_argn("baldur-white", &wanted, sizeof wanted);
+    if (!gFlushAt) return;
+    const uint32_t mixers = get(gFlushAt - kFlush + kMixers);
+    bool idle = (mixers & 0xff) == 3;
+    for (unsigned side = 0; side < 2; ++side) {
+        const uint32_t at = kDspp[side], matrix = get(at + kPcc), lut = get(at + kLut), gamut = get(at + kGamut);
+        note("colours %u: matrix %#x (%#x %#x %#x), curve %#x, gamut %#x, mixers %#x\n", side, matrix, get(at + kPcc + pccAt(0, 0)), get(at + kPcc + pccAt(1, 1)),
+              get(at + kPcc + pccAt(2, 2)), lut, gamut, mixers);
+        idle = idle && !(matrix & 1) && !(lut & 1) && !(gamut & 1);
+    }
+    gWhiteOk = idle;
+    if (wanted > 1) gWhiteD65 = wanted & 0xffffff;
+    if (!idle || !wanted) return;
+    const bool done = setWhite(gWhiteD65);
+    const uint32_t blue = get(kDspp[1] + kPcc + pccAt(2, 2));
+    note("white %#x: %s, enable %#x %#x, blue reads %#x\n", gWhiteD65, done ? "taken" : "NOT taken", get(kDspp[0] + kPcc), get(kDspp[1] + kPcc), blue);
 }
 
 // ---- how often ----------------------------------------------------------------------------------------------------------------------
@@ -474,6 +528,7 @@ extern "C" void baldur_scan_start(uint64_t base, uint32_t pitch, uint32_t height
     }
     const bool canFlip = startFlips();
     startRate();
+    startWhite();
     gHz = gRate->hz;
     gFlips = flips && canFlip;
     gStuckAfter = ticks(200000000);
@@ -482,6 +537,15 @@ extern "C" void baldur_scan_start(uint64_t base, uint32_t pitch, uint32_t height
     thread_t thread = nullptr;
     if (kernel_thread_start(keep, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     note("%u Hz, %s\n", gHz, gFlips ? "three buffers" : "one buffer");
+}
+
+// From the menu (through BaldurBacklight): white as D65 or as the panel makes it.
+extern "C" bool baldur_panel_white(bool d65)
+{
+    if (!gLock) return false;
+    const bool done = setWhite(d65 ? gWhiteD65 : kAsMade);
+    IOLog("BALDUR Panel: white %s%s\n", d65 ? "D65" : "as made", done ? "" : ", not taken");
+    return done;
 }
 
 // Something moves or is about to: the full rate again.

@@ -1,7 +1,7 @@
 # baldur-audio: the built-in speakers under macOS on the Y700 Gen 5
 
-Status 2026-12-22: the kernel part (`check-undef.py`: 0 missing) and the CoreAudio plug-in compile, the logic is tested on the Mac against models of
-the amplifiers, the DSP, the secure world and the audio server, **on the tablet only level 1 (look) has run**: both amplifiers answer (id 0x2308) and the DSP firmware is found. No microphone, no headphones.
+Status 2026-12-23: the speakers play on the tablet (level 2, tests 28 and 29). The logic is tested on the Mac against models of the amplifiers, the
+DSP, the secure world and the audio server. No microphone, no headphones.
 
     macOS audio server -> ShengAudio.driver (plug-in) -> ring in shared memory -> kernel thread -> audio DSP -> I2S -> two AW88461 -> speakers
 
@@ -18,13 +18,46 @@ the amplifiers, the DSP, the secure world and the audio server, **on the tablet 
 
 If a step fails, it is logged, undone and macOS simply has no speaker. A DSP that runs is never stopped: that takes the whole SoC down.
 
+## Speaker correction
+
+Android sends its sound through Dolby's processing, which belongs to Android and is not here. One part of its settings is the vendor's own
+measurement: how much each of 20 bands has to be raised or lowered for these speakers in this case (`/vendor/etc/dolby/dax-default.xml`,
+`speaker_landscape`). These speakers are 9 dB too loud around 4.7 kHz and 7 dB around 470 Hz. `scripts/fit-speaker-tuning.py` turns the table into seven
+filters, which follow it within 1.2 dB and raise nothing by more than 1 dB; the driver runs them after the high-pass.
+
+The build takes the file from `BALDUR_AUDIO_TUNING_DIR` (default `local/audio-tuning`); copy it off your own tablet. Without it the sound goes out as
+it is. It makes the sound a few dB quieter; `baldur-audio-db=16` gives that back.
+
+## Sound effect
+
+Our own replacement for the rest of that processing, written from textbook parts: `hal/SpeakerEffect.h`, inside the audio server's plug-in, in floating
+point. It is not Dolby, contains nothing of it and does not decode Dolby formats. The vendor's settings served as the target: which stages are on for the
+speakers and how strong they are.
+
+| Android's stage (setting) | here |
+|---|---|
+| virtual bass (35 to 160 Hz returns between 94 and 469 Hz) | second to fourth harmonic of the note, sized by its envelope |
+| virtualizer (film; speakers 10 degrees apart) | canceller for the sound that reaches the far ear, on the side signal only; the middle stays put |
+| dialogue enhancer (film, amount 4) | up to 3 dB more around 2 kHz while the middle is louder than the sides |
+| volume maximiser (+5 dB) | +5 dB |
+| audio optimizer | the correction above, moved in front of the limiter |
+| regulator (20 bands) | three bands, each held back alone |
+| peak limiter | 2 ms look-ahead, nothing above -1.2 dBFS |
+| volume leveler | on in Android with amount 0; not done |
+
+Chosen in the Y700 menu or with `baldur-audio-effect`: 0 as it is, 1 correction only, 2 music (default), 3 film. With 0 and 1 the plug-in passes the
+samples on bit for bit. When the tablet is held the other way round, left and right change places.
+
+`tests/effect_host.c` measures it on the Mac: 3 to 4 dB louder than the plain sound for music, never above the ceiling for the worst inputs, 3 ms of
+processor time per second of sound.
+
 ## What protects the speakers
 
 - **The amplifiers get what Android gives them**, apart from attenuation, mute and power: the "Music" profile of this tablet's `aw882xx_acf.bin`,
   74 registers each, in the file's order and read back. One difference, or a profile without the battery brown-out protection, and the amplifier
   never powers up. Android's live registers equal the profile, so the format is understood. Test, trim and fuse registers are never written.
 - **20 dB below Android** by default (attenuation 224, Android 11, 0.094 dB a step). No boot argument and no file gets closer than 12 dB. A high-pass
-  at 130 Hz and a limiter come before it, nothing amplifies.
+  at 130 Hz, the speaker correction and a limiter come before it, nothing amplifies by more than 1 dB.
 - Muted until zeros demonstrably came back from the DSP; unmuted into silence; on the way down silence, mute, power off, only then the clock.
 - While an amplifier is on, its status is read every 50 ms. Over-current, booster or supply fault, an unreadable status: both into reset, silent
   until the next boot. A stream that stands still for 200 ms: muted, three tries, then without amplifiers. Both play or none.

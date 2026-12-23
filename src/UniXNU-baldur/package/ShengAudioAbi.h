@@ -27,13 +27,14 @@ enum {ShengAudioStartOutput = 0, ShengAudioStopOutput = 1, ShengAudioStartInput 
 /* Scalar input: the address of CoreAudio's host clock frequency constant in the caller (24 MHz, the timer of Apple's chips); the service
  * sets it to this board's timer frequency. */
 enum {ShengAudioSetHostClock = 4};
-enum {ShengAudioOutputRunning = 1u << 0, ShengAudioInputRunning = 1u << 1, ShengAudioOutputReady = 1u << 2, ShengAudioInputReady = 1u << 3};
+enum {ShengAudioOutputRunning = 1u << 0, ShengAudioInputRunning = 1u << 1, ShengAudioOutputReady = 1u << 2, ShengAudioInputReady = 1u << 3,
+      ShengAudioOutputShaped = 1u << 5};      /* baldur: the plug-in: the samples it writes have the speakers' correction in them */
 
 typedef struct {
     uint32_t magic, version;
     uint32_t rate, out_channels, in_channels, period_frames, ring_frames, lead_frames;
     volatile uint32_t state;                 /* ShengAudio*Running / *Ready bits */
-    volatile uint32_t effects_mode;         /* Retired generic control: keep 0, ignore nonzero; ABI slot formerly reserved0 */
+    volatile uint32_t effects_mode;         /* baldur: the service: which sound is wanted (hal/SpeakerEffect.h); 0 and 1 leave the plug-in out */
     uint64_t ticks_per_frame_q32;            /* host ticks per frame, 32.32 fixed point */
     volatile uint64_t out_anchor_host, in_anchor_host;
     volatile uint64_t out_frames, in_frames; /* frames the service consumed / produced so far */

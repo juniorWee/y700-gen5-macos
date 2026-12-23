@@ -9,11 +9,17 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd); package=$(dirname "$here"); qcom=$package/../BaldurQcom; lab=$package/../../../..
 private=${1:-$lab/local/audio-fw}
 if [ -n "${KEEP:-}" ]; then out=$KEEP; mkdir -p "$out"; else out=$(mktemp -d "${TMPDIR:-/tmp}/baldur-audio.XXXXXX"); trap 'rm -rf "$out"' EXIT; fi
-flags="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -DBALDUR_AUDIO_HOST"
+tuning=$lab/local/audio-tuning     # SpeakerTuning.h of scripts/fit-speaker-tuning.py; tested without it, too
+flags="-I$tuning -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -DBALDUR_AUDIO_HOST"
 acf=$private/aw882xx_acf.bin
 
 clang $flags -o "$out/pure" "$here/pure_host.c"
 "$out/pure" filter
+clang ${flags#-I* } -o "$out/plain" "$here/pure_host.c"
+"$out/plain" filter > /dev/null || { "$out/plain" filter; exit 1; }
+clang -O2 -Wall -Wextra ${flags%% -O1*} -o "$out/effect" "$here/effect_host.c"
+"$out/effect"
+clang $flags -O2 -o "$out/effect" "$here/effect_host.c" && "$out/effect" > /dev/null
 clang $flags -o "$out/amp" "$here/amp_host.c"
 [ -f "$acf" ] || { echo "SKIPPED: everything that needs $acf"; exit 0; }
 echo "parameter file: $("$out/pure" acf "$acf" | wc -l | tr -d " ") registers for both amplifiers"

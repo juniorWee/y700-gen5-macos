@@ -24,6 +24,7 @@ struct Driver {
 };
 
 const Driver kDrivers[] = {
+    {"idle", baldur_idle_start, {"baldur-cpuidle", "baldur-gpuidle", "baldur-sleep"}, 2, false},
     {"backlight", baldur_backlight_start, {"baldur-backlight"}, 4, false},
     {"platform", baldur_platform_start, {"baldur-platform", "baldur-poweroff", "baldur-battery", "baldur-buttons", "baldur-syscfg", "baldur-thermal", "acm"}, 6, false},
     {"usb", baldur_usb_start, {"baldur-usb"}, 10, true},
@@ -31,6 +32,7 @@ const Driver kDrivers[] = {
     {"wifi", baldur_wifi_start, {"baldur-wifi"}, 15, true},
     {"sensors", baldur_sensors_start, {"baldur-sensors"}, 3, true},   // waits for audio, which starts the DSP
     {"audio", baldur_audio_start, {"baldur-audio", "baldur-adsp"}, 10, true},
+    {"dp", baldur_dp_start, {"baldur-dp"}, 5, true},
 };
 
 uint32_t gBegin = 45, gLate;
@@ -94,6 +96,7 @@ void baldur_drivers_start(void)
     }
     (void)PE_parse_boot_argn("baldur-drivers", &gBegin, sizeof gBegin);
     if (!gBegin) return;
+    baldur_dp_early();   // with baldur-dp=2 only: an unplugged second display, there before the window server looks for displays
     (void)PE_parse_boot_argn("baldur-drivers-late", &gLate, sizeof gLate);
     thread_t thread = nullptr;
     if (kernel_thread_start(startThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);

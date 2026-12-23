@@ -11,6 +11,7 @@
 extern "C" {
 void baldur_backlight_lit(bool on) __attribute__((weak_import));        // package/BaldurBacklight
 void baldur_cpu_rest(bool on) __attribute__((weak_import));             // package/BaldurPower
+void baldur_idle_panel(void) __attribute__((weak_import));              // package/BaldurIdle: looks at baldur_screen_lit again
 bool baldur_backlight_power(bool on);                                   // called by package/BaldurGopDisplay for macOS
 }
 
@@ -26,6 +27,7 @@ void change(uint32_t set, uint32_t clear, const char *who)
     while (!__atomic_compare_exchange_n(&gDark, &before, after, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
     if (!before == !after) return;
     if (baldur_cpu_rest) baldur_cpu_rest(after != 0);
+    if (baldur_idle_panel) baldur_idle_panel();
     if (baldur_backlight_lit) baldur_backlight_lit(after == 0);
     if (++gTold <= 40) BP_LOG("screen: %s by %s", after ? "off" : "on", who);
 }

@@ -1,0 +1,28 @@
+DisplayPort driver for the TB323FU (baldur, SM8850P) under macOS 27.3. Not a copy of one file: the register sequences and the way a second display is
+given to macOS come from the first two sources; the code was written for this tablet.
+
+zhangxucheng018/UniXNU-iceland ed9dc17, package/dp/IcelandDp.c, package/dp/NativeLegacyDisplay.cpp, package/IcelandDpuDirect.cpp (BSD-2-Clause-Patent
+by their SPDX lines; the repository's LICENSE file is empty)
+    clocks, PHY, AUX, training, picture timing, transfer unit registers, the display controller's second path; order in which the second display is
+    published, its attributes, the place of hotPlug_notify
+UniXNU, drivers/GopFramebuffer/NativeLegacyDisplay.cpp, through this repository's package/BaldurGopDisplay (BSD-2-Clause-Patent)
+    swap checks, swap info, power state, the borrowed method table
+torvalds/linux, drivers/gpu/drm/msm/dp, .../disp/dpu1, drivers/phy/qualcomm/phy-qcom-qmp-combo.c, drivers/usb/typec/mux/fsa4480.c,
+drivers/soc/qcom/pmic_glink_altmode.c (GPL-2.0)
+    facts only, no code: HBR3 and four-lane values, two pixels a clock, two mixers, FSA4480 registers, PAN message layout; tests/tu_rows.inc holds
+    numbers computed with its transfer unit function
+joonhoekim/tb323fu-linux 26d6c91
+    facts about this tablet only: DisplayPort on the bottom connector with FSA4480, HBR3 on four lanes works there
+MiaM1ku/Y700-5th-Gen-macOS b64570d (display and power parts from lenzhang/UniXNU-xiaomipad8pro 751a0a1)
+    a comparison only, no code. Its DpPort.h names a WCD939x switch; its notes, this tablet's device tree and Linux name the FSA4480
+
+Different here
+    Four lanes and HBR3; two pixels a clock and two mixers for wide pictures.
+    The FSA4480 over two GPIOs, not the WCD939x.
+    Everything written is remembered and put back; every wait asks whether the monitor is still there.
+    Own EDID reader and choice of modes; own search for the transfer unit.
+    A thread of its own copies macOS's pictures; the family's work loop and the panel do not wait for it.
+    PAN messages through the battery driver's channel (package/BaldurPlatform/BaldurBattery.cpp).
+    tests/dp_model.cpp: the whole hardware side against a model of clocks, PHY, switch, monitor and display controller.
+
+Licence: BSD-2-Clause-Patent, see LICENSE.

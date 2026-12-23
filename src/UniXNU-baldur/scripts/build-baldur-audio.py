@@ -58,6 +58,8 @@ def kernel() -> None:
         "extern const uint8_t baldur_audio_acf[];\nextern const uint32_t baldur_audio_acf_len;\n"
         f"const uint32_t baldur_audio_acf_len = {len(data)}u;\nconst uint8_t baldur_audio_acf[] = {{\n{rows}\n}};\n")
 
+    tuning_header(output)
+
     includes = [output, SOURCE, device / "package/BaldurQcom", device / "package", tree / ".cache/xnu-work/osfmk",
                 tree / ".cache/xnu-work/libkern"]
     c_flags = ["-Os", "-Wno-sign-conversion", "-Wno-shorten-64-to-32", "-Wno-unused-function"]
@@ -101,6 +103,16 @@ def kernel() -> None:
     print(f"TB323FU audio: parameter file {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()[:16]}")
 
 
+def tuning_header(output: Path) -> None:
+    """The vendor's correction for these speakers, from the tablet's own Android settings (private; without them there is none)."""
+    tuning = Path(os.environ.get("BALDUR_AUDIO_TUNING_DIR", "").strip() or DEVICE / "../../local/audio-tuning").resolve() / "dax-default.xml"
+    (output / "SpeakerTuning.h").unlink(missing_ok=True)
+    if tuning.is_file():
+        subprocess.run([sys.executable, "-I", str(DEVICE / "scripts/fit-speaker-tuning.py"), str(tuning), str(output / "SpeakerTuning.h")], check=True)
+    else:
+        print("speaker correction: none (no dax-default.xml in", str(tuning.parent) + ")")
+
+
 def plug_in(out: Path, target: str) -> None:
     version = re.fullmatch(r"arm64e-apple-macos([0-9.]+)", target)
     if not version:
@@ -109,7 +121,8 @@ def plug_in(out: Path, target: str) -> None:
     bundle = out / "ShengAudio.driver"
     shutil.rmtree(bundle, ignore_errors=True)
     (bundle / "Contents/MacOS").mkdir(parents=True)
-    subprocess.run(["xcrun", "clang", "-target", target, "-isysroot", sdk, "-I", str(DEVICE / "package"), "-O2", "-g0", "-Wall", "-Wextra",
+    tuning_header(out)
+    subprocess.run(["xcrun", "clang", "-target", target, "-isysroot", sdk, "-I", str(DEVICE / "package"), "-I", str(out), "-O2", "-g0", "-Wall", "-Wextra",
                     "-Werror", "-bundle", "-fvisibility=hidden", "-framework", "CoreFoundation", "-framework", "IOKit",
                     str(SOURCE / "hal/ShengAudioPlugIn.c"), "-o", str(bundle / "Contents/MacOS/ShengAudio")], check=True)
     info = plistlib.loads((SOURCE / "hal/Info.plist").read_bytes())

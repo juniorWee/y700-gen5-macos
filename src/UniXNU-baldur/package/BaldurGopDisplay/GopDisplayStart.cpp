@@ -34,6 +34,7 @@
 #include <pexpert/pexpert.h>
 #include <ptrauth.h>
 #include <kern/debug.h>
+#include "PanelColor.h"
 #include "GopDisplayTraits.h"
 #include "OriginalLegacyFramebufferABI.h"
 
@@ -62,6 +63,14 @@ static OSData *baldur_display_edid(void)
     e[24] = 0x06;                          /* RGB 4:4:4, standard sRGB default (0x04), preferred timing (0x02) */
     e[25] = 0xEE; e[26] = 0x91; e[27] = 0xA3; e[28] = 0x54; e[29] = 0x4C;
     e[30] = 0x99; e[31] = 0x26; e[32] = 0x0F; e[33] = 0x50; e[34] = 0x54;
+    unsigned mode = 3;
+    PE_parse_boot_argn("fb-gamma", &mode, sizeof mode);
+    if (mode == 3) {                       /* the panel's own colours, sRGB is not the default */
+        uint8_t own[10];
+        baldur_panel::edidColours(own);
+        memcpy(e + 25, own, sizeof own);
+        e[24] = 0x02;
+    }
     /* no established or standard timings */
     for (int i = 38; i < 54; i += 2) { e[i] = 0x01; e[i + 1] = 0x01; }
     /* detailed timing: 1904x3040@60, 1984x3104 total, 369.50 MHz (0x9056 * 10 kHz) */

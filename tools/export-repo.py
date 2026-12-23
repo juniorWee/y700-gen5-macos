@@ -17,13 +17,15 @@ LAB = Path(__file__).resolve().parents[1]
 BOARD = LAB / 'src/UniXNU-baldur'
 SKIP_NAMES = {'.DS_Store', '__pycache__', '.cache', '.git'}
 # Not finished, or only of use for the iPadOS port of the sister tablet this board repository started from.
-SKIP_BOARD = ('package/BaldurDp', 'package/.gitkeep', 'firmware/mu-silicium/make-binaries-wuji.py')
+SKIP_BOARD = ('package/.gitkeep', 'firmware/mu-silicium/make-binaries-wuji.py')
 BOARD_FILES = ['board.toml', 'feeds.toml', 'unixnu.lock', 'upstream.lock.json', 'local.toml.example', '.gitignore',
                'tools/pinned-extents-header.py', 'dts/baldur.dts',
                'scripts/baldur_archive_util.py', 'scripts/baldur_hid_abi.py', 'scripts/legacy-display-26C5035r.json', 'scripts/net-ether-26C5035r.json']
 BOARD_TREES = ['package', 'configs', 'firmware', 'soc', 'patches/unixnu']
 TOOLS_SKIP = {'pinfile'}
-DOCS_SKIP = {'driver-port-brief.md', 'baldur-dp.md'}
+DOCS_SKIP = {'driver-port-brief.md'}
+# Being written: not in board.toml yet, so nobody could build them.
+UNFINISHED = {'BaldurCamera', 'BaldurHaptics', 'BaldurSd', 'BaldurVideo'}
 
 
 def copy(source: Path, target: Path):
@@ -51,21 +53,26 @@ def board(out: Path):
     for name in BOARD_FILES:
         copy(BOARD / name, out / name)
     for name in BOARD_TREES:
-        tree(BOARD / name, out / name, [f'src/UniXNU-baldur/{s}' for s in SKIP_BOARD])
+        tree(BOARD / name, out / name, [f'src/UniXNU-baldur/{s}' for s in (*SKIP_BOARD, *(f'package/{u}/' for u in UNFINISHED))])
     for path in BOARD.glob('scripts/build-baldur-*.py'):
-        if path.name == 'build-baldur-dp.py':
-            continue                                 # not finished
+        if path.stem.removeprefix('build-') not in {'baldur-' + u.removeprefix('Baldur').lower() for u in UNFINISHED}:
+            copy(path, out / 'scripts' / path.name)
+    for path in BOARD.glob('scripts/fit-*.py'):
         copy(path, out / 'scripts' / path.name)
     series = BOARD / 'patches/xnu-12377/series'
     copy(series, out / 'patches/xnu-12377/series')
     for line in series.read_text().splitlines():
         if line.strip() and not line.startswith('#'):
             copy(series.parent / line.strip(), out / 'patches/xnu-12377' / line.strip())
+    # While an image is built, this tablet's own numbers stand here (board-identity.sh).
+    edit(out / 'board.toml', r'(?m)^serial-number = ".*"$', 'serial-number = "DLXWUJI00001"')
+    edit(out / 'board.toml', r'(?m)^mlb-serial-number = ".*"$', 'mlb-serial-number = "DLX00000000WUJI01"')
     # The working copy's line belongs to the last test; this one is for a tablet somebody sits at.
     edit(out / 'board.toml', r'(?m)^baldur-boot-args = ".*"$',
          'baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-min=5 iceland-gpu-dcvs-max=18 baldur-clock=2 baldur-backlight=2 baldur-battery=2 '
-         'baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=bluetoothd,BlueTool,wifip2pd,sharingd,rapportd '
-         'baldur-wifi=2 baldur-awdl=1 awdl=1 baldur-audio=2 baldur-sensors=2 baldur-shots=0"')
+         'baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=adid,akd,corebrightnessd,apsd,identityservicesd,'
+         'imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,bluetoothd,BlueTool '
+         'baldur-wifi=2 baldur-awdl=1 awdl=1 baldur-audio=2 baldur-sensors=2 baldur-dp=2 baldur-shots=0"')
 
 
 def upstream_patch(repo: Path, target: Path, base: str, leave_out=()):
@@ -89,6 +96,8 @@ def private_values():
         values['chip id'] += [f'{number:x}', str(number)]
     except ValueError:
         pass
+    identity = LAB / 'local/identity'
+    values['serial numbers'] = identity.read_text().split() if identity.is_file() else []
     account = json.loads((LAB / 'local/autologin.json').read_text())
     values['login password'] = [account['password']]
     values['clock'] = [str(v) for v in json.loads((LAB / 'local/clock/rtc-offset.json').read_text()).values() if isinstance(v, int) and v > 10**8]
@@ -138,11 +147,13 @@ def main():
         if path.is_file() and path.name not in TOOLS_SKIP:
             copy(path, out / 'tools' / path.name)
     for path in (LAB / 'docs').glob('*.md'):
-        if path.name not in DOCS_SKIP:
+        if path.name not in DOCS_SKIP | {f'baldur-{u.removeprefix("Baldur").lower()}.md' for u in UNFINISHED}:
             copy(path, out / 'docs' / path.name)
     for name in ('build-m3-image.sh', 'build-m3-payload.sh', 'build-nm-bundle.sh', 'driver-env.sh'):
         path = out / 'tools' / name
         path.write_text(''.join(line for line in path.read_text().splitlines(True) if '127.0.0.1:7890' not in line))
+    for path in (LAB / 'patches/nm').glob('*.patch'):
+        copy(path, out / 'patches/nm' / path.name)
     # PinnedExtentsTable.h says where the macOS file lies on ONE tablet's flash: with another tablet's table the driver would write into foreign data.
     upstream_patch(LAB / 'src/ShengUfs', out / 'patches/ShengUfs.patch', 'https://github.com/UniXNU/ShengUfs', {'PinnedExtentsTable.h'})
     check(out)

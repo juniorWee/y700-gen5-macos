@@ -53,7 +53,7 @@ def main():
         'CFBundleExecutable': 'Y700', 'CFBundleIdentifier': 'org.baldur.menu', 'CFBundleName': 'Y700', 'CFBundlePackageType': 'APPL',
         'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleShortVersionString': '1.0', 'CFBundleVersion': '1',
         'LSMinimumSystemVersion': '14.0', 'LSUIElement': True, 'NSHighResolutionCapable': True}))
-    build([SOURCE / 'menu/BaldurMenu.m'], contents / 'MacOS/Y700', 'org.baldur.menu', ('AppKit', 'Foundation', 'CoreFoundation', 'CoreGraphics', 'IOKit'))
+    build([SOURCE / 'menu/BaldurMenu.m'], contents / 'MacOS/Y700', 'org.baldur.menu', ('AppKit', 'Foundation', 'CoreFoundation', 'CoreGraphics', 'ColorSync', 'IOKit'))
     agent(out, 'org.baldur.rotated', '/private/var/ngpu/bin/baldur-rotated')
     agent(out, 'org.baldur.osk', '/private/var/ngpu/bin/baldur-osk')
     agent(out, 'org.baldur.menu', '/Applications/Y700.app/Contents/MacOS/Y700')

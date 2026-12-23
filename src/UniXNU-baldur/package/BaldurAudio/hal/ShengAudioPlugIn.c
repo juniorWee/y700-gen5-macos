@@ -23,6 +23,7 @@
 #include <os/log.h>
 #include "ShengAudioAbi.h"
 #include "ShengAudioVolume.h"
+#include "SpeakerEffect.h"
 
 enum {kPlugIn = kAudioObjectPlugInObject, kDevice = 2, kOutStream = 3, kVolume = 5, kMute = 7};
 enum {kShengAudioOutputMuted = 1u << 4};   // in ShengAudioControl::state
@@ -69,7 +70,6 @@ static int mapType(uint32_t type, void **out) {
 }
 static int connectService(void) {
     if (gControl) {
-        __atomic_store_n(&gControl->effects_mode, 0, __ATOMIC_RELEASE);
         syncMutedState();
         return 0;
     }
@@ -90,7 +90,6 @@ static int connectService(void) {
     gOut = out;
     gZeroPeriod = c->zero_period_frames ? c->zero_period_frames : SHENG_AUDIO_RING_FRAMES;
     gHostTicksPerFrame = (Float64)c->ticks_per_frame_q32 / 4294967296.0;
-    __atomic_store_n(&c->effects_mode, 0, __ATOMIC_RELEASE);
     ShengAudioDiag *diag = (ShengAudioDiag *)((uint8_t *)c + SHENG_AUDIO_DIAG_OFFSET);
     diag->loads += 1;
     diag->volume_milli = (UInt32)(gVolume * 1000.0f);
@@ -585,6 +584,20 @@ static void noteThread(ShengAudioDiag *diag) {
     } else diag->io_tc = -1;
     mach_port_deallocate(mach_task_self(), self);
 }
+// The effect remembers what it heard, and the audio server may run several IO contexts: one memory per IO thread, taken for good. A fifth thread
+// goes without the effect.
+static SpeakerEffect gEffects[4];
+static _Atomic(uint64_t) gEffectOwner[4];
+static _Thread_local Float32 gShaped[2 * 512];
+static SpeakerEffect *effect(void) {
+    static _Thread_local SpeakerEffect *mine;
+    if (mine) return mine;
+    for (unsigned i = 0; i < 4 && !mine; ++i) {
+        uint64_t nobody = 0;
+        if (atomic_compare_exchange_strong(&gEffectOwner[i], &nobody, 1)) mine = &gEffects[i];
+    }
+    return mine;
+}
 // Quantization uses a deterministic per-frame seed; IO contexts share no PRNG state.
 static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, AudioObjectID stream, UInt32 client, UInt32 op, UInt32 frames,
                               const AudioServerPlugInIOCycleInfo *info, void *main, void *secondary) {
@@ -637,7 +650,15 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         // in the ring that play back one full ring wrap (1.37 s) later as a ghost echo.
         const uint64_t consumed = __atomic_load_n(&gControl->out_consumed, __ATOMIC_ACQUIRE);
         uint32_t dropped = 0;
+        const uint32_t mode = __atomic_load_n(&gControl->effects_mode, __ATOMIC_ACQUIRE);
+        SpeakerEffect *fx = mode >= SpeakerMusic || gEffectOwner[0] ? effect() : NULL;
+        int shaped = 0;
         for (UInt32 i = 0; i < frames; ++i, ++t) {
+            if (fx && i % 512 == 0) {
+                const UInt32 n = frames - i < 512 ? frames - i : 512;
+                shaped = speaker_effect(fx, mode, (const Float32 *)main + 2 * i, gShaped, n);
+                src = gShaped - 2 * (ptrdiff_t)i;
+            }
             if (t < consumed) {dropped++; continue;}
             int16_t *dst = gOut + 2 * (t % SHENG_AUDIO_RING_FRAMES);
             const Float32 ramp=(Float32)(i+1)/480.0f;
@@ -646,6 +667,8 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
             dst[0]=sheng_audio_quantize(dst[0]/32767.0f+src[2*i]*g,seed,src[2*i]!=0 && g>0);
             dst[1]=sheng_audio_quantize(dst[1]/32767.0f+src[2*i+1]*g,seed^0x9e3779b9u,src[2*i+1]!=0 && g>0);
         }
+        if (shaped) __atomic_or_fetch(&gControl->state, ShengAudioOutputShaped, __ATOMIC_ACQ_REL);
+        else if (peak > 0) __atomic_and_fetch(&gControl->state, ~(uint32_t)ShengAudioOutputShaped, __ATOMIC_ACQ_REL);
         if (dropped) gControl->late_drops = gControl->late_drops + dropped;
         if (t > gControl->out_written) gControl->out_written = t;
         gControl->out_written_host = host;

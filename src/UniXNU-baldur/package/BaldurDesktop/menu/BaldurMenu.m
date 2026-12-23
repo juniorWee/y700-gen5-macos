@@ -2,10 +2,12 @@
 // Y700.app: a menu bar item for what a tablet without keyboard and mouse needs at hand: the screen's angle (baldur-rotated) and the
 // on-screen keyboard (baldur-osk). Both tools are in the same addon and do the work; this only tells them.
 #import <AppKit/AppKit.h>
+#import <ColorSync/ColorSync.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <notify.h>
 #include "HardwareGpu.h"
+#include "PanelProfile.h"
 
 static NSString *say(NSString *en, NSString *zh) {
     return [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"] ? zh : en;
@@ -30,6 +32,56 @@ static void stillWallpaper(void) {
 
 // A round button above every window that shows or hides the on-screen keyboard: always in reach, without macOS having to say where the text
 // cursor is. A tap presses it, a drag moves it. It never takes the focus from the field being typed into.
+// The primaries the display driver tells for the panel itself (DisplayAttributes, 16.16 fixed point); nil: there is none.
+static NSDictionary *panelChromaticity(void) {
+    NSDictionary *found = nil;
+    io_iterator_t all = 0;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceNameMatching("IOMobileFramebuffer"), &all) != KERN_SUCCESS) return nil;
+    for (io_service_t one; (one = IOIteratorNext(all)); IOObjectRelease(one)) {
+        id external = CFBridgingRelease(IORegistryEntryCreateCFProperty(one, CFSTR("external"), NULL, 0));
+        NSDictionary *attributes = CFBridgingRelease(IORegistryEntryCreateCFProperty(one, CFSTR("DisplayAttributes"), NULL, 0));
+        if (found || [external isEqual:@YES] || ![attributes isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *colours = attributes[@"Chromaticity"];
+        if ([colours isKindOfClass:NSDictionary.class]) found = colours;
+    }
+    IOObjectRelease(all);
+    return found;
+}
+// Gives macOS the panel's real primaries (PanelProfile.h says why the driver cannot). Once for each set of primaries: a profile chosen later in
+// System Settings, Displays, stays.
+static void panelProfile(void) {
+    NSDictionary *told = panelChromaticity();
+    PanelColours c = {.gamma = 2.2};
+    double *at[3][2] = {{&c.rx, &c.ry}, {&c.gx, &c.gy}, {&c.bx, &c.by}};
+    NSArray *names = @[@"Red", @"Green", @"Blue"];
+    for (NSUInteger i = 0; i < 3; ++i) {
+        NSDictionary *point = told[names[i]];
+        if (![point isKindOfClass:NSDictionary.class]) return;
+        *at[i][0] = [point[@"X"] doubleValue] / 65536;
+        *at[i][1] = [point[@"Y"] doubleValue] / 65536;
+    }
+    if (!panel_colours_plausible(&c)) return;
+    NSString *key = [NSString stringWithFormat:@"1 %.4f %.4f %.4f %.4f %.4f %.4f %.2f", c.rx, c.ry, c.gx, c.gy, c.bx, c.by, c.gamma];
+    NSUserDefaults *kept = NSUserDefaults.standardUserDefaults;
+    NSURL *folder = [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/ColorSync/Profiles"]];
+    NSURL *file = [folder URLByAppendingPathComponent:@"Y700 Panel.icc"];
+    if ([[kept stringForKey:@"PanelProfile"] isEqual:key] && [file checkResourceIsReachableAndReturnError:nil]) return;
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(CGMainDisplayID());
+    if (!uuid) return;
+    NSDateComponents *day = [[NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian] components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay fromDate:NSDate.date];
+    uint8_t icc[kPanelProfileBytes];
+    panel_profile_write(icc, &c, (int)day.year, (int)day.month, (int)day.day);
+    [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    bool set = [[NSData dataWithBytes:icc length:sizeof icc] writeToURL:file atomically:YES];
+    if (set) {
+        NSDictionary *profiles = @{(__bridge id)kColorSyncDeviceDefaultProfileID: file, (__bridge id)kColorSyncProfileUserScope: (__bridge id)kCFPreferencesCurrentUser};
+        set = ColorSyncDeviceSetCustomProfiles(kColorSyncDisplayDeviceClass, uuid, (__bridge CFDictionaryRef)profiles);
+    }
+    CFRelease(uuid);
+    NSLog(@"BaldurColour: panel profile %@: %@", key, set ? @"set" : @"NOT set");
+    if (set) [kept setObject:key forKey:@"PanelProfile"];
+}
+
 @interface KeyboardButton : NSView
 @property(copy) void (^pressed)(void);
 @property NSPoint grabbed;
@@ -117,7 +169,8 @@ static BOOL somethingPlays(void) {
 @interface BaldurMenu : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong) NSStatusItem *item;
 @property(strong) NSMenu *angles;
-@property(strong) NSMenuItem *automatic, *floating, *apple, *bySensor;
+@property(strong) NSMenuItem *automatic, *floating, *apple, *bySensor, *white;
+@property(strong) NSMenu *sounds;
 @property(strong) NSMenu *minutes;
 @property(strong) NSTimer *watch;
 @property BOOL dark, told;
@@ -169,7 +222,11 @@ static BOOL somethingPlays(void) {
     (void)timer;
     const double idle = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType);
     const NSInteger minutes = self.darkAfter;
-    if (!self.told) [self sensor:nil];
+    if (!self.told) {
+        [self sensor:nil];
+        if (self.told && !self.whiteIsD65) tellKernel(@"BaldurWhiteD65", @NO);
+        if (self.told && self.sound != 2) tellKernel(@"BaldurSound", @(self.sound));
+    }
     // The kernel lights the panel itself at a touch; this is for keyboards and mice, which it does not see.
     const BOOL dark = minutes && idle >= minutes * 60 && (self.dark || !somethingPlays());
     if (dark != self.dark && tellKernel(@"BaldurIdleDark", @(dark))) self.dark = dark;
@@ -182,11 +239,29 @@ static BOOL somethingPlays(void) {
     if (sender) [NSUserDefaults.standardUserDefaults setBool:self.turnsBySensor forKey:@"TurnLocked"];
     self.told = tellKernel(@"BaldurTurnBySensor", @(self.turnsBySensor));      // the backlight's service comes half a minute after the desktop
 }
+// D65, what pictures and the web are made for; without it the panel's own, bluer white.
+- (BOOL)whiteIsD65 { return ![NSUserDefaults.standardUserDefaults boolForKey:@"PanelWhite"]; }
+- (void)white:(id)sender {
+    (void)sender;
+    [NSUserDefaults.standardUserDefaults setBool:self.whiteIsD65 forKey:@"PanelWhite"];
+    tellKernel(@"BaldurWhiteD65", @(self.whiteIsD65));
+}
+// What the built-in speakers do with the sound (package/BaldurAudio/hal/SpeakerEffect.h).
+- (NSInteger)sound {
+    NSNumber *kept = [NSUserDefaults.standardUserDefaults objectForKey:@"Sound"];
+    return [kept isKindOfClass:NSNumber.class] && kept.integerValue >= 0 && kept.integerValue <= 3 ? kept.integerValue : 2;
+}
+- (void)chooseSound:(NSMenuItem *)sender {
+    [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:@"Sound"];
+    tellKernel(@"BaldurSound", @(sender.tag));
+}
 - (void)pair:(id)sender { (void)sender; [self run:@"baldur-bt-pair" args:@[]]; }
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     (void)menu;
     self.automatic.state = self.keyboardIsAutomatic ? NSControlStateValueOn : NSControlStateValueOff;
     self.apple.state = self.keyboardIsApple ? NSControlStateValueOn : NSControlStateValueOff;
+    for (NSMenuItem *entry in self.sounds.itemArray) entry.state = entry.tag == self.sound ? NSControlStateValueOn : NSControlStateValueOff;
+    self.white.state = self.whiteIsD65 ? NSControlStateValueOn : NSControlStateValueOff;
     self.bySensor.state = self.turnsBySensor ? NSControlStateValueOff : NSControlStateValueOn;
     for (NSMenuItem *entry in self.minutes.itemArray) entry.state = entry.tag == self.darkAfter ? NSControlStateValueOn : NSControlStateValueOff;
     self.floating.state = self.buttonWanted ? NSControlStateValueOn : NSControlStateValueOff;
@@ -223,6 +298,16 @@ static BOOL somethingPlays(void) {
         entry.tag = n.intValue;
     }
     [menu addItemWithTitle:say(@"Screen Off When Idle", @"闲置时熄屏") action:nil keyEquivalent:@""].submenu = self.minutes;
+    self.white = [menu addItemWithTitle:say(@"Standard White (D65)", @"标准白色（D65，偏暖更准）") action:@selector(white:) keyEquivalent:@""];
+    self.white.target = self;
+    self.sounds = [NSMenu new];
+    NSArray<NSString *> *names = @[say(@"Off", @"关闭（原声）"), say(@"Speaker Correction Only", @"仅喇叭校正"), say(@"Music", @"音乐"), say(@"Film and Voices", @"影院（人声更清楚，声场更宽）")];
+    for (NSInteger i = 0; i < 4; ++i) {
+        NSMenuItem *entry = [self.sounds addItemWithTitle:names[i] action:@selector(chooseSound:) keyEquivalent:@""];
+        entry.tag = i;
+        entry.target = self;
+    }
+    [menu addItemWithTitle:say(@"Sound Effect", @"音效") action:nil keyEquivalent:@""].submenu = self.sounds;
     [menu addItemWithTitle:say(@"Show or Hide Keyboard", @"显示/隐藏屏幕键盘") action:@selector(keyboard:) keyEquivalent:@""].target = self;
     self.automatic = [menu addItemWithTitle:say(@"Keyboard Opens in Text Fields", @"点输入框时自动弹出键盘") action:@selector(automatic:) keyEquivalent:@""];
     self.automatic.target = self;
@@ -233,6 +318,7 @@ static BOOL somethingPlays(void) {
     [menu addItemWithTitle:say(@"Pair Bluetooth Keyboard/Mouse", @"配对蓝牙键盘/鼠标") action:@selector(pair:) keyEquivalent:@""].target = self;
     self.item.menu = menu;
     [self showButton];
+    panelProfile();
     [self sensor:nil];
     [self look:nil];
     // Turned or resized: back into the picture.
@@ -247,6 +333,22 @@ static BOOL somethingPlays(void) {
 @end
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--colours")) @autoreleasepool {       // for a test's report: what macOS takes the panel for
+        CGColorSpaceRef space = CGDisplayCopyColorSpace(CGMainDisplayID());
+        if (!space) return 1;
+        NSData *profile = space ? CFBridgingRelease(CGColorSpaceCopyICCData(space)) : nil;
+        printf("panel: %s, profile of %lu bytes, wide %d\n", [(__bridge_transfer NSString *)CFCopyDescription(space) UTF8String], (unsigned long)profile.length,
+               [NSScreen.mainScreen canRepresentDisplayGamut:NSDisplayGamutP3]);
+        printf("%s\n", [profile base64EncodedStringWithOptions:0].UTF8String);
+        NSColorSpace *own = space ? [[NSColorSpace alloc] initWithCGColorSpace:space] : nil;
+        for (int i = 0; own && i < 4; ++i) {
+            NSColor *c = [[NSColor colorWithSRGBRed:i == 0 || i == 3 green:i == 1 || i == 3 blue:i == 2 || i == 3 alpha:1] colorUsingColorSpace:own];
+            printf("sRGB %s is %.0f %.0f %.0f\n", (const char *[]){"red", "green", "blue", "white"}[i], 255 * c.redComponent, 255 * c.greenComponent, 255 * c.blueComponent);
+        }
+        CGColorSpaceRelease(space);
+        return 0;
+    }
+
     @autoreleasepool {
         if (argc == 4 && !strcmp(argv[1], "--tell"))                 // for tests: Y700 --tell BaldurIdleDark yes, --tell BaldurTurn 270
             return !tellKernel(@(argv[2]), !strcmp(argv[3], "yes") ? @YES : !strcmp(argv[3], "no") ? @NO : (id)@(atoi(argv[3])));

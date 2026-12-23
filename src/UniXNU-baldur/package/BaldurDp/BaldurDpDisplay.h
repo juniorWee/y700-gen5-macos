@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#pragma once
+// Between the hardware side (BaldurDp.cpp) and the display macOS sees (BaldurDpDisplay.cpp).
+#include <stdint.h>
+
+extern "C" {
+// BaldurDpDisplay.cpp
+void baldur_dp_display_publish(void);                               // returns at once; the display appears, unplugged, after the panel's
+bool baldur_dp_display_ready(void);
+bool baldur_dp_display_connect(const void *list, unsigned chosen, const uint8_t *edid, uint32_t edidBytes);     // list: ModeList
+void baldur_dp_display_disconnect(void);                            // nobody draws or changes the picture any more when it returns
+// BaldurDp.cpp
+void baldur_dp_display_class(void);                                 // registers BaldurDpDisplay: its file's constructor, held back by the build script
+void baldur_dp_request_mode(int index);
+uint8_t *baldur_dp_frame(unsigned which);                           // two of them, write-combined, kFrameBytes each
+bool baldur_dp_show(unsigned which);                                // from the next refresh on; false: there is no picture now
+bool baldur_dp_shown(void);                                         // the last baldur_dp_show() has happened
+}

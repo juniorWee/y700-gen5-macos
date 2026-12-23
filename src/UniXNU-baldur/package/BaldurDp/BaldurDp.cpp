@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// DisplayPort over the bottom USB-C connector of the TB323FU: the thread, the memory for the picture and the hooks for the power firmware's
+// channel. What it does is in BaldurDpEngine.h, the display macOS sees in BaldurDpDisplay.cpp.
+//
+// Boot arguments: baldur-dp=0 nothing (default), 1 listens to the connector and logs, 2 works.
+// baldur-dp-display=0: no display for macOS, the monitor shows colour bars. baldur-dp-mode=1080: 1920x1080 at 60 Hz before the monitor's own
+// wish. baldur-dp-wide=0: no pictures that need two pixels a clock or two mixers (over 2560 wide or 300 MHz). baldur-dp-rate=1..4: at most RBR,
+// HBR, HBR2, HBR3. baldur-dp-test=<s>: the DisplayPort block's own test picture for so long before the display controller's.
+#include "BaldurDpDisplay.h"
+#include "BaldurDpEngine.h"
+#include <IOKit/IOLocks.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+
+extern "C" boolean_t ml_set_interrupts_enabled(boolean_t on);
+extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t physical, vm_size_t bytes);
+
+namespace {
+
+PlugLine gPlug;
+Engine gEngine;
+IOLock *gShow;                                                      // the display path's address registers, against the thread's start and stop
+bool gLive, gBars, gFramesBad;
+uint8_t *gFrame[2];
+uint32_t gLevel, gStarted;
+
+uint32_t argument(const char *name, uint32_t otherwise)
+{
+    uint32_t value = otherwise;
+    return PE_parse_boot_argn(name, &value, sizeof value) ? value : otherwise;
+}
+
+// Ordinary memory, not a device's: copies store at any address, and a device mapping stops the machine there. Which one it is decides the kernel
+// (patches/xnu-12377/0108-baldur-scanout-writecombine.patch), so it is asked.
+bool ordinary(const void *at)
+{
+    uint64_t par;
+    const boolean_t was = ml_set_interrupts_enabled(false);         // another thread's question must not come between
+    __asm__ volatile("at s1e1r, %1\n isb\n mrs %0, par_el1" : "=r"(par) : "r"(at));
+    (void)ml_set_interrupts_enabled(was);
+    return !(par & 1) && par >> 60;
+}
+
+bool openFrames()
+{
+    if (gFrame[1]) return true;
+    if (gFramesBad) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+        uint8_t *frame = reinterpret_cast<uint8_t *>(ml_io_map_wcomb(kFrame[i], kFrameBytes));
+        if (frame && !ordinary(frame)) {
+            dp_log("memory at %#llx is mapped like a device: patch 0108 of the kernel lacks it", kFrame[i]);
+            gFramesBad = true;
+            return false;
+        }
+        bool holds = frame != nullptr;
+        for (unsigned pass = 0; holds && pass < 2; ++pass) {        // a different value in each place, twice: no mirror, nothing read-only
+            for (uint32_t at = 0; at < kFrameBytes; at += 65536) *reinterpret_cast<volatile uint32_t *>(frame + at) = at ^ (pass ? 0xa5a5a5a5u : 0) ^ i;
+            __asm__ volatile("dsb sy" ::: "memory");
+            for (uint32_t at = 0; at < kFrameBytes && holds; at += 65536) holds = *reinterpret_cast<volatile uint32_t *>(frame + at) == (at ^ (pass ? 0xa5a5a5a5u : 0) ^ i);
+        }
+        if (!holds) {
+            dp_log("memory at %#llx does not hold what is written", kFrame[i]);
+            gFramesBad = true;
+            return false;
+        }
+        gFrame[i] = frame;
+    }
+    return true;
+}
+
+bool clearFrames(void *, const Mode &m)
+{
+    static const uint32_t kBars[8] = {0xffffffff, 0xffffff00, 0xff00ffff, 0xff00ff00, 0xffff00ff, 0xffff0000, 0xff0000ff, 0xff000000};
+    if (!openFrames()) return false;
+    gBars = !baldur_dp_display_ready();
+    for (unsigned f = 0; f < 2; ++f)
+        for (uint32_t y = 0; y < m.h; ++y) {
+            volatile uint32_t *row = reinterpret_cast<volatile uint32_t *>(gFrame[f] + uint64_t(y) * m.w * 4);
+            const bool edge = y < 8 || y >= m.h - 8u;
+            for (uint32_t x = 0; x < m.w; ++x) {
+                const uint32_t grey = x * 255 / (m.w - 1);
+                row[x] = !gBars ? 0xff000000 : edge || x < 8 || x >= m.w - 8u ? 0xffffffff : y < m.h * 3u / 4 ? kBars[x * 8 / m.w] : 0xff000000 | grey * 0x10101;
+            }
+        }
+    __asm__ volatile("dsb sy" ::: "memory");
+    return true;
+}
+
+bool connectDisplay(void *, const ModeList &list, unsigned chosen, const uint8_t *edid, uint32_t bytes)
+{
+    if (!baldur_dp_display_ready()) return false;
+    IOLockLock(gShow);
+    gLive = true;
+    IOLockUnlock(gShow);
+    if (baldur_dp_display_connect(&list, chosen, edid, bytes)) return true;
+    IOLockLock(gShow);
+    gLive = false;
+    IOLockUnlock(gShow);
+    return false;
+}
+
+}  // namespace
+extern "C" bool baldur_dp_live(void) {return __atomic_load_n(&gLive, __ATOMIC_RELAXED);}   // for package/BaldurIdle: a picture on the monitor
+namespace {
+
+void disconnectDisplay(void *)
+{
+    IOLockLock(gShow);
+    gLive = false;
+    IOLockUnlock(gShow);
+    baldur_dp_display_disconnect();
+}
+
+void run(void *, wait_result_t)
+{
+    if (!gEngine.link.open() || !gEngine.scan.open()) {
+        dp_log("a register window cannot be mapped, stopped");
+        __atomic_store_n(&gPlug.enabled, false, __ATOMIC_RELEASE);
+        thread_terminate(current_thread());
+        return;
+    }
+    gEngine.link.look();
+    if (!gEngine.link.displayAwake()) dp_log("the display controller's clocks are off");
+    else if (!gEngine.scan.choose(true, true) || !gEngine.scan.untranslated()) {
+        dp_log("the display controller is not as expected: only listening");
+        gEngine.level = 1;
+    } else
+        dp_log("free: path %u, pipes DMA %u and %u, mixers %u and %u", gEngine.scan.ctl, gEngine.scan.dma[0], gEngine.scan.dma[1], gEngine.scan.lm, gEngine.scan.lm + 1);
+    dp_log("listening to the bottom connector (level %u)", gEngine.level);
+    for (;;) IOSleep(gEngine.step());
+}
+
+}  // namespace
+
+// Before macOS's window server looks for displays: from baldur_drivers_start(), not with the other drivers.
+extern "C" void baldur_dp_early(void)
+{
+    if (argument("baldur-dp", 0) >= 2 && argument("baldur-dp-display", 1)) baldur_dp_display_publish();
+}
+
+extern "C" void baldur_dp_start(void)
+{
+    gLevel = argument("baldur-dp", 0);
+    if (!gLevel || __atomic_exchange_n(&gStarted, 1, __ATOMIC_ACQ_REL)) return;
+    if (gLevel >= 2 && argument("baldur-usb", 0) >= 3) {
+        dp_log("the USB driver uses the combo PHY (baldur-usb=3): only listening. With baldur-usb=2 both work");
+        gLevel = 1;
+    }
+    gShow = IOLockAlloc();
+    if (!gShow) return;
+    const uint32_t rate = argument("baldur-dp-rate", kRates), test = argument("baldur-dp-test", 0);
+    gEngine.link.rateLimit = rate >= 1 && rate <= kRates ? rate : kRates;
+    gEngine.display = {nullptr, connectDisplay, disconnectDisplay, clearFrames};
+    gEngine.begin(&gPlug, gLevel, int(argument("baldur-dp-mode", 0)), !argument("baldur-dp-wide", 1), (test > 60 ? 60 : test) * 1000);
+    __atomic_store_n(&gPlug.enabled, true, __ATOMIC_RELEASE);
+    thread_t thread = nullptr;
+    if (kernel_thread_start(run, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    else __atomic_store_n(&gPlug.enabled, false, __ATOMIC_RELEASE);
+}
+
+extern "C" void constructDisplayClass(void) __asm("__GLOBAL__sub_I_BaldurDpDisplay.cpp");
+extern "C" void baldur_dp_display_class(void) {constructDisplayClass();}
+
+// ---- for the display ------------------------------------------------------------------------------------------------------------------
+
+extern "C" void baldur_dp_request_mode(int index) {__atomic_store_n(&gEngine.wantedMode, index, __ATOMIC_RELEASE);}
+extern "C" uint8_t *baldur_dp_frame(unsigned which) {return gFrame[which & 1];}
+extern "C" bool baldur_dp_show(unsigned which)
+{
+    IOLockLock(gShow);
+    const bool live = gLive;
+    if (live) gEngine.scan.show(uint32_t(kFrame[which & 1]));
+    IOLockUnlock(gShow);
+    return live;
+}
+extern "C" bool baldur_dp_shown(void)
+{
+    IOLockLock(gShow);
+    const bool shown = !gLive || gEngine.scan.shown();
+    IOLockUnlock(gShow);
+    return shown;
+}
+
+// ---- for the GLINK channel (BaldurBattery.cpp's link thread) ---------------------------------------------------------------------------
+
+extern "C" void baldur_dp_pan_state(int up) {gPlug.state(up != 0);}
+extern "C" void baldur_dp_pan_receive(const uint8_t *message, uint32_t bytes) {gPlug.receive(message, bytes);}
+extern "C" int baldur_dp_pan_next(uint32_t message[6]) {return gPlug.next(message);}
+extern "C" void baldur_dp_pan_sent(int ok) {gPlug.sent(ok != 0);}
+extern "C" uint32_t baldur_dp_pan_pace(uint32_t ms) {return __atomic_load_n(&gPlug.enabled, __ATOMIC_ACQUIRE) && ms > 50 ? 50 : ms;}

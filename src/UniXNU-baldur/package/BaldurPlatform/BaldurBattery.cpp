@@ -3,8 +3,9 @@
 // (Android's device tree: remoteproc-soccp@a3380000; pmic-glink with battery-charger on the GLINK channel PMIC_RTR_SOCCP_APPS).
 //
 // READ ONLY. The only messages this file can build are "get battery property" (0x30), "get USB property" (0x32) and "tell me about
-// changes" (0x04), all to the battery manager (owner 32778). No property is ever set and nothing goes to the USB-PD owners (UCSI
-// 32779, PAN 32780), so charging, its limits and the USB-PD contract stay what the firmware makes of them.
+// changes" (0x04), all to the battery manager (owner 32778). No property is ever set and nothing goes to UCSI (32779), so charging, its limits and
+// the USB-PD contract stay what the firmware makes of them. The DisplayPort driver (package/BaldurDp, baldur-dp=1 or 2) uses the same channel for
+// its owner, PAN (32780): its messages are passed on, unread, and its "tell me" and "understood" are sent for it.
 //
 // The boot loader starts the SOCCP; like Android, this file only attaches to it: no firmware, no reset, no TrustZone call. The order is
 // Android's and the one that worked on the sibling tablet TB324ZC (wuji): our SMP2P item, a ping, then GLINK. No interrupt: the thread
@@ -21,6 +22,13 @@ extern "C" {
 #include "QcomSmp2p.h"
 }
 
+// package/BaldurDp/BaldurDp.cpp; stand-ins in package/BaldurDrivers/BaldurDriverDefaults.c. All called from the link thread.
+extern "C" void baldur_dp_pan_state(int up);
+extern "C" void baldur_dp_pan_receive(const uint8_t *message, uint32_t bytes);
+extern "C" int baldur_dp_pan_next(uint32_t message[6]);
+extern "C" void baldur_dp_pan_sent(int ok);
+extern "C" uint32_t baldur_dp_pan_pace(uint32_t ms);
+
 namespace {
 
 // hwinfo/live.dts: smem_region@81d00000 with hwlocks <&tcsr_mutex 3>, qcom,ipcc@1106000, remoteproc-soccp@a3380000/glink-edge with
@@ -34,7 +42,7 @@ constexpr uint32_t kFifoBytes = 0x4000, kFatal = 1u << 0, kReady = 1u << 1, kPin
 const char kChannel[] = "PMIC_RTR_SOCCP_APPS";
 constexpr uint32_t kIntentBytes = 1024, kIntents = 4;
 
-constexpr uint32_t kOwner = 32778, kRequest = 1, kNotify = 2, kOpSubscribe = 0x04, kOpChanged = 0x07, kOpBattery = 0x30, kOpUsb = 0x32;
+constexpr uint32_t kOwner = 32778, kOwnerDisplayPort = 32780, kRequest = 1, kNotify = 2, kOpSubscribe = 0x04, kOpChanged = 0x07, kOpBattery = 0x30, kOpUsb = 0x32;
 constexpr uint32_t kAnswerMs = 1000, kRefreshMs = 20000, kOpenByMs = 5000, kSlowEvery = 10;
 
 enum Field : unsigned {
@@ -220,6 +228,7 @@ void linkState(void *, QcomGlinkChannel *, int up)
 {
     Battery &b = *gBattery;
     b.up = up != 0;
+    baldur_dp_pan_state(up);
     b.sent = b.subscribed = false;
     b.blockedMs = 0;
     b.at = b.up ? 0 : unsigned(Fields);
@@ -246,6 +255,7 @@ void next()
 void receive(void *, QcomGlinkChannel *, const uint8_t *data, uint32_t length)
 {
     Battery &b = *gBattery;
+    if (length >= 12 && word(data) == kOwnerDisplayPort) baldur_dp_pan_receive(data, length);
     if (length < 12 || word(data) != kOwner) return;   // USB-PD messages come on the same channel: not ours to answer
     const uint32_t opcode = word(data + 8);
     if (opcode == kOpChanged) {
@@ -318,6 +328,18 @@ void ask()
     if (rc && ++b.strange <= 5) BP_LOG("battery: send %d", rc);
     b.sent = true;
     b.sentMs = now;
+}
+
+// What the DisplayPort driver has to say; after ask(), which has the first claim on the receive buffers.
+void tellForDisplayPort()
+{
+    Battery &b = *gBattery;
+    uint32_t message[6];
+    for (unsigned n = 0; n < 4 && b.up && baldur_dp_pan_next(message); ++n) {
+        const int rc = qcom_glink_send(&b.glink, b.channel, message, sizeof message);
+        baldur_dp_pan_sent(rc == QcomGlinkOk);
+        if (rc != QcomGlinkOk) return;          // no buffer: the next pass tries again
+    }
 }
 
 bool attach()
@@ -498,6 +520,7 @@ void linkThread(void *, wait_result_t)
         // so more to tell), it did not answer the next system: Android waited for its battery for ever. So it is told before we go.
         if (baldur_platform_leaving()) {
             const uint64_t from = baldur_platform_ms();
+            tellForDisplayPort();
             while (b.sent && baldur_platform_ms() - from < 300) (void)qcom_glink_poll(&b.glink), IOSleep(5);
             const bool answered = !b.sent;
             int rc = QcomGlinkAgain;
@@ -511,6 +534,7 @@ void linkThread(void *, wait_result_t)
             break;
         }
         ask();
+        tellForDisplayPort();
         if (b.complete) publish();
         const uint64_t now = baldur_platform_ms();
         if (!blocked && b.blockedMs && now - b.blockedMs > 5000) {
@@ -525,7 +549,7 @@ void linkThread(void *, wait_result_t)
         }
         stale = old;
         const bool waiting = b.sent || (b.up && b.at < Fields && !blocked) || (!b.up && age < 60000);
-        IOSleep(waiting ? 10 : 250);
+        IOSleep(baldur_dp_pan_pace(waiting ? 10 : 250));
     }
     finish();
     (void)thread_terminate(current_thread());

@@ -133,6 +133,7 @@ struct Bus {
 static void curve()
 {
     using namespace baldur_panel;
+    static_assert(!isWarm(false, 399) && isWarm(false, 400) && isWarm(true, 390) && !isWarm(true, 384) && isWarm(false, -2000) && isWarm(false, 10000));
     static_assert(kMinCode >= kFloor, "the floor of the chip code");
     for (uint32_t c = kMinCode; c < kMaxCode; ++c) {
         assert(nitsForCode(c) < nitsForCode(c + 1));

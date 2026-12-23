@@ -13,16 +13,20 @@ namespace baldur_panel {
 struct Point {uint16_t code, nits;};
 constexpr Point kPoints[] = {
     {48, 8}, {145, 30}, {339, 70}, {500, 100}, {597, 120}, {758, 150}, {903, 180},
-    {1064, 210}, {1370, 270}, {1725, 340}, {2144, 420}, {2451, 480}, {2805, 550}, {3063, 600},
+    {1064, 210}, {1370, 270}, {1725, 340}, {2144, 420}, {2451, 480}, {2805, 550}, {3063, 600}, {4095, 800},
 };
 constexpr unsigned kPointCount = sizeof kPoints / sizeof kPoints[0];
 
 // Lowest: the darkest point of Android's table, 8 nits, dim but readable; it is the bottom of the slider, and what "off" becomes.
-// Highest: Android goes up to 3063 (600 nits) and falls back to 2858 when the tablet is hot. macOS has no temperature feedback for the
-// panel, so the limit here stays below the hot one: 0x0aff (552 nits), which has all lower bits set, so that not even a code of which only
-// one half has been written is above it.
-constexpr uint32_t kMinCode = 48, kMaxCode = 0x0aff;
-static_assert((kMaxCode & 0xff) == 0xff && kMaxCode <= 2858, "the upper limit");
+// Highest: Android goes up to 3063 (600 nits) and falls back to 2858 when the tablet is hot. The same here, by the battery's temperature: 0x0bff
+// (601 nits) and 0x0aff (552). Both have all lower bits set, so that not even a code of which only one half has been written is above them.
+constexpr uint32_t kMinCode = 48, kMaxCode = 0x0bff, kWarmCode = 0x0aff;
+static_assert((kMaxCode & 0xff) == 0xff && kMaxCode <= 3063 + 8 && (kWarmCode & 0xff) == 0xff && kWarmCode <= 2858, "the upper limits");
+constexpr int kWarm = 400, kCoolAgain = 385;                        // 0.1 C
+constexpr bool isWarm(bool before, int temperature)                 // no believable temperature counts as warm
+{
+    return temperature < -200 || temperature > 900 || temperature >= (before ? kCoolAgain : kWarm);
+}
 
 constexpr int32_t nitsForCode(uint32_t code)
 {

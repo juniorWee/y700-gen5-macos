@@ -45,6 +45,7 @@ exercise() {
         launchctl asuser "$uid" sudo -H -u "$user" open -a "$app"
         sleep 20
     done
+    launchctl asuser "$uid" sudo -H -u "$user" afplay -v 0.3 /System/Library/Sounds/Glass.aiff     # the log then has the speakers' figures
     # Dark and lit again, upside down and back: the kernel's log and its pictures say whether that worked.
     launchctl asuser "$uid" sudo -H -u "$user" open -a TextEdit
     sleep 5
@@ -67,6 +68,7 @@ collect() {
     report top.txt 20 'top -l 2 -n 30 -s 4 -o cpu -stats pid,command,cpu,time,threads,mem,state'
     report windowserver-sample.txt 40 'sample WindowServer 3 5 -mayDie -file /dev/stdout'
     report ioreg.txt.gz 40 'ioreg -lw0 | gzip -1'
+    console_user && report colours.txt 15 "launchctl asuser $uid sudo -H -u $user /Applications/Y700.app/Contents/MacOS/Y700 --colours"
     report hardware.txt 40 'system_profiler SPDisplaysDataType SPAudioDataType SPUSBDataType SPBluetoothDataType SPPowerDataType SPNetworkDataType'
     report bluetooth.txt 60 '/private/var/ngpu/bin/baldur-bt-status'
     report crashes.tar.gz 20 'boot=$(sysctl -n kern.bootsessionuuid)

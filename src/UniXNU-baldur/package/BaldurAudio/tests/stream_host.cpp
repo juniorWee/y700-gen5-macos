@@ -24,6 +24,7 @@
 static uint32_t simWrite(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint64_t address, uint32_t handle, uint32_t bytes);
 #include "../BaldurAudioReach.h"
 #define baldur_audio_ar_write simWrite
+#include "../hal/SpeakerEffect.h"
 #include "../BaldurAudio.cpp"
 
 // The accelerometer on the same link has its own test (BaldurSensors/tests).
@@ -31,6 +32,8 @@ static uint32_t simWrite(uint8_t *out, uint32_t capacity, uint32_t port, uint32_
 extern "C" void baldur_sensors_link(QcomGlink *, void (*)(void)) {}
 extern "C" void baldur_sensors_service(uint32_t) {}
 extern "C" uint32_t baldur_sensors_pace(uint32_t ms) {return ms;}
+static uint32_t gTurned = 90;
+extern "C" uint32_t baldur_panel_turn(void) {return gTurned;}
 #undef baldur_audio_ar_write
 
 extern "C" {
@@ -263,6 +266,7 @@ struct Server {
     uint32_t jitter = 1, cycles, lost;          // ms at most; samples that came after their period was sent
     std::vector<int16_t> mixed;                 // what each frame of the time line must sound like
     static constexpr unsigned kFrames = 512;
+    SpeakerEffect effect;                       // the same as the plug-in's
 
     static float signal(uint64_t t, int channel)
     {
@@ -310,11 +314,13 @@ struct Server {
         const double out = next + kFrames + sim_hal_offset();
         const uint64_t t0 = static_cast<uint64_t>(out), taken = a->page->out_consumed;      // earlier frames are lost, by contract
         if (mixed.size() < 2 * (t0 + kFrames)) mixed.resize(2 * (t0 + kFrames) + 96000);
+        for (unsigned i = 0; i < 2 * kFrames; ++i) mix[i] = signal(t0 + i / 2, i & 1);
+        float heard[2 * kFrames];
+        (void)speaker_effect(&effect, gEffect, mix, heard, kFrames);
         for (unsigned i = 0; i < kFrames; ++i)
             for (int c = 0; c < 2; ++c) {
-                mix[2 * i + static_cast<unsigned>(c)] = signal(t0 + i, c);
                 if (t0 + i >= taken) {
-                    const int16_t v = sim_hal_sample(t0 + i, c, mix[2 * i + static_cast<unsigned>(c)]);
+                    const int16_t v = sim_hal_sample(t0 + i, c, heard[2 * i + static_cast<unsigned>(c)]);
                     mixed[2 * (t0 + i) + static_cast<unsigned>(c)] = v;
                     if (v && !first) first = t0 + i;
                 }
@@ -449,14 +455,14 @@ void at(uint64_t ms, std::function<void()> f) {gEvents.push_back({ms * kMs, std:
 uint64_t compare(uint64_t *silent)
 {
     // What each period that was sent has to sound like: the mix (each frame once), through the filter in the order of sending.
-    BaldurHighPass filter[2];
+    BaldurSpeaker filter[2];
     uint32_t run = 0;
     for (Period &p : dsp.sent) {
         if (p.run != run) {run = p.run; memset(filter, 0, sizeof filter);}
         for (unsigned i = 0; i < 960; ++i) {
-            const uint64_t t = 2 * p.number * 480 + i;
+            const uint64_t t = 2 * p.number * 480 + (gTurned == 270 ? i ^ 1 : i);
             const int16_t in = t < server.mixed.size() ? server.mixed[t] : 0;
-            p.s[i] = p.warm ? 0 : baldur_high_pass(&filter[i & 1], in);
+            p.s[i] = p.warm ? 0 : baldur_speaker(&filter[i & 1], in, BALDUR_TUNED && gEffect == 1);
             if (t < server.mixed.size()) server.mixed[t] = 0;
             if (!p.warm && !p.tone && !in) ++*silent;
         }
@@ -518,6 +524,7 @@ void IOFree(void *p, size_t) {free(p);}
 bool PE_parse_boot_argn(const char *name, void *value, int bytes)
 {
     for (const auto &p : gArguments) if (!strcmp(p.first, name) && bytes == 4) {memcpy(value, &p.second, 4); return true;}
+    if (!strcmp(name, "baldur-audio-effect") && bytes == 4) {const uint32_t plain = 1; memcpy(value, &plain, 4); return true;}   // the other scenarios
     return false;
 }
 static thread_continue_t gThread;
@@ -620,6 +627,10 @@ static const std::vector<Scenario> scenarios = {
     {"first", "the plug-in is loaded when the service is long there", 30, [] {
         gArguments = {{"baldur-audio", 2}}; server.loadAt = 55000 * kMs; at(56000, [] {server.start();});
     }, [](const Result &r) -> const char * {EXPECT(server.device && r.compared && watch.opened == 2 && !server.lost && !a->stalls); return nullptr;}},
+    {"music", "with the effect, held the other way round: each side comes out of the other speaker", 40, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-audio-effect", 2}}; gTurned = 270; at(42000, [] {server.start();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared > 2 * 48000 * 10 && (a->page->state & ShengAudioOutputShaped) && !a->stalls && !a->broken && !server.lost && server.effect.least < 1); return nullptr;}},
     {"dry", "level 3: the stream without amplifiers", 25, [] {
         gArguments = {{"baldur-audio", 3}}; at(42000, [] {server.start();});
     }, [](const Result &r) -> const char * {EXPECT(r.compared && !watch.opened && sim_chip_reset(0) && sim_chip_reset(1) && a->running); return nullptr;}},
@@ -631,7 +642,7 @@ static const std::vector<Scenario> scenarios = {
             sum += p.s[2 * i] + p.s[2 * i + 1]; ++n;
         }
         printf("    tone peaks: left %d then %d, right %d then %d, sum %lld\n", left[0], left[1], right[0], right[1], static_cast<long long>(sum));
-        EXPECT(left[0] > 8000 && left[0] < 8400 && right[1] > 8000 && right[1] < 8400 && left[1] < 200 && right[0] < 10 && watch.opened == 2 && !a->running);
+        EXPECT(left[0] > (BALDUR_TUNED ? 6500 : 8000) && left[0] < 8400 && right[1] > (BALDUR_TUNED ? 6500 : 8000) && right[1] < 8400 && left[1] < 200 && right[0] < 10 && watch.opened == 2 && !a->running);
         return nullptr;}},
     {"stop1", "baldur-adsp=1", 25, [] {gArguments = {{"baldur-audio", 2}, {"baldur-adsp", 1}};}, [](const Result &r) -> const char * {
         EXPECT(r.done && !dsp.booting && sim_chip_reset(0) && server.loaded && !server.device); return nullptr;}},

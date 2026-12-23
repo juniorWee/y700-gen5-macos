@@ -1,0 +1,36 @@
+Subject: [PATCH] baldur: let a board driver choose how an idle core waits (boot argument baldur-cpuidle)
+
+cpu_idle() ends in a plain WFI. Under Gunyah that only stops the core's clock; the retention state of the SM8850 is reached by PSCI
+CPU_SUSPEND alone. package/BaldurIdle does that behind this pointer. It is NULL unless that driver runs with baldur-cpuidle=1 or more,
+and the WFI is then the same instruction as before.
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -476,6 +476,13 @@ wfe_to_deadline_or_interrupt(uint32_t cid, uint64_t wf
+ 
+ 	return ipending || (nirqc != irqc);
+ }
++
++/*
++ * baldur: a core's wait for its next interrupt, set by package/BaldurIdle (boot argument baldur-cpuidle). It runs in place of the WFI
++ * below: interrupts masked, stores drained; it returns once an interrupt is pending, or earlier, with the core's state whole (the
++ * retention state of PSCI, no power-down). NULL, the default: the WFI as before.
++ */
++void (*baldur_cpu_idle_wait)(int cpu) = NULL;
+ 
+ /*
+  *	Routine:	cpu_idle
+@@ -617,7 +624,12 @@ cpu_idle(void)
+ #if HAS_RETENTION_STATE
+ 		arm64_retention_wfi();
+ #else
+-		__builtin_arm_wfi();
++		void (*idle_wait)(int) = os_atomic_load(&baldur_cpu_idle_wait, acquire);
++		if (__improbable(idle_wait != NULL)) {
++			idle_wait(cpu_data_ptr->cpu_number);
++		} else {
++			__builtin_arm_wfi();
++		}
+ #endif
+ 
+ #if defined(APPLETYPHOON)

@@ -5,7 +5,7 @@
 // as in UniXNU-iceland's IcelandCpuFreqProbe.cpp, which runs them on the same SoC; checked against this tablet's own tree.
 // Cluster 0 takes the standard LEVEL_SET message; cluster 1 (cpu6-7, its own power processor) accepts that message without following it
 // (m3-log17), so it gets its level through the fast channel the firmware describes, as Linux does. A cluster is raised only while its
-// temperature sensors answer, gives levels back from 90 C (the chip's own limit is 105 C) and stays lower while the battery, which is what
+// temperature sensors answer, gives levels back from 93 C (the chip's own limit is 105 C, the vendor's last one 115) and stays lower while the battery, which is what
 // the hand on the back feels, is warm. With the panel off both clusters go to a third of the top.
 // Boot argument baldur-cpu: 0 off, 1 only read, otherwise the ceiling in percent of the top level (default 100).
 #include <IOKit/IODeviceMemory.h>
@@ -28,7 +28,7 @@ constexpr uint32_t kTx = 0x100;                          // request area in the 
 constexpr uint32_t kDoorbell = 0x104;                    // mailbox channel 0, command word
 constexpr uint64_t kSensorBase[2] = {0x0c22a000, 0x0c22c000};   // tsens1: cpu0-5, tsens3: cpu6-7
 constexpr uint32_t kSensors[2] = {12, 4};
-constexpr int kNoTemp = -1000, kHot = 900, kCool = 830, kCold = 740, kVeryHot = 970, kEmergency = 1030;   // 0.1 C
+constexpr int kNoTemp = -1000, kHot = 930, kCool = 880, kCold = 780, kVeryHot = 1000, kEmergency = 1040;   // 0.1 C
 constexpr int kWarmBattery = 420, kHotBattery = 445;
 
 volatile uint32_t *gShared, *gMailbox, *gSensor[2];
@@ -218,12 +218,12 @@ void worker(void *, wait_result_t)
         for (unsigned d = 0; d < 2; ++d) {
             if (!top[d]) continue;
             const int t = hottest(d);
-            const uint32_t low = top[d] / 3 ? top[d] / 3 : 1;
+            const uint32_t low = top[d] / 3 ? top[d] / 3 : 1, half = low + low / 2;   // half: a page that opens in between must not take a second
             uint32_t want = now[d];
             if (t == kNoTemp) want = now[d] < low ? now[d] : low;
             else if (t >= kEmergency) want = 1;
-            else if (t >= kVeryHot) want = now[d] > low + 3 ? now[d] - 3 : low;
-            else if (t >= kHot) want = t > lastTemp[d] && now[d] > low ? now[d] - 1 : now[d];
+            else if (t >= kVeryHot) want = now[d] > half + 3 ? now[d] - 3 : now[d] < half ? now[d] : half;
+            else if (t >= kHot) want = t > lastTemp[d] && now[d] > half ? now[d] - 1 : now[d];
             else if (t < kCool || tick < 4) want = tick < 4 ? ceiling[d] : now[d] + (t < kCold ? 4 : 1);   // a short peak must not be felt for long
             const uint32_t warm = top[d] * battery / 100;
             if (rested && !rest && t != kNoTemp && t < kHot) want = ceiling[d];   // the panel is on again: at once

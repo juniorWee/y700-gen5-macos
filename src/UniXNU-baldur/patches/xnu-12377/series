@@ -40,3 +40,5 @@
 0113-baldur-nm-shader-cache-view.patch
 # From UniXNU-iceland: the Wi-Fi radio's low DDR as normal, not cached memory (package/BaldurWifi).
 0114-baldur-wifi-dma-normal-nc.patch
+# A hook for package/BaldurIdle: what an idle core does instead of WFI.
+0115-baldur-cpuidle-hook.patch

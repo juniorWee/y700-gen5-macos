@@ -24,6 +24,7 @@ baldur-live-log keeps its console and nothing else changes.
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -667,10 +668,12 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         '// 0 or absent: off, the previous behaviour. 1: encode the copy here. 2: leave the\n'
         '// copy alone and advertise DefaultColorSpaceIsSRGB instead, so the render server\n'
         '// encodes before it hands the surface over. The two are exclusive: asking for both\n'
-        '// would encode twice, which is why one boot-arg selects one of the three.\n'
+        '// would encode twice, which is why one boot-arg selects one of the three. 3 (the default): the\n'
+        '// panel\'s own primaries (PanelColor.h), no hardware for colour profiles: the render server converts\n'
+        '// every colour to what this panel needs, and wide colours stay wide.\n'
         'static inline unsigned native_legacy_gamma_mode(void) {\n'
         '    static unsigned mode=0xffffffffu;\n'
-        '    if(mode==0xffffffffu){unsigned v=2u;PE_parse_boot_argn("fb-gamma",&v,sizeof v);mode=v;}\n'
+        '    if(mode==0xffffffffu){unsigned v=3u;PE_parse_boot_argn("fb-gamma",&v,sizeof v);mode=v;}\n'
         '    return mode;\n'
         '}\n'
         'static inline uint32_t native_legacy_srgb_pixel(uint32_t p) {\n'
@@ -718,10 +721,20 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         '}\n')
     color_patches = (
         ('#include <kern/thread.h>\n#endif\n',
-         '#include <kern/thread.h>\n#endif\n' + srgb_helper),
+         '#include <kern/thread.h>\n#endif\n#include "PanelColor.h"\n' + srgb_helper),
         ('!attributes->setObject("DefaultColorSpaceIsSRGB",kOSBooleanFalse) ||',
-         '!attributes->setObject("DefaultColorSpaceIsSRGB",native_legacy_gamma_mode()>=2?kOSBooleanTrue:kOSBooleanFalse) ||'),
-        ('edid[24]=0x02;', 'edid[24]=0x06;'),
+         '!attributes->setObject("DefaultColorSpaceIsSRGB",native_legacy_gamma_mode()==2?kOSBooleanTrue:kOSBooleanFalse) ||'),
+        ('edid[24]=0x02;', 'edid[24]=native_legacy_gamma_mode()==3?0x02:0x06;'),
+        ('memcpy(edid+25,srgb,10);',
+         'memcpy(edid+25,srgb,10);\n'
+         '        if(native_legacy_gamma_mode()==3){uint8_t own[10];baldur_panel::edidColours(own);memcpy(edid+25,own,10);}'),
+        ('if(!putPoint(chromaticity,"Red",41943,21627) || !putPoint(chromaticity,"Green",19661,39322) ||\n'
+         '               !putPoint(chromaticity,"Blue",9830,3932) || !putNumber(white,"Gamma",144179))break;',
+         'const bool own=native_legacy_gamma_mode()==3;using namespace baldur_panel;\n'
+         '            if(own)setProperty("IOMFBSupportsICC",kOSBooleanFalse);   // absent means yes to QuartzCore\n'
+         '            if(!putPoint(chromaticity,"Red",own?kRed.x:41943,own?kRed.y:21627) ||\n'
+         '               !putPoint(chromaticity,"Green",own?kGreen.x:19661,own?kGreen.y:39322) ||\n'
+         '               !putPoint(chromaticity,"Blue",own?kBlue.x:9830,own?kBlue.y:3932) || !putNumber(white,"Gamma",144179))break;'),
         ('!putNumber(source,"IOMFBMaxCompressedSizeInBytes",0)',
          '!putNumber(source,"IOMFBMaxCompressedSizeInBytes",0) ||\n'
          '               !putNumber(source,"IOMFBCompressionSupport",0) ||\n'
@@ -1298,6 +1311,12 @@ def main():
     archive.unlink(missing_ok=True)
 
     generate_abi_header(output / 'OriginalLegacyFramebufferABI.h', abi)
+    # This tablet's own colours, when its factory table was copied off it (private; PanelColor.h has typical ones).
+    unit = output / 'PanelUnit.h'
+    unit.unlink(missing_ok=True)
+    tables = sorted(Path(os.environ.get('BALDUR_DISPLAY_FW_DIR', '').strip() or device / '../../local/display-fw').glob('persist-*_cali_p3.txt'))
+    if tables:
+        subprocess.run([sys.executable, '-I', str(device / 'scripts/fit-panel-colour.py'), str(tables[0]), str(unit)], check=True)
     gen_display = output / DISPLAY_SOURCE
     gen_display.write_text(transform_display(gop_dir / DISPLAY_SOURCE))
 

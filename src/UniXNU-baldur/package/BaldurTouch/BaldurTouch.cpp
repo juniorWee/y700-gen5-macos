@@ -36,6 +36,7 @@ extern const uint32_t baldur_touch_fw_len;
 extern "C" bool baldur_screen_touch(void) __attribute__((weak_import)), baldur_screen_lit(void) __attribute__((weak_import));   // package/BaldurPlatform/BaldurScreen.cpp
 extern "C" void iceland_gpu_input_boost(uint32_t ms) __attribute__((weak_import));   // the GPU driver's
 extern "C" void baldur_scan_touched(uint32_t kind) __attribute__((weak_import));
+extern "C" void baldur_idle_touched(void) __attribute__((weak_import));   // package/BaldurIdle: no slow wake-ups for a while
 extern "C" void baldur_scan_wake(void) __attribute__((weak_import));   // the display driver's: the full refresh rate again
 extern "C" uint32_t baldur_panel_turn(void);   // the display driver's: a landscape display on the upright panel
 
@@ -208,6 +209,7 @@ bool displayUuidOf(OSDictionary *match, char out[37])
     bool found = false;
     while (OSObject *o = it && !found ? it->getNextObject() : nullptr) {
         IOService *display = OSDynamicCast(IOService, o);
+        if (display && display->getProperty("external") == kOSBooleanTrue) continue;   // the monitor of package/BaldurDp is no touch screen
         OSObject *value = display ? display->copyProperty("IOMFBUUID") : nullptr;
         const OSString *text = OSDynamicCast(OSString, value);
         if (text && pianotouch::screenUuidValid(text->getCStringNoCopy())) {
@@ -426,6 +428,7 @@ void worker(void *, wait_result_t)
         }
         // Everything the next picture needs wakes up while macOS is still being told: the panel's full rate, the GPU's clock and memory.
         if (n && baldur_scan_wake) baldur_scan_wake();
+        if (n && baldur_idle_touched) baldur_idle_touched();
         static uint32_t boost = 1, turns = 0;                       // baldur-boost: 0 never, 1 always, 2 every other touch, to compare
         static bool asked = false;
         if (!asked) asked = true, (void)PE_parse_boot_argn("baldur-boost", &boost, sizeof boost);

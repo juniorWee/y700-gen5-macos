@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **中文简介：** 在联想拯救者 Y700 五代（TB323FU，骁龙 SM8850P）上直接运行 macOS 27.3，不是虚拟机。目前可用：显卡加速桌面、165 Hz 原生分辨率、触摸、中英文屏幕键盘、Wi-Fi、扬声器、电池和按键；自动旋转正在完善，外接显示器正在开发。完整的功能状态、已知问题和风险见[中文说明](README.zh-CN.md)。
+> **中文简介：** 在联想拯救者 Y700 五代（TB323FU，骁龙 SM8850P）上直接运行 macOS 27.3，不是虚拟机。目前可用：显卡加速桌面、165 Hz 原生分辨率、触摸、中英文屏幕键盘、Wi-Fi、扬声器、电池和按键；画面可跟随平板方向翻转，也可锁定；外接显示器正在开发。完整的功能状态、已知问题和风险见[中文说明](README.zh-CN.md)。
 
 ![macOS desktop on the tablet, drawn by the Adreno 840](docs/images/desktop.png)
 
@@ -14,7 +14,7 @@ This is a hobby experiment, still in development. Read [Risks and limits](#risks
 
 ## Progress
 
-As of 23 December 2026, macOS starts, logs in by itself and shows a landscape desktop at the panel's own resolution and 165 Hz, drawn by the GPU. Touch, a tablet-style on-screen keyboard (Chinese and English), Wi-Fi, speakers, the power and volume keys, battery, clock and brightness work. The picture follows the way the tablet is held.
+As of 23 December 2026, macOS starts, logs in by itself and shows a landscape desktop at the panel's own resolution and 165 Hz, drawn by the GPU. Touch, a tablet-style on-screen keyboard (Chinese and English), Wi-Fi, speakers, the power and volume keys, battery, clock and brightness work. The picture follows the way the tablet is held, or stays locked.
 
 ![The on-screen keyboard, nine keys for pinyin](docs/images/keyboard.png)
 
@@ -29,42 +29,48 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 | UEFI, UniXNU, XNU | Verified | Mu-Silicium platform package `baldurPkg` |
 | Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition |
 | Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, one picture pixel per panel pixel |
+| Colours | Partly | White is set to D65 from the factory calibration that the tablet carries, or from the vendor's typical values; it can be switched off in the Y700 menu. A colour profile with the panel's real primaries (about P3) is written and installed by the menu app; not yet seen on the tablet |
 | Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves |
-| Automatic rotation | Partly | The accelerometer turns the picture over when the tablet is held the other way round, with a short animation; it can be locked in the menu bar. After a while the animation could disappear and the sensor could pause for seconds. Both causes are found and fixed in this source; the fixes are still being tested |
+| Automatic rotation | Verified | The accelerometer turns the picture over when the tablet is held the other way round, with a short animation. The Y700 menu in the menu bar locks it |
 | Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm; no recovery yet when the GPU hangs |
 | Touch | Verified | Published as a native ten-finger touch screen |
 | On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English, opens in text fields or from a button. It stays away while a USB keyboard is attached |
-| Speakers | Verified | Both amplifiers. For safety 20 dB below Android's level |
+| Speakers | Verified | Both amplifiers. For safety 16 to 20 dB below Android's level. The vendor's measured correction for these speakers, when you give the build your own tablet's file |
+| Sound effect | Partly | Runs in the audio service, tests on the Mac pass; nobody has judged its sound yet. Our own, in place of Android's Dolby processing: virtual bass, wider stage, clearer voices, three-band compressor, limiter. Off, music or film in the Y700 menu |
 | Power and volume keys | Verified | The power key turns the screen off and on, the volume keys change the volume |
 | Sleep | Partly | Only the screen goes off, also when idle (time chosen in the menu bar). The tablet itself does not sleep yet |
 | Battery | Verified | Level, charging state, voltage, temperature |
 | Date and time | Verified | From the PMIC's counter and Android's stored offset; nothing is written |
-| Screen brightness | Verified | macOS's own brightness control |
-| Processor clocks and temperature | Verified | Full clocks, taken back above 90 C and when the battery gets warm |
+| Screen brightness | Verified | macOS's own brightness control, up to the panel's 600 nits |
+| Processor clocks and temperature | Verified | Full clocks, taken back above 93 C and when the battery gets warm |
 | Wi-Fi (WCN7860) | Verified | Joins networks from macOS's own menu and by itself after a start; 573 Mbit/s link rate seen |
-| USB host | Partly | On the side connector: a hub, keyboards and an Ethernet adapter are recognized; not each of them was used |
+| USB host | Partly | On the connector at the short edge: a hub, keyboards and an Ethernet adapter are recognized; not each of them was used |
 | Bluetooth (WCN7860) | Partly | macOS's own bluetoothd runs on it and finds nearby devices; pairing is not tested yet |
 | AirDrop | Partly | Its services and the `awdl0` interface run; no file has been sent yet |
 | Memory | Verified | macOS gets 12 GB of 16 GB |
 | Restart into Android | Verified | File systems are written first. See the note on Android's start below |
-| External display (USB-C DisplayPort) | In progress | The same chip drives one in [UniXNU-iceland](https://github.com/zhangxucheng018/UniXNU-iceland) |
-| Cameras, microphones | Not started | |
+| External display (USB-C DisplayPort) | Partly | On the connector at the long edge. The driver runs and macOS has the second display; no monitor has been connected yet |
+| Processor idle states | In progress | One retention state below WFI, off by default |
+| Apple Account | Not tested | Device provisioning and the push service work; nobody has signed in yet |
+| Cameras, microphones | In progress | |
+| Video decoding in hardware, vibration, light sensor, microSD | In progress | |
 | Starting without a computer | Not yet | Every start needs `fastboot boot` |
 
 ### Known problems
 
 - After two macOS sessions Android stopped on its boot screen; one more restart cured it. The processor that looks after battery and USB-C keeps running through a restart and no longer answered. macOS now closes its connection to it before restarting. Android came up normally after the first session with that change, which is one test and no proof.
 - A few apps may open by themselves after login.
-- The first start of an app is slow, because its graphics shaders are compiled then.
+- The first start of an app is slow, because its graphics shaders are compiled then. Later starts take them from a cache, now also in sandboxed apps and System Settings pages.
 
 ### Next
 
 1. Shorter touch delay: waking the GPU and the panel's full rate with the first contact.
 2. A monitor on USB-C.
 3. AirDrop and Bluetooth pairing with real devices.
-4. Real sleep.
-5. GPU recovery after a hang.
-6. Starting macOS without a computer.
+4. Hardware video decoding.
+5. Idle states of the processor, then real sleep.
+6. GPU recovery after a hang.
+7. Starting macOS without a computer.
 
 ## Risks and limits
 
@@ -100,7 +106,7 @@ This describes how the author builds. It is not a one-click recipe: several inpu
 2. Make `local/` (private, ignored by Git): `unique_chip_id`, and `gpu-fw/` (`gen80200_*`), `touch-fw/`, `wifi-fw/`, `bluetooth-fw/`, `audio-fw/`, `backlight-fw/` and `sensors-fw/` from your tablet (`sensors-fw` also holds its calibration). `docs/` says which files each driver takes.
 3. Follow UniXNU's guide for the macOS kernelcache, the root image and the Data seed.
 4. Build the Metal plug-in with `tools/build-nm-bundle.sh` (from [iceland-gpu-userland](https://github.com/mzakamin-hub/iceland-gpu-userland) and [NativeMetal](https://github.com/UniXNU/NativeMetal)).
-5. `bash tools/build-m3-image.sh logs/build.log`, then `bash tools/boot-image.sh IMAGE`.
+5. `bash tools/build-m3-image.sh logs/build.log` (the first time it makes up serial numbers for your tablet and keeps them in `local/identity`), then `bash tools/boot-image.sh IMAGE`.
 
 Every driver has a boot argument where 0 is off and 1 only looks at the hardware. Start new ones at 1.
 

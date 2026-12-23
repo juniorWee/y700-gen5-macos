@@ -1,0 +1,13 @@
+BaldurIdle: what an idle core does until its next interrupt, the GPU's memory vote on a dark panel, and the preparation of a system sleep, for
+the TB323FU (baldur). Licence: BSD-2-Clause-Patent. Written anew; no code was taken over. What it is made from:
+
+- This tablet's live device tree (hwinfo/live.dts): the states' PSCI numbers and times. Its cpuidle statistics under Android: which are used.
+- Read for the numbers and the traps, no code: MiaM1ku/Y700-5th-Gen-macOS eccb3012db72 (kernel patches k27 0061 and 0062, local
+  baldur-sm8850-s2idle; the same tablet; APSL-2.0 with XNU), K1ym/UniXNU-wuji d3bea0e765e3 (PSCI idle for TB324ZC, the same SoC),
+  yzddmr6/onepluspad-2pro-macos f28ed30f854d (only INVALID_PARAMETERS turns a state off; an early return is no error).
+- joonhoekim/tb323fu-linux 26d6c9172850, patches 0106 and 0118 (GPL-2.0, facts only): on this very tablet the clusters' states at run time end in
+  silent resets.
+- Linux's TEO governor (GPL-2.0, the idea only): count the idles that were long enough against those that were not, let old ones fade.
+- UniXNU/UniXNU-sheng 358df514adf2 (BSD-2-Clause-Patent), sheng-platform-sleep.patch and ShengSleep.cpp: where ArmCpu's sleep hook has to stand in
+  ml_arm_sleep (work/drivers/idle/0116-baldur-system-sleep.patch) and the shape of BaldurSleep.cpp.
+- package/BaldurPlatform/BaldurButtons.cpp (BSD-2-Clause-Patent): how the power key is read through the arbiter's observer channel.

@@ -1,0 +1,936 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The external display as macOS sees it: a second display of the family that also drives the panel (IOMobileFramebufferLegacy), published
+// unplugged at boot and plugged in when BaldurDpEngine.h has a picture running.
+//
+// From UniXNU-iceland package/dp/NativeLegacyDisplay.cpp (ed9dc17: startDpOut, dpoPrep, publishDisplayAttributes) and UniXNU
+// drivers/GopFramebuffer/NativeLegacyDisplay.cpp (swap checks, swap info, power state), reduced to one job. New: a thread of its own waits for the
+// GPU, copies the picture and changes frames at a refresh, so that neither the family's work loop nor the panel waits for this display.
+//
+// The class is Apple's, loaded with the system; this object borrows its method table while running, as the panel's does (GopDisplayStart.cpp).
+// Its address, layout and signatures come from scripts/legacy-display-26C5035r.json. Nothing of Apple's is in this file.
+#include "GopDisplayTraits.h"
+#include "OriginalLegacyFramebufferABI.h"
+#include "GopDisplayLayout.h"
+#include "NativeLegacyRequest.h"
+#include "NativeHalfCodes.h"
+#include "BaldurDpDisplay.h"
+#include "BaldurDpModes.h"
+#include <IOKit/IODeviceTreeSupport.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOUserClient.h>
+#include <IOKit/IOWorkLoop.h>
+#include <IOKit/pwr_mgt/IOPM.h>
+#include <IOKit/pwr_mgt/IOPMpowerState.h>
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <libkern/OSKextLib.h>
+#include <libkern/c++/OSArray.h>
+#include <libkern/c++/OSData.h>
+#include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSString.h>
+#include <libkern/c++/OSSymbol.h>
+#include <mach/kmod.h>
+#include <ptrauth.h>
+
+#define say(format, ...) IOLog("BALDUR Dp: display: " format "\n", ##__VA_ARGS__)
+
+extern kmod_info_t g_kernel_kmod_info;
+extern "C" uint64_t mach_continuous_time(void);
+extern "C" void flush_dcache64(addr64_t address, unsigned bytes, int physical);
+// What the panel's display already has for this family (package/BaldurGopDisplay)
+extern "C" const OSMetaClass *native_baldur_legacy_parent(void);
+extern "C" __attribute__((noreturn)) void native_legacy_backend_guard(unsigned, void *, void *);
+extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *);
+extern "C" uint64_t native_legacy_surface_width(OSObject *), native_legacy_surface_height(OSObject *), native_legacy_surface_stride(OSObject *);
+extern "C" uint64_t native_legacy_surface_allocation(OSObject *), native_legacy_surface_base_offset(OSObject *);
+extern "C" uint32_t native_legacy_surface_format(OSObject *), native_legacy_surface_planes(OSObject *);
+extern "C" void native_legacy_vsync_notify(void *display, uint64_t timestamp, uint64_t continuousTime, uint64_t interval);
+extern "C" bool native_legacy_set_refresh_properties(void *display);
+extern "C" void native_legacy_swap_info_dispatch(void *display, void *blob);
+extern "C" OSObject *native_legacy_ioav_timing(const void *data, uint32_t standardType, uint32_t timingStandard);
+extern "C" void native_legacy_ioav_timing_colors(OSObject *timing, OSArray *colors);
+extern "C" OSObject *native_legacy_ioav_color(uint32_t, uint32_t depth, uint32_t, uint32_t, uint32_t, uint32_t colorimetry, bool, const OSDictionary *, const OSDictionary *,
+                                              const OSDictionary *, const OSSet *);
+extern "C" __attribute__((visibility("hidden"))) volatile uint32_t baldur_gpu_draws;
+extern "C" bool native_adreno_both_rings_fences(uint32_t *sent0, uint32_t *done0, uint32_t *sent1, uint32_t *done1) __attribute__((weak_import));
+IOReturn sendAsync(io_user_reference_t *reference, IOReturn result, io_user_reference_t *values, UInt32 count, IOOptionBits options)
+    __asm("__ZN12IOUserClient28sendAsyncResult64WithOptionsEPyiS0_jj");
+
+namespace {
+
+constexpr uint32_t kBgra = 0x42475241, kBgraPacked = 0x26424741, kHalf = 0x52476841;       // 'BGRA', '&BGA', 'RGhA'
+constexpr uint64_t kColorId = 100, kTimingId = 2000;
+constexpr unsigned kElementId = 16, kElementScore = 24, kHotPlugGate = 0x2108, kHotPlugState = 0x2380;
+constexpr uintptr_t kHotPlugNotify = 0xfffffe000ac2e954ull;         // IOMobileFramebufferLegacy::hotPlug_notify(unsigned long long), 26C5035r
+constexpr uint32_t kDpi = 92;
+
+uintptr_t gSlide;
+
+uint64_t ticksOf(uint64_t ns)
+{
+    uint64_t t = 0;
+    nanoseconds_to_absolutetime(ns, &t);
+    return t;
+}
+
+// One byte for each positive half float (NativeHalfCodes.h).
+const uint8_t *halfTable()
+{
+    static uint8_t *table;
+    if (table) return table;
+    uint8_t *made = static_cast<uint8_t *>(IOMallocData(32768));
+    if (!made) return nullptr;
+    for (unsigned bits = 0, code = 0; bits < 32768; ++bits) {
+        while (code < 255 && bits >= native_half::kLinear[code]) ++code;
+        made[bits] = bits > 0x7c00 ? 0 : bits == 0x7c00 ? 255 : uint8_t(code);
+    }
+    return table = made;                                            // only the copy thread comes here
+}
+
+bool put(OSDictionary *d, const char *key, uint64_t value)
+{
+    OSNumber *n = OSNumber::withNumber(value, 32);
+    const bool ok = n && d->setObject(key, n);
+    OSSafeReleaseNULL(n);
+    return ok;
+}
+bool put(OSDictionary *d, const char *key, const char *value)
+{
+    OSString *s = OSString::withCString(value);
+    const bool ok = s && d->setObject(key, s);
+    OSSafeReleaseNULL(s);
+    return ok;
+}
+bool put(OSDictionary *d, const char *key, uint32_t x, uint32_t y)
+{
+    OSDictionary *p = OSDictionary::withCapacity(2);
+    const bool ok = p && put(p, "X", x) && put(p, "Y", y) && d->setObject(key, p);
+    OSSafeReleaseNULL(p);
+    return ok;
+}
+
+}  // namespace
+
+// Members have no initial values: IOKit allocates objects zeroed, and the constructor must not write before the method table is exchanged.
+class BaldurDpDisplay : public IOMobileFramebufferLegacy {
+    OSDeclareDefaultStructors(BaldurDpDisplay)
+
+    struct Job {                                                    // one picture for the copy thread
+        const OriginalLegacySwapRequest *request;                   // only compared, never followed
+        IOMemoryDescriptor *memory;                                 // retained; none: black
+        uint64_t offset, stride;
+        uint32_t source[4], target[4], width, height, sent[2];
+        bool half, fence, dark;
+    };
+    struct View {IOMemoryDescriptor *memory; IOMemoryMap *map; uint32_t used;};
+    struct SwapInfo {uint32_t swap, pad; uint64_t words[5];};
+    static_assert(sizeof(SwapInfo) == 48, "the family's swap info");
+    static constexpr unsigned kViews = 4, kChecked = 8, kInfos = 6;
+
+    const OriginalLegacySwapRequest *checked[kChecked], *flying;    // work loop: accepted by validateSwap; with the copy thread
+    bool plugged, power, kicking, again, vsyncOn;
+    IOTimerEventSource *vsync;
+    uint64_t interval, nextVsync, swapTime;
+    SwapInfo infos[kInfos];
+    unsigned infoRead, infoWrite, refused;
+    uint32_t remap;
+    IOService *monitor;                                             // the IODisplay below this one, with the EDID
+
+    IOLock *lock;                                                   // the job
+    Job job;
+    bool waiting, copying;                                          // a job waits; the thread has one
+    View view[kViews];                                              // copy thread only
+    uint32_t viewClock, drawInto, frames, late;
+
+    // ---- the family's calls ------------------------------------------------------------------------------------------------------------
+public:
+    bool begin()
+    {
+        lock = IOLockAlloc();
+        remap = 6;
+        interval = ticksOf(1000000000ull / 60);
+        thread_t thread = nullptr;
+        if (!lock || kernel_thread_start(copyThread, this, &thread) != KERN_SUCCESS) return false;
+        thread_deallocate(thread);
+        return true;
+    }
+    void free() override {native_legacy_parent_free(this);}
+    void stop(IOService *provider) override {native_legacy_parent_stop(this, provider);}
+    bool start(IOService *provider) override
+    {
+        if (!native_legacy_parent_start(this, provider)) return false;
+        startHardware();
+        OriginalLegacyStateRequest on = {1, 0, 0, 1, 1, {}};        // powered: otherwise every client waits for ever
+        applyStateRequest(&on, false);
+        static IOPMPowerState states[2];
+        states[0].version = states[1].version = 1;
+        states[1].capabilityFlags = kIOPMDeviceUsable;
+        PMinit();
+        provider->joinPMtree(this);
+        power = registerPowerDriver(this, states, 2) == kIOReturnSuccess && changePowerStateToPriv(1) == kIOReturnSuccess;
+        if (!power) say("no power state (goes on without)");
+        OSDictionary *layers = OSDictionary::withCapacity(1);
+        if (layers && put(layers, "MaxNumLayers", 1ull)) setProperty("IOMFBNumLayers", layers);
+        OSSafeReleaseNULL(layers);
+        setProperty("IOMFBSupportsICC", false);                     // keeps Core Animation at 8 bits each (iceland)
+        setProperty("IOMFBUUID", "B41D0D90-0000-5000-8000-0000DB850001");
+        Mode small = ofKnown(kKnown[6]);                            // 1280x720 while nothing is plugged in
+        small.millihertz = 60000;
+        ModeList *list = static_cast<ModeList *>(IOMallocZeroData(sizeof(ModeList)));
+        if (list) {
+            list->mode[0] = small;
+            list->count = 1;
+            publish(*list, 0);
+            IOFreeData(list, sizeof(ModeList));
+        }
+        IOWorkLoop *loop = getWorkLoop();
+        vsync = loop ? IOTimerEventSource::timerEventSource(this, vsyncFired) : nullptr;
+        if (vsync && loop->addEventSource(vsync) != kIOReturnSuccess) OSSafeReleaseNULL(vsync);
+        const uint32_t unplugged = 0;
+        memcpy(reinterpret_cast<uint8_t *>(this) + kHotPlugState, &unplugged, 4);
+        return loop != nullptr;
+    }
+    IOReturn setPowerState(unsigned long state, IOService *device) override
+    {
+        return state > 1 ? kIOReturnUnsupported : native_legacy_parent_set_power_state(this, state, device);
+    }
+    void registerService(IOOptionBits options = 0) override {IOService::registerService(options);}
+    IOReturn newUserClient(task_t task, void *security, UInt32 type, IOUserClient **client) override
+    {
+        return native_legacy_parent_new_user_client(this, task, security, type, client);
+    }
+    bool isMainDisplay() override {return false;}
+    bool startHardware() override
+    {
+        uint32_t w = 0, h = 0;
+        getDisplayDimensions(&w, &h);
+        if (!w || !h) installBootDimensions(1280, 720);
+        return true;
+    }
+    bool getRefreshAttributes(uint64_t *words, bool fixed) override
+    {
+        if (!native_legacy_parent_refresh_attributes(this, words, fixed) || !words) return false;
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(interval, &ns);
+        words[0] = words[2] = (ns << 32) / 1000000000ull;           // one fixed rate; seconds as 32.32, then in ticks
+        words[1] = words[3] = interval;
+        return true;
+    }
+    IOReturn getDotPitch(uint32_t *pitch) override
+    {
+        if (!pitch) return kIOReturnBadArgument;
+        *pitch = kDpi;
+        return kIOReturnSuccess;
+    }
+    IOReturn setDigitalOutMode(uint32_t color, uint32_t timing) override
+    {
+        const uint32_t now = numberOf("DPTimingModeId");
+        if (color != kColorId || timing < kTimingId || timing >= kTimingId + kModes) return kIOReturnBadArgument;
+        if (plugged && timing != now) {
+            say("mode %u asked for", timing - uint32_t(kTimingId));
+            baldur_dp_request_mode(int(timing - kTimingId));        // comes back as an unplug and a plug with the new size
+        }
+        return kIOReturnSuccess;
+    }
+    // There is no hardware behind these; the picture is shown as macOS drew it. An error makes the window server ask again for ever.
+    IOReturn setDisplayDevice(uint32_t) override {return kIOReturnSuccess;}
+    IOReturn setGammaTable(void *) override {return kIOReturnSuccess;}
+    IOReturn swapSetColorMatrix(void *, uint32_t, uint32_t) override {return kIOReturnSuccess;}
+    IOReturn setColorRemapMode(uint32_t mode) override {remap = mode; return kIOReturnSuccess;}
+    IOReturn getColorRemapMode(uint32_t *mode) override
+    {
+        if (!mode) return kIOReturnBadArgument;
+        *mode = remap;
+        return kIOReturnSuccess;
+    }
+    IOReturn factoryPortal(void *, task_t) override {return kIOReturnUnsupported;}
+    IOReturn executeFactoryConfigurations() override {return kIOReturnUnsupported;}
+    IOReturn notifyCrcReady(uint32_t) override {return kIOReturnSuccess;}
+    void getDisplayDimensions(uint32_t *w, uint32_t *h) override {native_legacy_parent_display_dimensions(this, w, h);}
+    void completeCurrentSwap() override {native_legacy_parent_complete_current_swap(this);}
+    int applyStateRequest(OriginalLegacyStateRequest *request, bool powered) override {return native_legacy_parent_apply_state_request(this, request, powered);}
+    void create_default_fb_surface() override {native_legacy_parent_create_default_surface(this);}
+
+    // ---- swaps (on the work loop) --------------------------------------------------------------------------------------------------------
+
+    bool isChecked(const OriginalLegacySwapRequest *r) const
+    {
+        for (const auto *c : checked)
+            if (c == r) return true;
+        return false;
+    }
+    void forget(const OriginalLegacySwapRequest *r)
+    {
+        for (auto &c : checked)
+            if (c == r) c = nullptr;
+    }
+    static uint32_t word(const OriginalLegacySwapRequest *r, unsigned at)
+    {
+        uint32_t value;
+        memcpy(&value, reinterpret_cast<const uint8_t *>(r) + at, 4);
+        return value;
+    }
+    // The surface and rectangles of a request as a job without the request; false: not something this display shows.
+    bool describe(const OriginalLegacySwapRequest *r, Job &j)
+    {
+        const uint8_t *bytes = reinterpret_cast<const uint8_t *>(r);
+        OSObject *surface[4];
+        memcpy(surface, bytes + kRequestSurfaces, sizeof surface);
+        const uint32_t m0 = word(r, kRequestMasks), m1 = word(r, kRequestMasks + 4), m2 = word(r, kRequestMasks + 8);
+        j = {};
+        j.request = r;
+        getDisplayDimensions(&j.width, &j.height);
+        if (!j.width || !j.height || surface[1] || surface[2] || surface[3]) return false;
+        if (!surface[0]) return j.dark = native_legacy_blank_state(m0, m1, m2);
+        if (!surface[0]->metaCast("IOSurface") || !native_legacy_single_layer_state(m0, m1, m2)) return false;
+        memcpy(j.source, bytes + kRequestRect0, 16);
+        memcpy(j.target, bytes + kRequestRect1, 16);
+        const uint64_t w = native_legacy_surface_width(surface[0]), h = native_legacy_surface_height(surface[0]);
+        const uint32_t format = native_legacy_surface_format(surface[0]), planes = native_legacy_surface_planes(surface[0]);
+        j.half = format == kHalf && !planes;
+        if (!j.half && !(format == kBgra && !planes) && !(format == kBgraPacked && planes <= 1)) return false;
+        j.memory = native_legacy_surface_descriptor(surface[0]);
+        j.stride = native_legacy_surface_stride(surface[0]);
+        j.offset = native_legacy_surface_base_offset(surface[0]);
+        if (!j.memory || !j.memory->metaCast("IOMemoryDescriptor") || !native_legacy_rect_in_bounds(j.source, w, h) || !native_legacy_rect_in_bounds(j.target, j.width, j.height))
+            return false;
+        const uint64_t length = j.memory->getLength();
+        return native_legacy_surface_bounds_bpp(j.source[0] + j.source[2], j.source[1] + j.source[3], j.half ? 8 : 4, j.stride, native_legacy_surface_allocation(surface[0]), length) &&
+               baldur_gop_plane_span(j.offset, j.stride, j.source[1] + j.source[3], length, nullptr, nullptr);
+    }
+    bool validateSwap(const OriginalLegacySwapRequest *r) override
+    {
+        Job j;
+        if (!r) return false;
+        forget(r);
+        if (!describe(r, j)) {
+            OSObject *surface = nullptr;
+            memcpy(&surface, reinterpret_cast<const uint8_t *>(r) + kRequestSurfaces, sizeof surface);
+            if (refused++ < 6)
+                say("a swap is refused: masks %x %x %x, source %u,%u %ux%u, target %u,%u %ux%u on %ux%u, format %x", word(r, kRequestMasks), word(r, kRequestMasks + 4),
+                    word(r, kRequestMasks + 8), j.source[0], j.source[1], j.source[2], j.source[3], j.target[0], j.target[1], j.target[2], j.target[3], j.width, j.height,
+                    surface ? native_legacy_surface_format(surface) : 0);
+            return false;
+        }
+        unsigned at = 0;
+        while (at < kChecked && checked[at]) ++at;
+        if (at == kChecked) {                                       // the family never has that many: the oldest are gone
+            memset(checked, 0, sizeof checked);
+            at = 0;
+        }
+        checked[at] = r;
+        return true;
+    }
+    void kickSwapQueue() override
+    {
+        armVsync();
+        if (kicking) {
+            again = true;
+            return;
+        }
+        kicking = true;
+        do {
+            again = false;
+            kick();
+        } while (again && !flying);
+        kicking = false;
+    }
+    void kick()
+    {
+        const OriginalLegacySwapRequest *r = flying ? nullptr : pendingSwapRequest();
+        Job j;
+        if (!r) return;
+        if (!isChecked(r) || !describe(r, j)) {
+            again = retire(r, 0);
+            return;
+        }
+        j.fence = false;
+        uint32_t done[2];
+        if (j.memory && baldur_gpu_draws && &native_adreno_both_rings_fences) j.fence = native_adreno_both_rings_fences(&j.sent[0], &done[0], &j.sent[1], &done[1]);
+        IOLockLock(lock);
+        if (!waiting && !copying) {
+            if (j.memory) j.memory->retain();
+            job = j;
+            waiting = true;
+            flying = r;
+            IOLockWakeup(lock, &waiting, true);
+        }                                                           // else: finish() kicks again
+        IOLockUnlock(lock);
+    }
+    bool retire(const OriginalLegacySwapRequest *r, uint64_t shownAt)
+    {
+        forget(r);
+        if (!activateOnlyPendingSwap(r)) return false;
+        const uint64_t now = mach_absolute_time();
+        swapTime = shownAt ? mach_continuous_time() - (now - shownAt) : 0;
+        native_legacy_parent_complete_current_swap(this);
+        swapTime = 0;
+        return true;
+    }
+    static IOReturn finishAction(OSObject *owner, void *request, void *shownAt, void *, void *)
+    {
+        BaldurDpDisplay *self = static_cast<BaldurDpDisplay *>(owner);
+        if (self->flying && self->flying == request) {              // not cancelled meanwhile
+            self->flying = nullptr;
+            self->retire(static_cast<const OriginalLegacySwapRequest *>(request), *static_cast<uint64_t *>(shownAt));
+        }
+        self->kickSwapQueue();
+        return kIOReturnSuccess;
+    }
+    bool cancelSwapsAfterTimeout() override                         // the family has waited five seconds and drops its queue
+    {
+        say("macOS gave up on a swap (%u shown so far)", frames);
+        memset(checked, 0, sizeof checked);
+        flying = nullptr;
+        return false;
+    }
+
+    // ---- the copy thread -----------------------------------------------------------------------------------------------------------------
+
+    static void copyThread(void *context, wait_result_t)
+    {
+        BaldurDpDisplay *self = static_cast<BaldurDpDisplay *>(context);
+        for (;;) {
+            Job j;
+            IOLockLock(self->lock);
+            while (!self->waiting) IOLockSleep(self->lock, &self->waiting, THREAD_UNINT);
+            j = self->job;
+            self->waiting = false;
+            self->copying = true;
+            IOLockUnlock(self->lock);
+            uint64_t shownAt = 0;
+            const bool there = self->plugged && j.request && baldur_dp_frame(1);
+            if (there) shownAt = self->present(j);
+            else IOSleep(16);                                       // nothing plugged in: at an even pace, or the window server spins
+            if (!self->plugged || !j.request) self->dropViews();
+            if (j.memory) j.memory->release();
+            IOLockLock(self->lock);
+            self->copying = false;
+            IOLockUnlock(self->lock);
+            if (IOWorkLoop *loop = self->getWorkLoop()) loop->runAction(finishAction, self, const_cast<OriginalLegacySwapRequest *>(j.request), &shownAt);
+        }
+    }
+    void dropViews()
+    {
+        for (View &v : view) {
+            OSSafeReleaseNULL(v.map);
+            OSSafeReleaseNULL(v.memory);
+        }
+    }
+    const uint8_t *viewOf(IOMemoryDescriptor *memory, uint64_t *bytes)
+    {
+        View *oldest = &view[0];
+        for (View &v : view) {
+            if (v.memory == memory) {
+                v.used = ++viewClock;
+                *bytes = v.map->getLength();
+                return reinterpret_cast<const uint8_t *>(v.map->getVirtualAddress());
+            }
+            if (!v.map || (oldest->map && v.used < oldest->used)) oldest = &v;
+        }
+        IOMemoryMap *map = memory->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache);
+        if (!map || !map->getVirtualAddress()) {
+            OSSafeReleaseNULL(map);
+            return nullptr;
+        }
+        OSSafeReleaseNULL(oldest->map);
+        OSSafeReleaseNULL(oldest->memory);
+        memory->retain();
+        *oldest = {memory, map, ++viewClock};
+        *bytes = map->getLength();
+        return reinterpret_cast<const uint8_t *>(map->getVirtualAddress());
+    }
+    void waitForGpu(const Job &j)                                   // macOS hands a picture over before the GPU has finished it
+    {
+        if (!j.fence) return;
+        for (unsigned i = 0; i < 400; ++i) {
+            uint32_t sent0, done0, sent1, done1;
+            if (!native_adreno_both_rings_fences(&sent0, &done0, &sent1, &done1)) return;
+            if (int32_t(done0 - j.sent[0]) >= 0 && int32_t(done1 - j.sent[1]) >= 0) return;
+            if (i < 40) IODelay(50);
+            else IOSleep(1);
+        }
+        if (late++ < 5) say("the GPU did not finish a picture in time");
+    }
+    uint64_t present(const Job &j)                                  // when it was shown; 0: it was not
+    {
+        uint8_t *frame = baldur_dp_frame(drawInto);
+        const uint64_t stride = uint64_t(j.width) * 4, bytes = stride * j.height;
+        if (bytes > kFrameBytes) return 0;
+        if (j.dark) (void)native_legacy_fill_pixels(frame, bytes, stride, j.width, j.height, 0xff000000u);
+        else {
+            waitForGpu(j);
+            uint64_t length = 0;
+            const uint8_t *from = viewOf(j.memory, &length);
+            const uint64_t used = j.stride * (j.source[1] + j.source[3]);
+            if (!from || j.offset > length || used > length - j.offset) return 0;
+            from += j.offset;
+            for (uint64_t at = 0; at < used; at += 1u << 30) flush_dcache64(addr64_t(from + at), unsigned(used - at < 1u << 30 ? used - at : 1u << 30), false);
+            const bool whole = !j.half && !j.source[0] && !j.source[1] && !j.target[0] && !j.target[1] && j.source[2] == j.width && j.source[3] == j.height &&
+                               j.target[2] == j.width && j.target[3] == j.height;
+            if (whole)
+                for (uint32_t y = 0; y < j.height && plugged; ++y) memcpy(frame + y * stride, from + y * j.stride, stride);
+            else {
+                const uint8_t *table = j.half ? halfTable() : nullptr;
+                if ((j.half && !table) || !native_legacy_blit_scaled(frame, bytes, stride, j.width, j.height, from, used, j.stride, j.source, j.target, j.half, table, 0xff000000u)) return 0;
+            }
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+        if (!baldur_dp_show(drawInto)) return 0;
+        for (unsigned i = 0; i < 100 && !baldur_dp_shown(); ++i) IODelay(i < 20 ? 100 : 500);
+        drawInto ^= 1;
+        if (++frames == 1) say("first picture from macOS, %ux%u of %ux%u%s", j.source[2], j.source[3], j.width, j.height, j.half ? ", half float" : "");
+        return mach_absolute_time();
+    }
+
+    // ---- the refresh clock ---------------------------------------------------------------------------------------------------------------
+
+    bool vsyncWanted() const
+    {
+        const void *client = nullptr;
+        memcpy(&client, reinterpret_cast<const uint8_t *>(this) + kLegacyVsyncClients, sizeof client);
+        return client != nullptr;
+    }
+    void armVsync()
+    {
+        if (!vsync || vsyncOn || !plugged || !vsyncWanted()) return;
+        vsyncOn = true;
+        nextVsync = mach_absolute_time() + interval;
+        vsync->wakeAtTime(nextVsync);
+    }
+    static void vsyncFired(OSObject *owner, IOTimerEventSource *)
+    {
+        BaldurDpDisplay *self = static_cast<BaldurDpDisplay *>(owner);
+        self->vsyncOn = false;
+        if (!self->plugged || !self->vsyncWanted()) return;
+        const uint64_t now = mach_absolute_time();
+        native_legacy_vsync_notify(self, now, mach_continuous_time(), self->interval);
+        self->nextVsync += self->interval;
+        if (self->nextVsync <= now) self->nextVsync = now + self->interval;
+        self->vsyncOn = true;
+        self->vsync->wakeAtTime(self->nextVsync);
+    }
+
+    // ---- when a swap was shown, for the clients that ask --------------------------------------------------------------------------------------
+
+    IOReturn collectCompletionReports(uint32_t swap, void *, uint32_t *, uint32_t) override
+    {
+        const uint8_t *self = reinterpret_cast<const uint8_t *>(this), *current = nullptr;
+        memcpy(&current, self + kLegacyCurrentSwap, sizeof current);
+        uint32_t dropped = 0, second = 0;
+        if (current) memcpy(&dropped, current + kRequestDropReasons, 4);
+        if (!current || dropped) return kIOReturnUnsupported;
+        SwapInfo &info = infos[infoWrite];
+        info = {};
+        info.swap = swap;
+        info.words[0] = swapTime;
+        memcpy(&info.words[2], current + kRequestSwapInfoA, 8);
+        memcpy(&second, current + kRequestSwapInfoB, 4);
+        info.words[3] = second;
+        uint16_t held = 0;
+        memcpy(&held, self + kLegacySwapInfoHeld, 2);
+        if (held) {
+            infoWrite = (infoWrite + 1) % kInfos;
+            if (infoWrite == infoRead) infoRead = (infoRead + 1) % kInfos;
+            return kIOReturnSuccess;
+        }
+        for (; infoRead != infoWrite; infoRead = (infoRead + 1) % kInfos) native_legacy_swap_info_dispatch(this, &infos[infoRead]);
+        native_legacy_swap_info_dispatch(this, &info);
+        return kIOReturnSuccess;
+    }
+    IOReturn doSwapInfoNotify(void *request, const void *blob) override
+    {
+        uint8_t *r = static_cast<uint8_t *>(request);
+        const SwapInfo *info = static_cast<const SwapInfo *>(blob);
+        uint32_t mask = 0;
+        uint64_t last = 0;
+        memcpy(&mask, r + kNotifyMask, 4);
+        memcpy(&last, r + kNotifyLastTime, 8);
+        io_user_reference_t values[12] = {mask, info->swap};
+        unsigned count = 2;
+        for (unsigned i = 0; i < 5; ++i) {
+            if (!(mask >> i & 1)) continue;
+            const uint64_t value = i != 1 ? info->words[i] : last && info->words[0] >= last ? info->words[0] - last : 0;
+            const bool two = mask >> 31;
+            if (count + two + 1 > 12) break;
+            values[count++] = two ? uint32_t(value) : value;
+            if (two) values[count++] = value >> 32;
+        }
+        if (info->words[0]) memcpy(r + kNotifyLastTime, &info->words[0], 8);
+        return sendAsync(reinterpret_cast<io_user_reference_t *>(r + kNotifyAsyncReference), kIOReturnSuccess, values, count, kIOUserNotifyOptionCanDrop);
+    }
+    IOReturn setNotifyTagMaskGated(uint32_t type, void *request, uint32_t mask) override
+    {
+        if (type != 3 || !request) return kIOReturnBadArgument;
+        memcpy(static_cast<uint8_t *>(request) + kNotifyMask, &mask, 4);
+        return kIOReturnSuccess;
+    }
+    IOReturn supportedFrameInfo(uint32_t index, uint32_t *count, char *key, uint32_t *mask) override
+    {
+        static const char keys[3][24] = {"Presentation_time", "Presentation_delta", "Requested_presentation"};
+        if (!count || !key || !mask) return kIOReturnBadArgument;
+        *count = 3;
+        *mask = 0;
+        bzero(key, 64);
+        if (index >= 3) return kIOReturnBadArgument;
+        memcpy(key, keys[index], sizeof keys[index]);
+        return kIOReturnSuccess;
+    }
+    IOReturn setFrameInfoNotificationState(void *request, bool enable) override
+    {
+        if (!enable && request) {
+            bzero(static_cast<uint8_t *>(request) + kNotifyMask, 4);
+            bzero(static_cast<uint8_t *>(request) + kNotifyLastTime, 8);
+        }
+        return kIOReturnSuccess;
+    }
+
+    // ---- what macOS reads about the monitor -------------------------------------------------------------------------------------------------
+
+    uint32_t numberOf(const char *key)
+    {
+        OSObject *value = copyProperty(key);
+        OSNumber *number = OSDynamicCast(OSNumber, value);
+        const uint32_t n = number ? number->unsigned32BitValue() : 0;
+        OSSafeReleaseNULL(value);
+        return n;
+    }
+    static OSObject *timingOf(const Mode &m)
+    {
+        uint32_t t[20] = {};
+        t[1] = m.htot(), t[2] = m.w, t[3] = m.hsw, t[4] = m.hbp, t[5] = m.hfp, t[7] = 1;
+        t[9] = m.vtot(), t[10] = m.h, t[11] = m.vsw, t[12] = m.vbp, t[13] = m.vfp;
+        t[14] = uint32_t((uint64_t(m.millihertz) << 16) / 1000);
+        t[17] = m.khz * 1000;
+        return native_legacy_ioav_timing(t, 2, 4);
+    }
+    bool publish(const ModeList &list, unsigned chosen)
+    {
+        const Mode &now = list.mode[chosen];
+        const Mode *native = &now;
+        for (unsigned i = 0; i < list.count; ++i)
+            if (list.mode[i].preferred && !list.mode[i].refused) native = &list.mode[i];
+        auto mark = [](OSObject *element, uint64_t id, uint32_t score) {
+            memcpy(reinterpret_cast<uint8_t *>(element) + kElementId, &id, 8);
+            memcpy(reinterpret_cast<uint8_t *>(element) + kElementScore, &score, 4);
+        };
+        OSObject *color = native_legacy_ioav_color(2, 8, 0, 0, 0, 0, false, nullptr, nullptr, nullptr, nullptr);
+        OSArray *colors = OSArray::withCapacity(1), *timings = OSArray::withCapacity(list.count), *first = OSArray::withCapacity(1);
+        OSDictionary *all = OSDictionary::withCapacity(16), *product = OSDictionary::withCapacity(4), *primaries = OSDictionary::withCapacity(3), *white = OSDictionary::withCapacity(3);
+        OSDictionary *transport = OSDictionary::withCapacity(2), *source = OSDictionary::withCapacity(7), *scaling = OSDictionary::withCapacity(2);
+        bool ok = color && colors && timings && first && all && product && primaries && white && transport && source && scaling;
+        if (ok) {
+            mark(color, kColorId, uint32_t(kColorId));
+            ok = colors->setObject(color);
+            for (unsigned i = 0; ok && i < list.count; ++i) {
+                const Mode &m = list.mode[i];
+                if (m.refused || m.w < 640 || m.h < 480) continue;
+                OSObject *t = timingOf(m);
+                if (!t) {
+                    ok = false;
+                    break;
+                }
+                mark(t, kTimingId + i, i == chosen ? 3000 : m.preferred ? 2500 : 2000 - i);
+                native_legacy_ioav_timing_colors(t, colors);
+                ok = timings->setObject(t) && (i != chosen || first->setObject(t));
+                t->release();
+            }
+        }
+        const uint32_t wide = list.widthMm ? list.widthMm : now.w * 254u / kDpi / 10, high = list.heightMm ? list.heightMm : now.h * 254u / kDpi / 10;
+        ok = ok && put(product, "ManufacturerID", list.maker[0] ? list.maker : "UNX") && put(product, "ProductID", uint64_t(list.product)) && put(product, "SerialNumber", 0ull) &&
+             put(product, "ProductName", list.name[0] ? list.name : "External Display") && put(primaries, "Red", 41943, 21627) && put(primaries, "Green", 19661, 39322) &&
+             put(primaries, "Blue", 9830, 3932) && put(white, "X", 20493ull) && put(white, "Y", 21561ull) && put(white, "Gamma", 144179ull) &&
+             all->setObject("SupportsPQEOTF", kOSBooleanFalse) && all->setObject("ProductAttributes", product) && all->setObject("Chromaticity", primaries) &&
+             all->setObject("DefaultColorSpaceIsSRGB", kOSBooleanTrue) && all->setObject("DefaultWhitePoint", white) && all->setObject("SupportsStandby", kOSBooleanTrue) &&
+             put(all, "ContinuousFrequencySupport", 3ull) && put(all, "NativeFormatHorizontalPixels", uint64_t(native->w)) && put(all, "NativeFormatVerticalPixels", uint64_t(native->h)) &&
+             put(all, "PreciseAspectRatio", (uint64_t(native->w) << 16) / native->h) && put(all, "MaxHorizontalImageSize", uint64_t((wide + 5) / 10)) &&
+             put(all, "MaxVerticalImageSize", uint64_t((high + 5) / 10)) && put(transport, "Upstream", "DisplayPort") && put(transport, "Downstream", "DisplayPort") &&
+             put(source, "MaxSrcBufferWidth", 16384ull) && put(source, "MaxSrcBufferHeight", 16384ull) && put(source, "MaxSrcRectWidth", 8192ull) &&
+             put(source, "MaxSrcRectTotal", 0ull) && put(source, "IOMFBMaxCompressedSizeInBytes", 0ull) && put(source, "IOMFBCompressionSupport", 0ull) &&
+             put(source, "IOMFBAsyncRGBCompressionSupport", 0ull) && put(scaling, "RGBLayer_MinScaleFraction", 1ull) && put(scaling, "RGBLayer_MaxScale", 1ull);
+        ok = ok && setProperty("DisplayAttributes", all) && setProperty("Transport", transport) && setProperty("ColorElements", colors) && setProperty("TimingElements", timings) &&
+             setProperty("PreferredTimingElements", first) && setProperty("IOMFBMaxSrcPixels", source) && setProperty("IOMFBScalingLimits", scaling);
+        setProperty("DisplayWidth", uint64_t(now.w), 32);
+        setProperty("DisplayHeight", uint64_t(now.h), 32);
+        setProperty("DPTimingModeId", kTimingId + chosen, 32);
+        const unsigned offered = timings ? timings->getCount() : 0;
+        OSObject *used[] = {color, colors, timings, first, all, product, primaries, white, transport, source, scaling};
+        for (OSObject *o : used)
+            if (o) o->release();
+        say("%ux%u and %u modes published%s", now.w, now.h, offered, ok ? "" : " INCOMPLETE");
+        return ok;
+    }
+    // The monitor as an object of its own below the display: CoreDisplay reads the EDID there.
+    void publishEdid(const uint8_t *edid, uint32_t bytes)
+    {
+        uint8_t *copy = bytes >= 128 ? static_cast<uint8_t *>(IOMallocData(bytes)) : nullptr;
+        if (!copy) return;
+        memcpy(copy, edid, bytes);
+        copy[126] = uint8_t(bytes / 128 - 1);                       // as many extensions as were read
+        copy[127] = 0;
+        uint8_t sum = 0;
+        for (unsigned i = 0; i < 127; ++i) sum = uint8_t(sum + copy[i]);
+        copy[127] = uint8_t(-sum);
+        OSData *data = OSData::withBytes(copy, bytes);
+        IOFreeData(copy, bytes);
+        if (!data) return;
+        if (!monitor) {
+            const OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily");
+            OSObject *object = OSMetaClass::allocClassWithName("IODisplay");
+            if (!object) object = OSMetaClass::allocClassWithName("IODisplayConnect");      // the family's base class cannot be made on macOS
+            IOService *made = OSDynamicCast(IOService, object);
+            if (made && made->init()) {
+                made->setProperty("IODisplayEDID", data);
+                made->setName("BaldurDpMonitor");
+                if (made->attach(this)) monitor = made;
+            }
+            say("monitor object %s (family %x)", monitor ? "attached" : "NOT attached", loaded);
+            if (!monitor) OSSafeReleaseNULL(object);
+        }
+        if (monitor) {
+            const uint8_t *e = static_cast<const uint8_t *>(data->getBytesNoCopy());
+            monitor->setProperty("IODisplayEDID", data);
+            monitor->setProperty("DisplayVendorID", uint64_t(e[8] << 8 | e[9]), 32);
+            monitor->setProperty("DisplayProductID", uint64_t(e[10] | e[11] << 8), 32);
+        }
+        data->release();
+    }
+
+    // The family's own way tells the clients; it is called at its place in Apple's code after a look at its first instruction.
+    void hotPlug(uint64_t state)
+    {
+        const uintptr_t at = kHotPlugNotify + gSlide;
+        const uint32_t start = *reinterpret_cast<const volatile uint32_t *>(at);
+        const void *gate = nullptr;
+        memcpy(&gate, reinterpret_cast<const uint8_t *>(this) + kHotPlugGate, sizeof gate);
+        if ((start == 0xd503245f || start == 0xd503237f) && gate) {
+            typedef void (*Notify)(void *, uint64_t);
+            reinterpret_cast<Notify>(ptrauth_sign_unauthenticated(reinterpret_cast<void *>(at), ptrauth_key_function_pointer, 0))(this, state);
+            uint32_t now = 0;
+            memcpy(&now, reinterpret_cast<const uint8_t *>(this) + kHotPlugState, 4);
+            say("hot plug %llu told to macOS (state %u)", state, now);
+            return;
+        }
+        const uint32_t value = uint32_t(state);
+        memcpy(reinterpret_cast<uint8_t *>(this) + kHotPlugState, &value, 4);
+        say("hot plug %llu only noted (code %08x, gate %d)", state, start, gate != nullptr);
+    }
+    static IOReturn plugAction(OSObject *owner, void *mode, void *, void *, void *)
+    {
+        BaldurDpDisplay *self = static_cast<BaldurDpDisplay *>(owner);
+        if (const Mode *m = static_cast<const Mode *>(mode)) {
+            self->installBootDimensions(m->w, m->h);
+            self->interval = ticksOf(1000000000000ull / m->millihertz);
+            self->drawInto = 1;
+            self->frames = self->late = self->refused = 0;
+            self->plugged = true;
+        } else {
+            self->plugged = false;
+            self->vsyncOn = false;
+            if (self->vsync) self->vsync->cancelTimeout();
+        }
+        return kIOReturnSuccess;
+    }
+    static IOReturn hotPlugAction(OSObject *owner, void *on, void *, void *, void *)
+    {
+        BaldurDpDisplay *self = static_cast<BaldurDpDisplay *>(owner);
+        self->hotPlug(on ? 1 : 0);
+        self->kickSwapQueue();
+        return kIOReturnSuccess;
+    }
+    bool connect(const ModeList &list, unsigned chosen, const uint8_t *edid, uint32_t bytes)
+    {
+        IOWorkLoop *loop = getWorkLoop();
+        if (!loop || chosen >= list.count) return false;
+        Mode mode = list.mode[chosen];
+        loop->runAction(plugAction, this, &mode);
+        (void)native_legacy_set_refresh_properties(this);
+        if (!publish(list, chosen)) {
+            loop->runAction(plugAction, this, nullptr);
+            return false;
+        }
+        publishEdid(edid, bytes);
+        loop->runAction(hotPlugAction, this, this);
+        return true;
+    }
+    void disconnect()
+    {
+        IOWorkLoop *loop = getWorkLoop();
+        if (!loop) return;
+        const uint32_t shown = frames;
+        loop->runAction(plugAction, this, nullptr);
+        loop->runAction(hotPlugAction, this, nullptr);
+        for (unsigned i = 0; i < 1000; ++i) {                       // the copy thread's last picture
+            IOLockLock(lock);
+            const bool busy = copying || waiting;
+            if (!busy) {                                            // an empty job: the thread lets go of the last surfaces
+                job = {};
+                waiting = true;
+                IOLockWakeup(lock, &waiting, true);
+            }
+            IOLockUnlock(lock);
+            if (!busy) break;
+            IOSleep(1);
+        }
+        say("unplugged after %u pictures", shown);
+    }
+
+#define LEAF(n) __attribute__((noreturn, noinline)) void opaque##n() override {native_legacy_backend_guard(n, this, __builtin_return_address(0));}
+    NATIVE_LEGACY_LEAVES(LEAF)
+#undef LEAF
+};
+
+BaldurDpDisplay::MetaClass BaldurDpDisplay::gMetaClass;
+const OSMetaClass * const BaldurDpDisplay::metaClass = &BaldurDpDisplay::gMetaClass;
+const OSMetaClass * const BaldurDpDisplay::superClass = &IOService::gMetaClass;
+BaldurDpDisplay::BaldurDpDisplay(const OSMetaClass *meta) : IOMobileFramebufferLegacy(meta) {}
+BaldurDpDisplay::~BaldurDpDisplay() {}
+const OSMetaClass *BaldurDpDisplay::getMetaClass() const {return &gMetaClass;}
+BaldurDpDisplay::MetaClass::MetaClass() : OSMetaClass("BaldurDpDisplay", native_baldur_legacy_parent(), sizeof(BaldurDpDisplay)) {}
+OSDefineBasicStructors(BaldurDpDisplay, IOMobileFramebufferLegacy)
+OSDefineOperatorMethods(BaldurDpDisplay)
+
+namespace {
+
+BaldurDpDisplay *gDisplay;
+
+// The family's method table, live, with this class's own methods in their places; every entry signed again for its new address
+// (GopDisplayStart.cpp, native_baldur_gop_adopt, has the reasons). The two classes own the same places: the build script checks that.
+bool adopt(BaldurDpDisplay *display)
+{
+    const uint64_t *live = reinterpret_cast<const uint64_t *>(uintptr_t(BALDUR_GOP_VTABLE_VA) + gSlide);
+    for (unsigned slot = 0; slot < BALDUR_GOP_SLOT_COUNT; ++slot) {
+        const uintptr_t at = reinterpret_cast<uintptr_t>(ptrauth_strip(reinterpret_cast<void *>(live[slot]), ptrauth_key_function_pointer));
+        if (at >> 48 != 0xffff || at & 3) {
+            say("the family's method table is not where it should be (entry %u)", slot);
+            return false;
+        }
+    }
+    uint64_t *table = static_cast<uint64_t *>(IOMallocZeroData(8 * BALDUR_GOP_SLOT_COUNT));
+    if (!table) return false;
+    const uint64_t *own = static_cast<const uint64_t *>(ptrauth_strip(*reinterpret_cast<void **>(display), ptrauth_key_cxx_vtable_pointer));
+    for (unsigned slot = 0; slot < BALDUR_GOP_SLOT_COUNT; ++slot) {
+        bool mine = slot == BALDUR_GOP_SLOT_START || slot == BALDUR_GOP_SLOT_STOP || slot == BALDUR_GOP_SLOT_FREE || slot == BALDUR_GOP_SLOT_SETPOWERSTATE ||
+                    slot == BALDUR_GOP_SLOT_NEWUSERCLIENT || slot == BALDUR_GOP_SLOT_REGISTERSERVICE;
+        for (unsigned i = 0; i < BALDUR_GOP_OWNED_COUNT; ++i) mine = mine || baldur_gop_owned_slots[i] == slot;
+        void *method = ptrauth_strip(reinterpret_cast<void *>(mine ? own[slot] : live[slot]), ptrauth_key_function_pointer);
+        table[slot] = reinterpret_cast<uint64_t>(
+            ptrauth_sign_unauthenticated(method, ptrauth_key_function_pointer, ptrauth_blend_discriminator(&table[slot], baldur_gop_slot_diversity[slot])));
+    }
+    *reinterpret_cast<void **>(display) = ptrauth_sign_unauthenticated(reinterpret_cast<void *>(table), ptrauth_key_cxx_vtable_pointer, ptrauth_blend_discriminator(display, 0xcda1));
+    return true;
+}
+
+IOService *waitFor(const char *name, uint64_t seconds)
+{
+    OSDictionary *matching = OSDictionary::withCapacity(1);
+    OSString *string = OSString::withCString(name);
+    IOService *found = matching && string && matching->setObject(gIONameMatchKey, string) ? IOService::waitForMatchingService(matching, seconds * 1000000000ull) : nullptr;
+    OSSafeReleaseNULL(string);
+    OSSafeReleaseNULL(matching);
+    return found;
+}
+
+IOService *makeProvider(IOService *resources)
+{
+    IOService *nub = OSDynamicCast(IOService, OSMetaClass::allocClassWithName("AppleARMIODevice"));
+    if (!nub) nub = new IOService;
+    if (!nub || !nub->init()) return nullptr;
+    nub->setName("BaldurDpOut");
+    const uint32_t dpi = kDpi;
+    const char type[] = "display-subsystem";
+    OSData *pitch = OSData::withBytes(&dpi, sizeof dpi), *kind = OSData::withBytes(type, sizeof type);
+    if (pitch) nub->setProperty("dot-pitch", pitch);
+    if (!nub->attach(resources)) {
+        OSSafeReleaseNULL(pitch);
+        OSSafeReleaseNULL(kind);
+        nub->release();
+        return nullptr;
+    }
+    (void)nub->start(resources);
+    if (IORegistryEntry *arm = IORegistryEntry::fromPath("/arm-io", gIODTPlane)) {
+        if (kind) nub->setProperty("device_type", kind);
+        nub->setName("dpout-display", gIODTPlane);
+        (void)nub->attachToParent(arm, gIODTPlane);
+        arm->release();
+    }
+    OSSafeReleaseNULL(pitch);
+    OSSafeReleaseNULL(kind);
+    return nub;
+}
+
+bool makeDisplay()
+{
+    IOService *panel = waitFor("IOMobileFramebuffer", 180);         // the panel's comes first and stays the main one
+    if (!panel) {
+        say("the panel has no display, so neither has the connector");
+        return false;
+    }
+    panel->release();
+    const OSSymbol *name = OSSymbol::withCString("IOMobileFramebufferLegacy");
+    const OSMetaClass *family = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
+    OSSafeReleaseNULL(name);
+    if (!family || family->getClassSize() != BALDUR_GOP_INSTANCE_SIZE || family != native_baldur_legacy_parent()) {
+        say("the display family is not the expected one");
+        return false;
+    }
+    gSlide = reinterpret_cast<uintptr_t>(family) - uintptr_t(BALDUR_GOP_METACLASS_VA);
+    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (!handle) return false;
+    baldur_dp_display_class();
+    if (OSMetaClass::postModLoad(handle) != kOSReturnSuccess) return false;
+    OSDictionary *matching = IOService::serviceMatching("IOResources");
+    IOService *resources = matching ? IOService::waitForMatchingService(matching, 5000000000ull) : nullptr;
+    OSSafeReleaseNULL(matching);
+    IOService *provider = resources ? makeProvider(resources) : nullptr;
+    OSSafeReleaseNULL(resources);
+    if (!provider) {
+        say("no provider");
+        return false;
+    }
+    BaldurDpDisplay *display = new BaldurDpDisplay;
+    if (!display || !adopt(display)) return false;          // not released: its method table is not a working one
+    if (!display->init()) return false;
+    display->setProperty("IOClass", "IOMobileFramebuffer");
+    display->setProperty("IOMatchCategory", "IOMobileFramebuffer");
+    display->setProperty("IOProviderClass", provider->getMetaClass()->getClassName());
+    display->setName("IOMobileFramebuffer");
+    display->setProperty("external", true);                         // before any UUID: the touch screen takes the first display without this
+    if (!display->begin() || !display->attach(provider)) return false;
+    if (!display->start(provider)) {
+        say("the family does not start");
+        display->detach(provider);
+        return false;
+    }
+    display->registerService();
+    __atomic_store_n(&gDisplay, display, __ATOMIC_RELEASE);
+    say("published, nothing plugged in");
+    return true;
+}
+
+void publishThread(void *, wait_result_t)
+{
+    if (!makeDisplay()) say("macOS gets no external display");
+    thread_terminate(current_thread());
+}
+
+}  // namespace
+
+extern "C" void baldur_dp_display_publish(void)
+{
+    thread_t thread = nullptr;
+    if (kernel_thread_start(publishThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
+extern "C" bool baldur_dp_display_ready(void) {return __atomic_load_n(&gDisplay, __ATOMIC_ACQUIRE) != nullptr;}
+extern "C" bool baldur_dp_display_connect(const void *list, unsigned chosen, const uint8_t *edid, uint32_t bytes)
+{
+    BaldurDpDisplay *display = __atomic_load_n(&gDisplay, __ATOMIC_ACQUIRE);
+    return display && display->connect(*static_cast<const ModeList *>(list), chosen, edid, bytes);
+}
+extern "C" void baldur_dp_display_disconnect(void)
+{
+    if (BaldurDpDisplay *display = __atomic_load_n(&gDisplay, __ATOMIC_ACQUIRE)) display->disconnect();
+}

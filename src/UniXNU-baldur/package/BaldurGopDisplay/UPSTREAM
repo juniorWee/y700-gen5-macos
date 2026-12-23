@@ -2,3 +2,6 @@ BaldurGopDisplay, BaldurMacos27Services, BaldurSoftMetal and scripts/{build-bald
 scripts/{legacy-display,net-ether}-26C5035r.json come from https://github.com/minghangfeng-maker/y700g5-macos
 at 21fab549f5a8af0f12ddaf5b035ed0cf96a61d93 (SPDX BSD-2-Clause-Patent per file; see the LICENSE files kept beside them).
 Local changes: no USB CDC, no Adreno 840 firmware loader or driver, native_exit_trace stays with BootUiTraceProbe.c.
+PanelColor.h and the colour matrix in the display driver: register layout from MiaM1ku/Y700-5th-Gen-macOS, DpuHw.h and DpuPcc.h (BSD-2-Clause); the
+display attributes that make macOS build a colour profile from the panel's primaries were first used by miaoyu114514-coder/Y700-macOS and
+yzddmr6/onepluspad-2pro-macos (facts only).

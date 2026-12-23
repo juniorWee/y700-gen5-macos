@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Host tests: tests/run.sh [-v]. SANITIZE= turns the sanitizers off.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+sanitize=${SANITIZE-address,undefined}
+clang++ -std=c++20 -O1 -g ${sanitize:+-fsanitize=$sanitize -fno-sanitize-recover=all} -Wall -Wextra -Wno-unused-function -Wno-missing-field-initializers \
+    -I "$here/../../BaldurBacklight" -o "$work/dp" "$here/dp_model.cpp"
+"$work/dp" "$@"

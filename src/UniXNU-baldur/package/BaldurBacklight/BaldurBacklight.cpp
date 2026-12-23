@@ -41,6 +41,9 @@ extern "C" void baldur_screen_idle(bool dark);
 extern "C" uint32_t baldur_panel_turn(void);            // package/BaldurGopDisplay/PanelTurn.cpp
 extern "C" void baldur_panel_turn_request(uint32_t turn, bool fromSensor);
 extern "C" void baldur_panel_turn_by_sensor(bool on);
+extern "C" bool baldur_panel_white(bool d65);            // PanelScan.cpp
+extern "C" bool baldur_audio_effect(uint32_t which);     // BaldurAudio.cpp
+extern "C" int32_t baldur_platform_battery_temp_deci(void) __attribute__((weak_import));   // far below zero: not known
 extern "C" void baldur_backlight_lit(bool on);          // from package/BaldurPlatform/BaldurScreen.cpp
 
 namespace {
@@ -269,6 +272,8 @@ IOReturn BaldurBacklight::setProperties(OSObject *properties)
         baldur_panel_turn_by_sensor(sensor->isTrue());
         return kIOReturnSuccess;
     }
+    if (OSNumber *sound = OSDynamicCast(OSNumber, dictionary->getObject("BaldurSound"))) return baldur_audio_effect(sound->unsigned32BitValue()) ? kIOReturnSuccess : kIOReturnUnsupported;
+    if (OSBoolean *white = OSDynamicCast(OSBoolean, dictionary->getObject("BaldurWhiteD65"))) return baldur_panel_white(white->isTrue()) ? kIOReturnSuccess : kIOReturnUnsupported;
     if (OSNumber *turn = OSDynamicCast(OSNumber, dictionary->getObject("BaldurTurn"))) {
         baldur_panel_turn_request(turn->unsigned32BitValue(), false);
         setProperty("BaldurTurn", baldur_panel_turn(), 32);
@@ -315,22 +320,30 @@ void BaldurBacklight::serve()
 {
     bool off = false;
     uint32_t failures = 0, written = 0, shown = firstCode;
-    bool dark = false;
+    bool dark = false, warm = true;
     while (failures < kGiveUpAfter) {
+        bool looking = false;                                           // nothing asked for: has the tablet become warm or cool?
         IOLockLock(lock);
         while (!pending) {
-            if (!dark) {
+            if (!dark && (wanted <= panel::kWarmCode || wantDark)) {
                 IOLockSleep(lock, &pending, THREAD_UNINT);
                 continue;
             }
             AbsoluteTime deadline;
-            clock_interval_to_deadline(kDarkPollMs, kMillisecondScale, &deadline);
+            clock_interval_to_deadline(dark ? kDarkPollMs : 5000, kMillisecondScale, &deadline);
             if (IOLockSleepDeadline(lock, &pending, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) break;     // look whether it is on again
         }
-        const uint32_t code = wanted;
+        uint32_t code = wanted;
         const bool wantOff = wantDark;
+        looking = !pending && !dark;
         pending = false;
         IOLockUnlock(lock);
+        if (code > panel::kWarmCode) {
+            const bool before = warm;
+            warm = panel::isWarm(warm, baldur_platform_battery_temp_deci ? baldur_platform_battery_temp_deci() : 10000);
+            if (warm) code = panel::kWarmCode;
+            if (looking && warm == before) continue;
+        }
 
         if (wantOff != off) {
             int switched = 0;

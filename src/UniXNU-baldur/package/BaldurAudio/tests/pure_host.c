@@ -49,13 +49,13 @@ static int acf(const char *name)
     return bad || wrong;
 }
 
-static double gain(double hz, int amplitude)
+static double gain(double hz, int amplitude, int tuned)
 {
-    BaldurHighPass h; memset(&h, 0, sizeof h);
+    BaldurSpeaker h; memset(&h, 0, sizeof h);
     double in = 0, out = 0;
     for (int i = 0; i < 96000; ++i) {
         const int16_t x = (int16_t)lrint(amplitude * sin(2 * M_PI * hz * i / 48000));
-        const int16_t y = baldur_high_pass(&h, x);
+        const int16_t y = baldur_speaker(&h, x, tuned);
         if (i >= 48000) {in += (double)x * x; out += (double)y * y;}
     }
     return 10 * log10(out / in);
@@ -64,14 +64,19 @@ static double gain(double hz, int amplitude)
 static int filter(void)
 {
     int bad = 0;
-    const double hz[] = {20, 40, 65, 100, 130, 200, 400, 1000, 4000, 12000, 20000};
-    for (unsigned i = 0; i < sizeof hz / sizeof *hz; ++i) printf("%7.0f Hz %7.2f dB\n", hz[i], gain(hz[i], 8000));
-    if (fabs(gain(130, 8000) + 3.0) > 0.3 || fabs(gain(1000, 8000)) > 0.05 || gain(40, 8000) > -35) {printf("FAILED: not the filter it should be\n"); bad = 1;}
-    BaldurHighPass h; memset(&h, 0, sizeof h);
+    const double hz[] = {20, 40, 65, 100, 130, 200, 328, 469, 656, 1031, 1688, 3000, 4688, 5813, 7125, 12000, 20000};
+    for (unsigned i = 0; i < sizeof hz / sizeof *hz; ++i) printf("%7.0f Hz %7.2f dB, corrected %7.2f dB\n", hz[i], gain(hz[i], 8000, 0), gain(hz[i], 8000, 1));
+    if (fabs(gain(130, 8000, 0) + 3.0) > 0.3 || fabs(gain(1000, 8000, 0)) > 0.05 || gain(40, 8000, 0) > -35) {printf("FAILED: not the filter it should be\n"); bad = 1;}
+    for (double f = 20; f < 23000; f *= 1.03) {
+        const double more = gain(f, 4000, 1) - gain(f, 4000, 0);
+        if (more > 1.3 || more < -12) {printf("FAILED: the correction does %.1f dB at %.0f Hz\n", more, f); bad = 1;}
+    }
+    for (int tuned = 0; tuned < 2; ++tuned) {
+    BaldurSpeaker h; memset(&h, 0, sizeof h);
     /* DC goes away; the worst inputs never pass the limiter's ceiling and never grow. */
-    int last = 0; for (int i = 0; i < 48000; ++i) last = baldur_high_pass(&h, 32767);
+    int last = 0; for (int i = 0; i < 48000; ++i) last = baldur_speaker(&h, 32767, tuned);
     if (last) {printf("FAILED: DC %d left\n", last); bad = 1;}
-    for (int i = 0; i < 48000; ++i) last = baldur_high_pass(&h, 0);
+    for (int i = 0; i < 48000; ++i) last = baldur_speaker(&h, 0, tuned);
     if (last) {printf("FAILED: does not settle: %d\n", last); bad = 1;}
     int peak = 0; uint32_t seed = 1; int64_t state = 0;
     for (int kind = 0; kind < 5; ++kind)
@@ -79,12 +84,15 @@ static int filter(void)
             seed = seed * 1664525u + 1013904223u;
             int16_t x = kind == 0 ? (int16_t)(seed >> 16) : kind == 1 ? ((seed >> 16) & 1 ? 32767 : -32768) : kind == 2 ? ((i / 185) & 1 ? 32767 : -32768) :
                         kind == 3 ? ((i / 40) & 1 ? 32767 : -32768) : (int16_t)((i & 1) ? 32767 : -32768);
-            const int y = abs(baldur_high_pass(&h, x));
+            const int y = abs(baldur_speaker(&h, x, tuned));
             if (y > peak) peak = y;
-            for (int s = 0; s < 2; ++s) {if (llabs(h.stage[s].y1) > state) state = llabs(h.stage[s].y1);}
+            for (int s = 0; s < 2; ++s) {if (llabs(h.pass.stage[s].y1) > state) state = llabs(h.pass.stage[s].y1);}
+            for (int s = 0; s < BALDUR_TUNE_STAGES; ++s) {if (llabs(h.tune[s].y1) > state) state = llabs(h.tune[s].y1);}
         }
     printf("worst peak %d (ceiling %d), largest state %lld of %lld\n", peak, BALDUR_LIMIT_TOP, (long long)state, 1ll << 29);
     if (peak > BALDUR_LIMIT_TOP) {printf("FAILED: over the ceiling\n"); bad = 1;}
+    if (state >= 1ll << 29) {printf("FAILED: a filter ran into its bound\n"); bad = 1;}
+    }
     for (int64_t v = -(1ll << 20); v < (1ll << 20); ++v) {
         const int32_t a = baldur_soft_limit(v), b = baldur_soft_limit(v + 1);
         if (b < a || llabs(a) > llabs(v)) {printf("FAILED: limiter at %lld\n", (long long)v); bad = 1; break;}
