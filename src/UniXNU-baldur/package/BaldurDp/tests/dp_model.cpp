@@ -359,7 +359,7 @@ struct Machine {
     Model m;
     PlugLine line = {};
     Engine *e = new Engine();
-    unsigned connects = 0, disconnects = 0, clears = 0;
+    unsigned connects = 0, disconnects = 0, clears = 0, holds = 0, releases = 0;
     bool drawing = false, refuse = false;
     std::vector<std::pair<unsigned, unsigned>> sizes;
     std::map<uint64_t, uint32_t> before;
@@ -380,7 +380,9 @@ struct Machine {
                           return true;
                       },
                       [](void *c) {static_cast<Machine *>(c)->drawing = false, ++static_cast<Machine *>(c)->disconnects;},
-                      [](void *c, const Mode &) {CHECK(!static_cast<Machine *>(c)->drawing); ++static_cast<Machine *>(c)->clears; return true;}};
+                      [](void *c, const Mode &) {CHECK(!static_cast<Machine *>(c)->drawing); ++static_cast<Machine *>(c)->clears; return true;},
+                      [](void *c) {static_cast<Machine *>(c)->drawing = false, ++static_cast<Machine *>(c)->holds;},
+                      [](void *c) {static_cast<Machine *>(c)->drawing = true, ++static_cast<Machine *>(c)->releases;}};
         CHECK(e->link.open() && e->scan.open());
         e->begin(&line, level, mode, narrow, test);
         before = settings();
@@ -570,6 +572,13 @@ static void goodDay()
         x.e->scan.show(0xc0000000);
         CHECK(x.e->scan.shown());
         CHECK(x.m.r[kMdp + x.e->scan.dmaAt(x.e->scan.dma[0]) + 0x104c] == 0xc0000000);
+        if (k.w == 3840) {                                          // the right pipe stands right of the left one, and both mixers know both pipes
+            const Scan &s = x.e->scan;
+            for (unsigned i = 0; i < 2; ++i) {
+                CHECK(x.m.r[kMdp + s.dmaAt(s.dma[i]) + 0x1020] == i * 1920);
+                CHECK(x.m.r[kMdp + s.lmAt(s.lm + i) + 0x44] == (s.dma[1] << 8 | s.dma[0]) && x.m.r[kMdp + s.lmAt(s.lm + i)] >> 31 == i);
+            }
+        }
         if (k.w == 3840) CHECK(x.m.r[kMdp + x.e->scan.dmaAt(x.e->scan.dma[1]) + 0x104c] == 0xc0000000 + 1920 * 4);
         x.report(k.pins, true, false, k.orientation);               // the same again: nothing happens
         x.run(2000);
@@ -660,16 +669,16 @@ static void badDays()
         x.run(1500);
         x.m.frozen = false;
         x.run(9000);
-        CHECK(x.drawing && x.connects == 2 && x.says("no frames for a second"));
+        CHECK(x.drawing && x.holds && x.connects <= 2 && x.says("no frames for a second"));
     }
     {   // the monitor loses step and says so
         Machine x;
         x.report(3, true), x.run(8000);
         x.m.sink.dpcd[0x202] = 0, x.m.sink.dpcd[0x204] = 0;
         x.report(3, true, true), x.run(9000);
-        CHECK(x.drawing && x.connects == 2 && x.says("lost step"));
+        CHECK(x.drawing && x.connects == 1 && x.holds == 1 && x.says("lost step"));
         x.report(3, true, true), x.run(3000);                       // a pulse without a reason
-        CHECK(x.connects == 2);
+        CHECK(x.connects == 1 && x.holds == 1);
     }
     {   // an adapter without monitor, then with one, then without again
         Machine x;
@@ -689,9 +698,18 @@ static void badDays()
         x.report(3, true), x.run(8000);
         unsigned i = 0;
         while (x.e->list.mode[i].h != 720) ++i;
+        const unsigned cleared = x.clears;
         x.e->wantedMode = int(i);
         x.run(3000);
-        CHECK(x.drawing && x.sizes.back().second == 720 && x.disconnects == 1);
+        CHECK(x.drawing && x.e->list.mode[x.e->chosen].h == 720 && x.connects == 1 && !x.disconnects && x.holds == 1 && x.releases == 1 && x.clears == cleared + 1);
+        for (unsigned back = 0; back < 6; ++back) x.e->wantedMode = back & 1 ? int(i) : 0, x.run(3000);     // to and fro: macOS never sees a plug
+        CHECK(x.drawing && x.connects == 1 && x.holds == 7 && x.releases == 7);
+        x.e->wantedMode = int(x.e->chosen), x.run(200);
+        CHECK(x.drawing && x.holds == 7 && x.releases == 8);
+        x.m.tick = [&] {x.m.underrunning = x.m.r[kMdp + Scan::kIntf + 0x60] & 1;};      // the asked mode does not work: unplugged, plugged with one that does
+        x.e->wantedMode = 0, x.run(15000);
+        CHECK(x.drawing && x.connects == 2 && x.disconnects == 1 && x.e->chosen && x.says("mode 0 does not work"));
+        x.m.tick = nullptr;
         x.pull(), x.run(1000), x.same();
     }
     {   // the boot arguments: 1080p first; no two-pixel path; the controller's own picture

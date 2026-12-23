@@ -55,11 +55,13 @@ static void push(uint32_t type, uint32_t opcode, uint32_t property, uint32_t val
 {
     CHECK(F.n < 64); const uint32_t m[6] = {32778, type, opcode, property, value, result}; memcpy(F.queue[F.n++], m, sizeof m);
 }
+static bool gLeaving; static unsigned gEnding;
 static void soccpReceive(void *, QcomGlinkChannel *, const uint8_t *d, uint32_t length)
 {
     uint32_t w[7] = {}; memcpy(w, d, length < 28 ? length : 28);
     CHECK(w[0] == 32778);                                                         // the battery manager only
     if (w[1] == 2 && w[2] == 4) { CHECK(length == 28 && !(w[3] | w[4] | w[5] | w[6])); ++F.subs; if (!F.mute) push(2, 4, 0, 0, 0); return; }
+    if (w[1] == 2 && w[2] == 0x47) { CHECK(length == 16 && !w[3]); ++gEnding; if (!F.mute) push(2, 0x47, 0, 0, 0); return; }   // "the system goes"
     CHECK(w[1] == 1 && (w[2] == 0x30 || w[2] == 0x32) && length == 24);           // anything that sets something fails the test here
     CHECK(w[3] == 0 && w[5] == 0 && w[4] < (w[2] == 0x30 ? 32u : 16u));
     ++F.gets;
@@ -147,6 +149,7 @@ int main(int argc, char **argv)
     if (what == "deaf") F.dead = true;
     if (what == "mute") F.mute = true;
     if (what == "crashed") qcom_smp2p_update(&F.p, 0, ~0u, 7);
+    if (what == "reopen") host_boot_arg("baldur-battery-ending", 1);
     baldur_platform_battery(2);
     if (what == "nothing") { IOSleep(1000); CHECK(host_count("no shared memory partition") || host_count("battery:")); CHECK(!gBells && !gPublished); printf("OK nothing\n"); return 0; }
     if (what == "tiny") { IOSleep(5000); CHECK(host_count("item 479 has 128 bytes, 256 needed") == 1 && host_count("battery: off") == 1 && !gBells); printf("OK tiny\n"); return 0; }
@@ -169,7 +172,7 @@ int main(int argc, char **argv)
     F.battery[0] = 2; F.battery[9] = 850000; F.battery[20] = 36000; F.usb[0] = 0; push(2, 7, 0, 0, 0);
     IOSleep(2000);
     CHECK(!gLast.external && gLast.externalKnown && !gLast.charging && gLast.currentMa == -850 && baldur_platform_usb_online() == 0);
-    CHECK(what == "silent" ? gLast.toEmptyMin == -1 : gLast.toEmptyMin == 600);
+    CHECK(what == "silent" ? gLast.toEmptyMin == 557 /* reckoned by the driver: 7891 mAh at 850 mA */ : gLast.toEmptyMin == 600);
     F.battery[4] = 149; IOSleep(21000);
     CHECK(gLast.percent == 1 && gLast.critical);
     if (what == "silent") CHECK(host_count("no answer to \"time to empty\"") >= 1);
@@ -186,6 +189,12 @@ int main(int argc, char **argv)
         *(volatile uint32_t *)((volatile uint8_t *)theItem(480) + d[3]) = 0x7777; d[3] = (d[3] + 8) % gFifo; IOSleep(1000);
         CHECK(host_count("holds no valid message") == 1); const unsigned end = gBells; IOSleep(100000); CHECK(gBells == end);
     }
+    if (what == "reopen" || what == "stays") {   // a restart: with baldur-battery-ending=1 told and answered; channel closed by both, silence
+        gLeaving = true; IOSleep(3000);
+        const unsigned told = what == "reopen";
+        CHECK(gEnding == told && host_count("the system goes: answered") == told && host_count("the system goes") == told && host_count("closed by both") == 1);
+        const unsigned end = gBells; IOSleep(10000); CHECK(gBells == end);
+    }
     printf("OK %s: %u published, %u requests, %u answers, %u + %u doorbells, mutex %u\n", what.c_str(), gPublished, F.gets, F.answers, gBells, gStateBells, gMutexWrites);
     return 0;
 }
@@ -197,4 +206,4 @@ extern "C" int baldur_dp_pan_next(uint32_t *) { return 0; }
 extern "C" void baldur_dp_pan_sent(int) {}
 extern "C" uint32_t baldur_dp_pan_pace(uint32_t ms) { return ms; }
 bool baldur_platform_smc_publish(void) { return true; }
-bool baldur_platform_leaving(void) { return false; }
+bool baldur_platform_leaving(void) { return gLeaving; }

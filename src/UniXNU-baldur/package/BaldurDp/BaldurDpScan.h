@@ -4,7 +4,7 @@
 // takes are drawn as two halves by two pipes and two mixers and joined by a 3D-merge block.
 //
 // Registers and their order: UniXNU-iceland package/IcelandDpuDirect.cpp (ed9dc17, dpoStart and friends; the same DPU 13.0; its offsets count from
-// 0x9800000, these from 0x9801000). The two-mixer path: Linux dpu_hw_lm.c, dpu_hw_merge3d.c, dpu_hw_ctl.c (facts), not seen running yet.
+// 0x9800000, these from 0x9801000). The two-mixer path: Linux dpu_hw_lm.c, dpu_hw_merge3d.c, dpu_hw_ctl.c (facts).
 //
 // The panel's own pipes, mixers, path and interfaces are only read. What is used here is taken from what no path of the controller names.
 #include "BaldurDpBoard.h"
@@ -18,7 +18,7 @@ struct Scan {
     static constexpr uint32_t kIntf = 0x18d000, kVig0 = 0x2b000, kFrameCount = kIntf + 0xac, kLineCount = kIntf + 0xb0, kStatus = 0x14, kStatusClear = 0x18;
     static constexpr uint32_t kIntfStatus = kIntf + 0x1c0, kIntfClear = kIntf + 0x1c8, kUnderrun = 1u << 24;
     static constexpr uint32_t kDmaFlush[4] = {11, 12, 24, 25}, kLmFlush[8] = {6, 7, 8, 9, 10, 20, 21, 27};
-    static constexpr uint8_t kZeroes[9] = {0x20, 0x24, 0x28, 0x40, 0x44, 0x50, 0x54, 0x58, 0x60};
+    static constexpr uint8_t kZeroes[8] = {0x24, 0x28, 0x40, 0x44, 0x50, 0x54, 0x58, 0x60};
 
     Window mdp, smmu, bank;
     Journal<140> found;
@@ -115,7 +115,7 @@ struct Scan {
     }
     void w(uint32_t at, uint32_t value) {found.put(mdp, at, value);}
 
-    void pipe(unsigned which, uint32_t w0, uint32_t h, uint32_t address, uint32_t stride, uint32_t danger)
+    void pipe(unsigned which, uint32_t x, uint32_t w0, uint32_t h, uint32_t address, uint32_t stride, uint32_t danger)
     {
         const uint32_t at = dmaAt(which), rec = at + 0x1000, size = h << 16 | w0;
         w(at + 0x10, 0);
@@ -126,12 +126,16 @@ struct Scan {
         w(rec + 0x14, size);
         w(rec + 0x18, 0);
         w(rec + 0x1c, size);
+        w(rec + 0x20, x);                                           // where in the whole picture, also for the right half (below)
         for (uint8_t z : kZeroes) w(rec + z, 0);
         w(rec + 0x4c, address);
         w(rec + 0x5c, stride);
         w(rec + 0x78, danger);
     }
-    void mixer(unsigned which, unsigned fromPipe, uint32_t w0, uint32_t h, bool right)
+    // The two mixers of a pair share one picture (source split): the right one takes what lies right of its partner's width. So the right pipe
+    // stands at x = half the width, and both pipes are named on both mixers (Linux dpu_crtc.c, DPU_MIXER_SOURCESPLIT). With the right pipe at
+    // x = 0 the right half stays black (seen on 2026-12-23).
+    void mixer(unsigned which, uint32_t fromPipes, uint32_t w0, uint32_t h, bool right)
     {
         const uint32_t at = lmAt(which);
         w(at, (mdp.get(at) & ~(1u << 31)) | (right ? 1u << 31 : 0));
@@ -140,7 +144,7 @@ struct Scan {
         w(at + 0x1c, 0);
         w(at + 0x20, 0);
         w(at + 0x40, 0x100);
-        w(at + 0x44, 0xc000 | fromPipe);
+        w(at + 0x44, fromPipes);
         w(at + 0x48, 0x03ff0000);
         for (unsigned stage = 1; stage <= 10; ++stage)
             if (mdp.get(at + 0x44 + stage * 0x30) != 0xc0c0) w(at + 0x44 + stage * 0x30, 0xc0c0);
@@ -155,9 +159,10 @@ struct Scan {
         width = m.w;
         underruns = 0;
         running = true;
+        const uint32_t both = (halves == 2 ? dma[1] : 0xc0u) << 8 | dma[0];
         for (unsigned i = 0; i < halves; ++i) {
-            pipe(dma[i], part, m.h, address + i * part * 4, stride, danger);
-            mixer(lm + i, dma[i], part, m.h, i == 1);
+            pipe(dma[i], i * part, part, m.h, address + i * part * 4, stride, danger);
+            mixer(lm + i, both, part, m.h, i == 1);
         }
         if (halves == 2) {
             w(kMerge + lm / 2 * 0x1000 + 4, 3);                     // side by side

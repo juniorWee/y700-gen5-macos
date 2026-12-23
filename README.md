@@ -53,7 +53,7 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 | AirDrop | Verified | Used by hand with a real device |
 | Memory | Verified | macOS gets 13 GB of 16 GB |
 | Restart into Android | Verified | File systems are written first. See the note on Android's start below |
-| External display (USB-C DisplayPort) | In progress | On the connector at the long edge. With a 4K monitor the link trains at 3840 x 2160 and 60 Hz and macOS sets up its desktop on it, but the monitor stayed black: our driver threw every picture away. The cause is found and changed, the next test will show |
+| External display (USB-C DisplayPort) | In progress | On the connector at the long edge. With a 4K monitor macOS's desktop appears at 3840 x 2160 and 60 Hz, so far only on its left half, and it went black after another resolution was chosen. Both causes are found and changed. Scaled sizes such as "looks like 2560 x 1440" with sharp text are new. The next test will show |
 | Processor idle states | Partly | One retention state below WFI. Runs without trouble; the power it saves is not measured yet, so it is off by default |
 | Apple Account | Verified | Signing in works, with password and verification code. macOS's account programs must not see a virtual machine for this (`vmm-hide`), and the serial numbers must be the tablet's own random ones |
 | Vibration | Verified | Two AW86937 motors; used by the on-screen keyboard, can be switched off in the Y700 menu |
@@ -67,14 +67,15 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 
 ### Known problems
 
-- After two macOS sessions Android stopped on its boot screen; one more restart cured it. The processor that looks after battery and USB-C keeps running through a restart and no longer answered. macOS now closes its connection to it before restarting. Android came up normally after the first session with that change, which is one test and no proof.
+- Android can stop on its boot screen when it is started with a USB hub on the connector at the short edge. It did so after four macOS sessions, each time with the same hub connected, and once a second restart did not help. The processor that looks after battery and USB-C answers for about three seconds and then no more, and Android waits for it. At least one start with the hub was normal, and so were more than 20 without it. **Unplug the hub before you restart into Android.** If it hangs, `adb` with root usually works already, and `tools/to-fastboot.sh` leads on to the next `fastboot boot`. macOS closes its connection to that processor before a restart, which was not enough.
+- `adb reboot bootloader` often ends in Android instead of fastboot. Before every restart Android tells the same processor that the system goes, and the power chips then lose their supply for a moment, together with the reason for the restart. `tools/to-fastboot.sh` restarts without that message and was in fastboot after 15 seconds at the first try.
 - A few apps may open by themselves after login.
 - The first start of an app is slow, because its graphics shaders are compiled then. Later starts take them from a cache, now also in sandboxed apps and System Settings pages.
 
 ### Next
 
 1. The GPU core sleeping between pictures: works in three tests, stays off until a longer one has passed.
-2. A picture on the USB-C monitor.
+2. A whole picture on the USB-C monitor, and other resolutions.
 3. Less heat: clocks of processor and GPU that follow the work.
 4. Cameras in macOS's apps, with colour and exposure done properly.
 5. Idle states of the processor, then real sleep.

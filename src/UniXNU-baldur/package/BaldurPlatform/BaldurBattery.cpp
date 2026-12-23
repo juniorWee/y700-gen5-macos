@@ -3,7 +3,7 @@
 // (Android's device tree: remoteproc-soccp@a3380000; pmic-glink with battery-charger on the GLINK channel PMIC_RTR_SOCCP_APPS).
 //
 // READ ONLY unless baldur-charge=2. The messages this file can build are "get battery property" (0x30), "get USB property" (0x32) and "tell me
-// about changes" (0x04), all to the battery manager (owner 32778), and with baldur-charge=2 the two of BaldurCharge.h, which set the charge limit
+// about changes" (0x04), with baldur-battery-ending=1 at the end "the system goes" (0x47), all to the battery manager (owner 32778), and with baldur-charge=2 the two of BaldurCharge.h, which set the charge limit
 // and nothing else. Nothing goes to UCSI (32779): voltages, currents and the USB-PD contract stay what the firmware makes of them. The DisplayPort driver (package/BaldurDp, baldur-dp=1 or 2) uses the same channel for
 // its owner, PAN (32780): its messages are passed on, unread, and its "tell me" and "understood" are sent for it.
 //
@@ -43,7 +43,7 @@ constexpr uint32_t kFifoBytes = 0x4000, kFatal = 1u << 0, kReady = 1u << 1, kPin
 const char kChannel[] = "PMIC_RTR_SOCCP_APPS";
 constexpr uint32_t kIntentBytes = 1024, kIntents = 4;
 
-constexpr uint32_t kOwner = 32778, kOwnerDisplayPort = 32780, kRequest = 1, kNotify = 2, kOpSubscribe = 0x04, kOpChanged = 0x07, kOpBattery = 0x30, kOpUsb = 0x32;
+constexpr uint32_t kOwner = 32778, kOwnerDisplayPort = 32780, kRequest = 1, kNotify = 2, kOpSubscribe = 0x04, kOpChanged = 0x07, kOpBattery = 0x30, kOpUsb = 0x32, kOpEnding = 0x47;
 constexpr uint32_t kAnswerMs = 1000, kRefreshMs = 20000, kOpenByMs = 5000, kSlowEvery = 10;
 
 enum Field : unsigned {
@@ -81,11 +81,13 @@ struct Battery {
     uint32_t lost;                                // requests without an answer in a row
     baldur_charge::Limiter limiter;
     baldur_charge::Request limitRequest;
-    bool limiting, undoing;                       // the request under way is the limiter's; macOS is about to go
+    bool limiting, undoing;
+    bool ending = false;             // the SOCCP has answered that the system goes                       // the request under way is the limiter's; macOS is about to go
     uint32_t limitFailures;
 };
 Battery *gBattery;
 int32_t gTemperature = -1000, gOnline = -1;
+uint32_t gEnding;                                 // baldur-battery-ending: tell the SOCCP that the system goes
 uint32_t gCharge;                                 // baldur-charge: 0 nothing, 1 look, 2 work
 uint32_t gAsked, gFallback;                       // from powerd or a test: percent, and powerd's policy bits << 8; from the boot argument
 uint32_t gHold;                                   // from Y700.app
@@ -299,6 +301,10 @@ void receive(void *, QcomGlinkChannel *, const uint8_t *data, uint32_t length)
     const uint32_t opcode = word(data + 8);
     if (opcode == kOpChanged) {
         b.changed = true;
+        return;
+    }
+    if (opcode == kOpEnding) {
+        b.ending = true;
         return;
     }
     if (opcode == kOpSubscribe) {
@@ -640,6 +646,18 @@ void linkThread(void *, wait_result_t)
                 }
                 BP_LOG("charge: limit taken back before the end: %u of 2 messages answered", taken);
             }
+            // What Android's driver says at every restart and power off (battery_chg_reboot_notify in qti_battery_charger.ko: a notice, 16 bytes).
+            // Only with baldur-battery-ending=1: after this notice the power chips lose their supply right behind the reset (UVLO, then SMPL starts,
+            // up to three times), after a reset without it they do not; the first restart of macOS that sent it ended in the charging screen.
+            const uint32_t ending[4] = {kOwner, kNotify, kOpEnding, 0};
+            const uint64_t toldAt = baldur_platform_ms();
+            int told = gEnding && b.up ? int(QcomGlinkAgain) : -1;
+            while (gEnding && b.up && !b.ending && baldur_platform_ms() - toldAt < 300) {
+                if (told == QcomGlinkAgain) told = qcom_glink_send(&b.glink, b.channel, ending, sizeof ending);
+                if (qcom_glink_poll(&b.glink) < 0 || (told != QcomGlinkAgain && told != QcomGlinkOk)) break;
+                IOSleep(5);
+            }
+            if (gEnding) BP_LOG("battery: the SOCCP was told that the system goes: %s", b.ending ? "answered" : told == QcomGlinkOk ? "sent, no answer" : "NOT sent");
             const uint64_t closing = baldur_platform_ms();
             int rc = QcomGlinkAgain;
             while (!qcom_glink_closed(b.channel) && baldur_platform_ms() - closing < 900) {
@@ -723,6 +741,7 @@ void baldur_platform_battery(uint32_t level)
     uint32_t charge = 0, limit = 0;
     (void)PE_parse_boot_argn("baldur-charge", &charge, sizeof charge);
     (void)PE_parse_boot_argn("baldur-charge-limit", &limit, sizeof limit);
+    (void)PE_parse_boot_argn("baldur-battery-ending", &gEnding, sizeof gEnding);
     if (there && level >= 2 && charge) {
         baldur_charge_early();                          // when package/BaldurDrivers has not done it
         __atomic_store_n(&gCharge, charge > 2 ? 2u : charge, __ATOMIC_RELEASE);

@@ -61,6 +61,7 @@ IOReturn sendAsync(io_user_reference_t *reference, IOReturn result, io_user_refe
 
 namespace {
 
+constexpr uint64_t kMostSource = 5120 * 2880;                       // the largest picture macOS may draw for the monitor: 2560x1440 with two pixels a point
 constexpr uint32_t kBgra = 0x42475241, kBgraPacked = 0x26424741, kHalf = 0x52476841;       // 'BGRA', '&BGA', 'RGhA'
 constexpr uint64_t kColorId = 100, kTimingId = 2000;
 constexpr unsigned kElementId = 16, kElementScore = 24, kHotPlugGate = 0x2108, kHotPlugState = 0x2380;
@@ -141,9 +142,13 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
 
     IOLock *lock;                                                   // the job
     Job job;
-    bool waiting, copying;                                          // a job waits; the thread has one
+    bool waiting, copying, held, drawing;                           // a job waits; the thread has one; no drawing now (a new mode); it draws
+    ModeList *modes;                                                // the monitor's, as told to macOS
     View view[kViews];                                              // copy thread only
     uint32_t viewClock, drawInto, frames, late, failed;
+    void *fit;                                                      // for pictures of another size; copy thread only
+    uint64_t fitTicks;
+    uint32_t fitted;
 
     // ---- the family's calls ------------------------------------------------------------------------------------------------------------
 public:
@@ -227,12 +232,22 @@ public:
     }
     IOReturn setDigitalOutMode(uint32_t color, uint32_t timing) override
     {
-        const uint32_t now = numberOf("DPTimingModeId");
+        const uint32_t now = numberOf("DPTimingModeId"), index = timing - uint32_t(kTimingId);
         if (color != kColorId || timing < kTimingId || timing >= kTimingId + kModes) return kIOReturnBadArgument;
-        if (plugged && timing != now) {
-            say("mode %u asked for", timing - uint32_t(kTimingId));
-            baldur_dp_request_mode(int(timing - kTimingId));        // comes back as an unplug and a plug with the new size
-        }
+        if (!plugged || timing == now) return kIOReturnSuccess;
+        if (!modes || index >= modes->count || modes->mode[index].refused) return kIOReturnBadArgument;
+        const Mode &m = modes->mode[index];
+        say("mode %u asked for: %ux%u", index, m.w, m.h);
+        IOLockLock(lock);
+        held = true;                                                // pictures wait until the monitor shows the new mode
+        IOLockUnlock(lock);
+        installBootDimensions(m.w, m.h);
+        interval = ticksOf(1000000000000ull / m.millihertz);
+        setProperty("DisplayWidth", uint64_t(m.w), 32);
+        setProperty("DisplayHeight", uint64_t(m.h), 32);
+        setProperty("DPTimingModeId", timing, 32);
+        (void)native_legacy_set_refresh_properties(this);
+        baldur_dp_request_mode(int(index));
         return kIOReturnSuccess;
     }
     // There is no hardware behind these; the picture is shown as macOS drew it. An error makes the window server ask again for ever.
@@ -409,7 +424,10 @@ public:
             uint64_t shownAt = 0;
             const bool there = self->plugged && j.request;
             const char *why = "there is no memory for it";
-            if (there && baldur_dp_frame(1)) shownAt = self->present(j, why);
+            if (there && baldur_dp_frame(1)) {
+                if (self->mayDraw(j, why)) shownAt = self->present(j, why);
+                self->drew();
+            }
             else IOSleep(16);                                       // nothing plugged in: at an even pace, or the window server spins
             if (there && !shownAt && self->plugged && self->failed++ < 6) say("a picture is not shown: %s", why);
             if (!self->plugged || !j.request) self->dropViews();
@@ -419,6 +437,33 @@ public:
             IOLockUnlock(self->lock);
             if (IOWorkLoop *loop = self->getWorkLoop()) loop->runAction(finishAction, self, const_cast<OriginalLegacySwapRequest *>(j.request), &shownAt);
         }
+    }
+    // Waits while the monitor changes its mode: macOS draws a still picture only once, so it must not be lost. Less than the family's five seconds.
+    bool mayDraw(const Job &j, const char *&why)
+    {
+        for (unsigned i = 0;; ++i) {
+            IOLockLock(lock);
+            const bool wait = held && plugged;
+            if (!wait) drawing = true;
+            IOLockUnlock(lock);
+            if (!wait) break;
+            if (i == 450) {
+                why = "the monitor takes too long for its new mode";
+                return false;
+            }
+            IOSleep(10);
+        }
+        uint32_t w = 0, h = 0;
+        getDisplayDimensions(&w, &h);
+        if (w == j.width && h == j.height) return true;
+        why = "it has the size before the change";
+        return false;
+    }
+    void drew()
+    {
+        IOLockLock(lock);
+        drawing = false;
+        IOLockUnlock(lock);
     }
     void dropViews()
     {
@@ -462,6 +507,25 @@ public:
         }
         if (late++ < 5) say("the GPU did not finish a picture in time");
     }
+    // A picture larger or smaller than the monitor ("looks like 2560x1440"), mixed from its neighbours; false: the plain way is used.
+    bool fits(const Job &j, uint8_t *frame, uint64_t stride, const uint8_t *from)
+    {
+        if (j.source[2] == j.target[2] && j.source[3] == j.target[3]) return false;
+        if (!fit) fit = IOMallocZeroData(baldur_dp_fit_bytes());
+        if (!fit) return false;
+        const uint64_t began = mach_absolute_time();
+        native_legacy_clear_margins(reinterpret_cast<uintptr_t>(frame), stride, j.width, j.height, j.target, 0xff000000u);
+        if (!baldur_dp_fit(fit, frame + j.target[1] * stride + j.target[0] * 4ull, stride, j.target[2], j.target[3], from + j.source[1] * j.stride + j.source[0] * 4ull, j.stride,
+                        j.source[2], j.source[3], &plugged))
+            return false;
+        fitTicks += mach_absolute_time() - began;
+        if (++fitted == 100) {
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(fitTicks, &ns);
+            say("%ux%u is fitted to %ux%u in %llu us", j.source[2], j.source[3], j.target[2], j.target[3], ns / 100000);
+        }
+        return true;
+    }
     uint64_t present(const Job &j, const char *&why)                        // when it was shown; 0: it was not, for this reason
     {
         uint8_t *frame = baldur_dp_frame(drawInto);
@@ -486,7 +550,8 @@ public:
                                j.target[2] == j.width && j.target[3] == j.height;
             if (whole)
                 for (uint32_t y = 0; y < j.height && plugged; ++y) memcpy(frame + y * stride, from + y * j.stride, stride);
-            else {
+            else if (!j.half && fits(j, frame, stride, from)) {
+            } else {
                 const uint8_t *table = j.half ? halfTable() : nullptr;
                 if ((j.half && !table) || !native_legacy_blit_scaled(frame, bytes, stride, j.width, j.height, from, used, j.stride, j.source, j.target, j.half, table, 0xff000000u)) {
                     why = "it cannot be scaled";
@@ -668,8 +733,8 @@ public:
              put(all, "PreciseAspectRatio", (uint64_t(native->w) << 16) / native->h) && put(all, "MaxHorizontalImageSize", uint64_t((wide + 5) / 10)) &&
              put(all, "MaxVerticalImageSize", uint64_t((high + 5) / 10)) && put(transport, "Upstream", "DisplayPort") && put(transport, "Downstream", "DisplayPort") &&
              put(source, "MaxSrcBufferWidth", 16384ull) && put(source, "MaxSrcBufferHeight", 16384ull) && put(source, "MaxSrcRectWidth", 8192ull) &&
-             put(source, "MaxSrcRectTotal", 0ull) && put(source, "IOMFBMaxCompressedSizeInBytes", 0ull) && put(source, "IOMFBCompressionSupport", 0ull) &&
-             put(source, "IOMFBAsyncRGBCompressionSupport", 0ull) && put(scaling, "RGBLayer_MinScaleFraction", 1ull) && put(scaling, "RGBLayer_MaxScale", 1ull);
+             put(source, "MaxSrcRectTotal", kMostSource) && put(source, "IOMFBMaxCompressedSizeInBytes", 0ull) && put(source, "IOMFBCompressionSupport", 0ull) &&
+             put(source, "IOMFBAsyncRGBCompressionSupport", 0ull) && put(scaling, "RGBLayer_MinScaleFraction", 2ull) && put(scaling, "RGBLayer_MaxScale", 2ull);      // BaldurDpFit.h
         ok = ok && setProperty("DisplayAttributes", all) && setProperty("Transport", transport) && setProperty("ColorElements", colors) && setProperty("TimingElements", timings) &&
              setProperty("PreferredTimingElements", first) && setProperty("IOMFBMaxSrcPixels", source) && setProperty("IOMFBScalingLimits", scaling);
         setProperty("DisplayWidth", uint64_t(now.w), 32);
@@ -740,11 +805,15 @@ public:
     static IOReturn plugAction(OSObject *owner, void *mode, void *, void *, void *)
     {
         BaldurDpDisplay *self = static_cast<BaldurDpDisplay *>(owner);
+        IOLockLock(self->lock);
+        self->held = false;
+        IOLockUnlock(self->lock);
         if (const Mode *m = static_cast<const Mode *>(mode)) {
             self->installBootDimensions(m->w, m->h);
             self->interval = ticksOf(1000000000000ull / m->millihertz);
             self->drawInto = 1;
-            self->frames = self->late = self->refused = self->lost = self->failed = 0;
+            self->frames = self->late = self->refused = self->lost = self->failed = self->fitted = 0;
+            self->fitTicks = 0;
             self->plugged = true;
         } else {
             self->plugged = false;
@@ -765,6 +834,9 @@ public:
         IOWorkLoop *loop = getWorkLoop();
         if (!loop || chosen >= list.count) return false;
         Mode mode = list.mode[chosen];
+        if (!modes) modes = static_cast<ModeList *>(IOMallocZeroData(sizeof(ModeList)));
+        if (!modes) return false;
+        memcpy(modes, &list, sizeof(ModeList));                     // unplugged here: nobody reads it
         loop->runAction(plugAction, this, &mode);
         (void)native_legacy_set_refresh_properties(this);
         if (!publish(list, chosen)) {
@@ -774,6 +846,28 @@ public:
         publishEdid(edid, bytes);
         loop->runAction(hotPlugAction, this, this);
         return true;
+    }
+    static IOReturn kickAction(OSObject *owner, void *, void *, void *, void *)
+    {
+        static_cast<BaldurDpDisplay *>(owner)->kickSwapQueue();
+        return kIOReturnSuccess;
+    }
+    void hold(bool on)
+    {
+        IOLockLock(lock);
+        held = on;
+        IOLockUnlock(lock);
+        if (!on) {
+            if (IOWorkLoop *loop = getWorkLoop()) loop->runAction(kickAction, this);
+            return;
+        }
+        for (unsigned i = 0; i < 1000; ++i) {                       // a picture under way
+            IOLockLock(lock);
+            const bool busy = drawing;
+            IOLockUnlock(lock);
+            if (!busy) break;
+            IOSleep(1);
+        }
     }
     void disconnect()
     {
@@ -948,6 +1042,10 @@ extern "C" bool baldur_dp_display_connect(const void *list, unsigned chosen, con
 {
     BaldurDpDisplay *display = __atomic_load_n(&gDisplay, __ATOMIC_ACQUIRE);
     return display && display->connect(*static_cast<const ModeList *>(list), chosen, edid, bytes);
+}
+extern "C" void baldur_dp_display_hold(bool on)
+{
+    if (BaldurDpDisplay *display = __atomic_load_n(&gDisplay, __ATOMIC_ACQUIRE)) display->hold(on);
 }
 extern "C" void baldur_dp_display_disconnect(void)
 {

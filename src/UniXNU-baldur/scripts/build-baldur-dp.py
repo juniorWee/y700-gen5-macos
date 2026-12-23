@@ -72,11 +72,13 @@ def main() -> None:
     flags = ["-Os", "-Dconstinit=", "-Wno-sign-conversion", "-Wno-shorten-64-to-32", "-Wno-missing-field-initializers", "-Wno-unused-function",
              "-Wno-unused-const-variable"]
     objects = []
-    for name in ("BaldurDp.cpp", "BaldurDpDisplay.cpp"):
+    for name in ("BaldurDp.cpp", "BaldurDpDisplay.cpp", "BaldurDpFit.cpp"):
         obj = output / (Path(name).stem + ".o")
         command = build_compile_cmd(record, source / name, obj, includes, flags)
         if name == "BaldurDpDisplay.cpp":  # as the panel's class
             command = ["--target=arm64e-apple-ios27.0" if part.startswith("--target=") else part for part in command]
+        if name == "BaldurDpFit.cpp":  # vector registers, as package/BaldurGopDisplay/PanelTurn.cpp
+            command = [part for part in command if part != "-mgeneral-regs-only"] + ["-O2"]
         result = subprocess.run(command, cwd=record["directory"], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         obj.with_suffix(".log").write_text(result.stdout)
         need(result.returncode == 0, f"{name} compile failed:\n{result.stdout[-8000:]}")

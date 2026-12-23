@@ -111,6 +111,21 @@ void disconnectDisplay(void *)
     baldur_dp_display_disconnect();
 }
 
+void holdDisplay(void *)
+{
+    IOLockLock(gShow);
+    gLive = false;
+    IOLockUnlock(gShow);
+    baldur_dp_display_hold(true);
+}
+void releaseDisplay(void *)
+{
+    IOLockLock(gShow);
+    gLive = true;
+    IOLockUnlock(gShow);
+    baldur_dp_display_hold(false);
+}
+
 void run(void *, wait_result_t)
 {
     if (!gEngine.link.open() || !gEngine.scan.open()) {
@@ -150,7 +165,7 @@ extern "C" void baldur_dp_start(void)
     if (!gShow) return;
     const uint32_t rate = argument("baldur-dp-rate", kRates), test = argument("baldur-dp-test", 0);
     gEngine.link.rateLimit = rate >= 1 && rate <= kRates ? rate : kRates;
-    gEngine.display = {nullptr, connectDisplay, disconnectDisplay, clearFrames};
+    gEngine.display = {nullptr, connectDisplay, disconnectDisplay, clearFrames, holdDisplay, releaseDisplay};
     gEngine.begin(&gPlug, gLevel, int(argument("baldur-dp-mode", 0)), !argument("baldur-dp-wide", 1), (test > 60 ? 60 : test) * 1000);
     __atomic_store_n(&gPlug.enabled, true, __ATOMIC_RELEASE);
     thread_t thread = nullptr;

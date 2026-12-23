@@ -15,6 +15,8 @@ struct Display {                                                    // who draws
     bool (*connect)(void *context, const ModeList &list, unsigned chosen, const uint8_t *edid, uint32_t edidBytes);    // may draw from now on
     void (*disconnect)(void *context);                              // when it returns, nobody draws any more
     bool (*clear)(void *context, const Mode &mode);                 // both frames black, or the test picture; false: no memory
+    void (*hold)(void *context);                                    // still connected, but when it returns nobody draws until release()
+    void (*release)(void *context);
 };
 
 struct Engine {
@@ -173,6 +175,30 @@ struct Engine {
         return frames && frames >= expected / 2 && late < 6;
     }
 
+    void shows(unsigned index)
+    {
+        chosen = index;
+        state = kShowing;
+        shownAt = dp_ms();
+        tellAt = shownAt + 1000;
+        nextAt = shownAt + 1000;
+    }
+    // Another mode, or the same one after a fault, while macOS keeps its display and only waits: told as an unplug and a plug, macOS would choose a
+    // mode again, and with a mode of the user's own the two never agree (2560x1440 and 3840x2160 in turn, on 2026-12-23).
+    bool inPlace(unsigned index)
+    {
+        if (!connected) return false;
+        display.hold(display.context);
+        link.idle();
+        scan.stop();
+        link.linkDown();                                            // Linux too trains again for every mode
+        if (gone() || !link.train() || !showMode(index)) return false;
+        shows(index);
+        display.release(display.context);
+        dp_log("mode %u is shown, macOS goes on", index);
+        return true;
+    }
+
     // The link is trained: the best mode that works, given to the display.
     bool picture(int wish)
     {
@@ -191,15 +217,13 @@ struct Engine {
                 return false;
             }
             if (showMode(unsigned(index))) {
-                chosen = unsigned(index);
                 if (gone()) return false;
+                chosen = unsigned(index);
+                __atomic_store_n(&wantedMode, -1, __ATOMIC_RELEASE);    // a wish from before this plug
                 if (!display.connect(display.context, list, chosen, link.edid, link.edidBytes)) {
                     dp_log("the display is not taken by macOS; the first picture stays");
                 } else connected = true;
-                state = kShowing;
-                shownAt = dp_ms();
-                tellAt = shownAt + 1000;
-                nextAt = shownAt + 1000;
+                shows(chosen);
                 return true;
             }
             pictureOff();
@@ -248,6 +272,8 @@ struct Engine {
     {
         dp_log("%s: the link is started again", why);
         if (++restarts > 5) return failed("holding the link");
+        if (inPlace(chosen)) return;
+        if (gone()) return failed("link");
         pictureOff();
         link.linkDown();
         const int wish = int(chosen);
@@ -271,10 +297,23 @@ struct Engine {
             if (!link.holds() && !gone()) return again("the monitor lost step");
         }
         const int wish = __atomic_exchange_n(&wantedMode, -1, __ATOMIC_ACQ_REL);
-        if (wish >= 0 && unsigned(wish) != chosen && unsigned(wish) < list.count && !list.mode[wish].refused) {
+        if (wish >= 0) {
+            const bool known = unsigned(wish) < list.count && !list.mode[wish].refused;
+            if (unsigned(wish) == chosen) {                         // there and back before this thread looked
+                if (connected) display.release(display.context);
+                return;
+            }
             dp_log("macOS asks for mode %d", wish);
+            if (known && inPlace(unsigned(wish))) return;
+            if (gone()) return failed("mode change");
+            const int then = connected ? -1 : wish;                 // no display of macOS's: nothing was tried yet
+            if (known && connected) {
+                list.mode[wish].refused |= kNoWorking;
+                dp_log("mode %d does not work", wish);
+            }
             pictureOff();
-            if (!picture(wish)) return failed("mode change");
+            link.linkDown();
+            if (!link.train() || !picture(then)) return failed("mode change");
             return;
         }
         const uint64_t t = dp_ms();

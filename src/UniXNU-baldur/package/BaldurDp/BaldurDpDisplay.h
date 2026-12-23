@@ -9,6 +9,11 @@ void baldur_dp_display_publish(void);                               // returns a
 bool baldur_dp_display_ready(void);
 bool baldur_dp_display_connect(const void *list, unsigned chosen, const uint8_t *edid, uint32_t edidBytes);     // list: ModeList
 void baldur_dp_display_disconnect(void);                            // nobody draws or changes the picture any more when it returns
+void baldur_dp_display_hold(bool on);                               // on: as above, but macOS keeps the display and waits
+// BaldurDpFit.cpp: a picture of another size, mixed from its neighbours. tables: baldur_dp_fit_bytes() of zeroes, kept between calls.
+uint32_t baldur_dp_fit_bytes(void);
+bool baldur_dp_fit(void *tables, uint8_t *to, uint64_t toStride, uint32_t toW, uint32_t toH, const uint8_t *from, uint64_t fromStride, uint32_t fromW, uint32_t fromH,
+                   const bool *going);
 // BaldurDp.cpp
 void baldur_dp_display_class(void);                                 // registers BaldurDpDisplay: its file's constructor, held back by the build script
 void baldur_dp_request_mode(int index);

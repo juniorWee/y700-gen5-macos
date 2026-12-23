@@ -46,7 +46,24 @@ stay as the firmware has them. Readings every 20 s and within about a second of 
 and the adapter. If the SOCCP falls silent, macOS keeps the last readings.
 
 Not covered: no shut-down of our own at an empty battery (the driver sets `AtCriticalLevel` at 2 %, what macOS makes of it is not known); charging
-cannot be controlled from macOS; Android's "the system restarts" notice to the charger firmware is not sent.
+cannot be controlled from macOS.
+
+Before a restart or shut-down the channel to the SOCCP is closed. Android's `battery_chg_reboot_notify` also tells it that the system goes (owner 32778,
+notice 0x47, 16 bytes); here only with `baldur-battery-ending=1`, because that notice does harm. The power chips keep a log of their own
+(`/sys/kernel/debug/ipc_logging/pmic_pon/log` in Android, debugfs has to be mounted). After an ordinary restart of Android, which sends the notice, it
+shows: hard reset, start, then up to three times `FAULT ... UVLO` and a start by `SMPL` (the supply was gone for a moment). After a reset without the
+notice (`echo b > /proc/sysrq-trigger`): hard reset, start, nothing else. Seen on 2026-12-23 after all three ordinary restarts looked at, and not after the one without. Two things follow:
+
+- `adb reboot bootloader` often ends in Android: the restart reason is lost together with the supply. `tools/to-fastboot.sh` writes the reason where
+  Android's driver does and resets without the notice; it was in fastboot after 15 s, at the first try.
+- The one restart of macOS that sent the notice (test 52) ended in Android's charging screen, where only the power key helps. We
+  had not seen that after a restart of macOS before. That the notice was the cause is likely, not proved.
+
+**Android hanging at its logo afterwards** (tests 26, 27, 49, 50): the SOCCP answers Android for about three seconds after the start, then no more; the
+battery, thermal and health services, UCSI and the QRTR name service wait for it, and SurfaceFlinger waits for them. In all four a USB hub was
+connected at the short edge; without it (more than 20 starts) it never happened; once (test 33) the hub was there and Android started. After test 50 the
+second start hung too, so a restart alone is no cure. Not known: whether Android does the same with the hub when no macOS ran before.
+`tools/android-stuck.sh` saves who waits for whom.
 
 **One owner:** a second driver that attaches to the SOCCP's GLINK edge (UCSI, USB-PD) would break both. It has to go through this one.
 

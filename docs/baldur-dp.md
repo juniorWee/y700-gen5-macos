@@ -1,10 +1,20 @@
 # baldur-dp: a monitor on the Y700 Gen 5 under macOS
 
-Status 2026-12-23: with a 4K monitor (Xiaomi Mi 27 NU) on a USB-C cable the link trains at once (four lanes), 3840 x 2160 at 60 Hz runs without an
-underrun, macOS lists the monitor and lays its desktop out on it, but the monitor **stayed black**. The driver threw every picture away: it asked a
-queued request about its layer masks a second time, and by then Apple's display family had marked every layer whose surface was ready in the second mask
-(26C5035r, 0xfffffe000ac2b640), which looks like "nothing to show". Changed, not tried again yet. Every picture that is not shown now leaves its reason in
-the log ("a queued picture is not shown", "a picture is not shown"). The monitor goes away once about three seconds after it is plugged in and comes back; it does the same on a Mac.
+Status 2026-12-23: with a 4K monitor (Xiaomi Mi 27 NU) on a USB-C cable the link trains at once (four lanes) and macOS's desktop appears at
+3840 x 2160, 60 Hz, as 1920 x 1080 with two pixels a point. Two faults were seen on it and are changed, the changes not tried on the monitor yet:
+
+- **Only the left half was there.** Over 2560 wide the picture is drawn by two pipes on a pair of mixers. The mixers of a pair share one picture
+  (source split): the right pipe has to stand at x = half the width, and both mixers have to name both pipes. Ours stood at x = 0.
+- **Black after choosing another resolution**, also after plugging in again. The change was told to macOS as an unplug and a plug. macOS then sets its own
+  first choice, applies the user's choice, sees the next plug, and so on: 3840 x 2160 and 2560 x 1440 in turn, every 0.7 s. The mode is now changed in
+  place: macOS keeps the display, the link is trained again, and pictures wait (up to 4.5 s) until the monitor shows the new mode.
+
+The monitor goes away once about three seconds after it is plugged in and comes back; it does the same on a Mac.
+
+**Sizes between the monitor's own** (new, not tried yet): macOS may draw up to 5120 x 2880 for the monitor, half to twice the mode's size, so that a 4K
+monitor can also "look like" 2560 x 1440 with two pixels a point. `BaldurDpFit.h` mixes every pixel from its four neighbours, on the processor with
+vector registers: 8.6 ms for 5120 x 2880 to 3840 x 2160 on an M3, the tablet's own time is logged after 100 pictures (`is fitted to`). The plain
+2560 x 1440 with one pixel a point is still there; the monitor scales it up itself and it looks soft.
 
 Package `package/BaldurDp`, archive `libBaldurDp.a`, build `scripts/build-baldur-dp.py`. Firmware: none. User space: nothing to install.
 `baldur-dp` is 0 unless a boot argument says otherwise.
@@ -87,7 +97,6 @@ MiaM1ku's `DpPort.h` for this tablet also names the WCD939x. The device tree and
 
 - HBR3 needs the display rail high. The panel driver raises it; that this is enough is an assumption.
 - There is no vote for memory bandwidth. The underrun counter tells whether one is needed.
-- Two mixers and two pixels a clock (over 2560 wide or 300 MHz, so 4K60) have not run under macOS on this chip.
 - At 4K60 the copy moves 2 GB/s with the CPU.
 - The external display borrows a function of Apple's at a fixed address (`hotPlug_notify`, 26C5035r only). Its first instruction is checked first.
 - Whether the tablet gives 5 V to an adapter without its own power under macOS.

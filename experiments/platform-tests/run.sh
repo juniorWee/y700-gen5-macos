@@ -26,3 +26,4 @@ case "${1:-all}" in buttons|all) [ -f $H/buttons_test.cpp ] && c++ -std=c++20 $C
 case "${1:-all}" in poweroff|all) [ -f $H/poweroff_test.cpp ] && c++ -std=c++20 $CF $H/hostkit.cpp $H/poweroff_test.cpp $B/BaldurPowerOff.cpp -o $B/poweroff;; esac
 for t in battery buttons poweroff; do [ ! -x $B/$t ] || { echo "== $t"; $B/$t | tail -1; }; done
 [ ! -x $B/buttons ] || for t in level1 wrongblock stuck pinused noclass; do $B/buttons $t | tail -1; done
+[ ! -x $B/battery ] || for t in stays late fresh nopong refused small tiny silent dies garbage crashed deaf mute; do $B/battery $t | tail -1; done

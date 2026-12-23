@@ -21,7 +21,7 @@ If you repeat it, please tell us how it went, also when it fails: [CONTRIBUTING.
   data.
 - `fastboot boot` starts an image from memory, so a bad image is gone after a restart. **Never flash** one of the images made here. Never write
   `efisp`, `abl` or `xbl` by hand, never relock the bootloader.
-- After two macOS sessions Android stopped on its boot screen; one more restart cured it (README, Known problems).
+- Unplug a USB hub from the short edge before you restart into Android: with one connected Android can stop on its boot screen (README, Known problems).
 - Read Apple's licence and your local law yourself. The finished image contains Apple's, Lenovo's and Qualcomm's files, your tablet's calibration and
   perhaps your password: never pass it on.
 
@@ -247,8 +247,9 @@ After a change of `board.toml` alone, `bash tools/build-m3-payload.sh logs/build
 
     bash tools/boot-image.sh images/NAME.img
 
-The script restarts the tablet into fastboot and sends the image; nothing is flashed. By hand: `adb reboot bootloader`, then `fastboot boot
-images/NAME.img`. After Lenovo's logo comes UniXNU's menu for three seconds (the buttons do nothing there), then the kernel's text, then the desktop.
+The script restarts the tablet into fastboot (`tools/to-fastboot.sh`) and sends the image; nothing is flashed. By hand: `adb reboot bootloader`, then
+`fastboot boot images/NAME.img`. If `adb reboot bootloader` ends in Android again, that is a known fault of the ordinary restart (`docs/baldur-platform.md`);
+the script goes round it. After Lenovo's logo comes UniXNU's menu for three seconds (the buttons do nothing there), then the kernel's text, then the desktop.
 The first start of each app is slow, because its graphics programs are compiled then.
 
 Start the image with `data-reset=1` once, restart from macOS's own window (hold the power key for a second and a quarter), take `data-reset=1` out,
@@ -276,7 +277,8 @@ perhaps files of yours: read it before you show it to anybody.
 
 1. Wait two minutes: the drivers limit how long they wait for hardware, and the reason then stands in the log.
 2. Hold the power key until the tablet restarts. The next start is Android. What macOS had not written yet is lost.
-3. Android stays on its boot screen: hold the power key once more.
+3. Android stays on its boot screen: unplug a USB hub from the short edge, hold the power key once more. The log can be read before Android has finished
+   starting, as soon as `adb shell su -c id` answers.
 4. Read the log. The last `BALDUR` line usually names the driver.
 5. Set that driver to 0 in `baldur-boot-args`, run `tools/build-m3-payload.sh`, try again.
 6. The clock chip has started at zero again: step 10 before the next build.
