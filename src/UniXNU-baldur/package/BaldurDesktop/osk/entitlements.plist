@@ -4,6 +4,8 @@
 <dict>
 	<key>com.apple.private.accessibility.visuals</key>
 	<true/>
+	<key>com.apple.private.hid.client.event-dispatch</key>
+	<true/>
 	<key>com.apple.private.tcc.allow</key>
 	<array>
 		<string>kTCCServiceAccessibility</string>

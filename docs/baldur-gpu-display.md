@@ -54,6 +54,17 @@ tablet since 5a3b1bf; here `patches/nm/0006-windowserver-triple-buffering.patch`
 `notifyutil -s org.baldur.triple 1 -p org.baldur.triple`, and 0 for off. A lab image with `baldur-pace=1` measures the buttons and the change to full screen both ways
 (smooth-triple.txt and full-triple.txt beside smooth.txt and full.txt).
 
+## Slow pages in System Settings
+
+Opening Displays kept that page's main thread waiting 0.8 to 2 s for one thing, a small picture of the wallpaper (logs lab49 to lab52). The default wallpaper of
+macOS 27 is HEVC 4:4:4 in 40 tiles of 512 x 512. Qualcomm's decoder has no 4:4:4, so Apple's software decoder does it, about 33 ms a tile, with one GPU step for
+each. An M3 needs about 2.4 ms a tile on its processors. Looking up shaders in the cache is not the cause (0.03 to 0.3 ms each on a Mac), nor are the GPU's commits
+(0.07 ms on average on the tablet).
+
+`/private/var/ngpu/bin/baldur-steps --picture FILE` and `--gpu` time the steps one by one: the picture as the page makes it, an empty GPU command after pauses of
+0 to 250 ms, a copy into a shared picture and reading it back, and a Core Image step with and without a new context. The lab images run it (steps.txt, and
+steps-samples.txt.gz with what the threads were doing). **No numbers from the tablet yet.**
+
 ## WindowServer waits for the display
 
 WindowServer looks for displays once, 0.1 s after its start. When the display driver was not registered by then, macOS drew on a virtual display and the

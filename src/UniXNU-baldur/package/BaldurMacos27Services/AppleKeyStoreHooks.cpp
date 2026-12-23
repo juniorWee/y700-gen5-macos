@@ -49,6 +49,16 @@ int native_aks_soft_screen_lock(void)
     return 1;
 }
 
+/*
+ * baldur-securetoken=1 (baldur-boot-args): the key store makes and checks a user's SecureToken in software (selectors 74-78, 84, 85), which
+ * "Open Anyway" in Privacy & Security needs. Absent or anything else: these selectors are unsupported, as before.
+ */
+int native_aks_secure_token_enabled(void)
+{
+    unsigned v = 0;
+    return PE_parse_boot_argn("baldur-securetoken", &v, sizeof(v)) && v == 1;
+}
+
 void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_t scalar_in0, int32_t result)
 {
     (void)selector;

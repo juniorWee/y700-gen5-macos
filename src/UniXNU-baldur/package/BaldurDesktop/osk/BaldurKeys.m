@@ -2,6 +2,7 @@
 // See BaldurKeys.h. Colours and proportions were measured from the keyboards of iPadOS 27 and iOS 27; everything is drawn here, in the text
 // system's fonts and SF Symbols, at the display's own resolution. Keys, places and fingers: BaldurKeyBoard.h. Pinyin: BaldurPinyin.h.
 #import "BaldurKeys.h"
+#import "BaldurLock.h"
 #import "BaldurPinyin.h"
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
@@ -55,9 +56,17 @@ static OskHand gHand = {.handler = typed};
 
 // What reaches outside this file; the tests put their own in.
 static void postEvent(CGEventRef event) { CGEventPost(kCGHIDEventTap, event); }
-static void order(bool in) { if (in) [gPanel orderFrontRegardless]; else [gPanel orderOut:nil]; }
+static void order(bool in) {
+    static bool raised;
+    if (in) [gPanel orderFrontRegardless]; else [gPanel orderOut:nil];
+    if (in ? baldurLocked() : raised) {
+        const bool done = baldurLockRaise(gPanel, in);
+        if (!done) gLog("lock screen: the keyboard cannot be shown above it");
+        raised = done && in;
+    }
+}
 static void asciiLayout(bool on);
-static bool secureInput(void) { return IsSecureEventInputEnabled(); }
+static bool secureInput(void) { return baldurLocked() || IsSecureEventInputEnabled(); }
 static NSRect screenArea(bool all) { NSScreen *s = NSScreen.screens.firstObject; return all ? s.frame : s.visibleFrame; }
 // A click of the tablet's motors (package/BaldurHaptics), 1 for a key, 2 for a long press: one call into the kernel that only leaves a note.
 static void click(int kind) {
@@ -77,7 +86,9 @@ static struct {
     bool (*secret)(void);
     NSRect (*screen)(bool all);     // else without the menu bar and the Dock
     void (*click)(int kind);        // NULL in the tests
-} gSystem = {postEvent, order, asciiLayout, secureInput, screenArea, click};
+    bool (*locked)(void);           // on the lock screen: English, floating between the clock and the password, and typed by another way
+    bool (*key)(uint16_t code, unsigned mods);
+} gSystem = {postEvent, order, asciiLayout, secureInput, screenArea, click, baldurLocked, baldurLockKey};
 static void feel(int kind) { if (gSystem.click) gSystem.click(kind); }
 static bool dockedAtTop(void) { return NSMinY(gPanel.frame) > NSMidY(gSystem.screen(true)); }
 static double fromTop(double y) { return NSMaxY(gSystem.screen(true)) - y; }
@@ -103,6 +114,7 @@ static CGEventFlags flags(unsigned mods) {
     return all;
 }
 static void stroke(uint16_t code, unsigned mods, const unichar *text, NSUInteger length) {      // any thread
+    if (gSystem.locked() && gSystem.key(code, mods)) return;
     for (int down = 1; down >= 0; --down) {
         CGEventRef event = CGEventCreateKeyboardEvent(eventSource(), code, down);
         if (!event) return;
@@ -121,6 +133,7 @@ static void sendText(NSString *text) {      // any thread
         bool shift = false;
         NSUInteger n = 1;
         if (!osk_ascii(first, &code, &shift)) {         // not on a key: up to 20 units in one event, whole characters only
+            if (gSystem.locked()) { ++at; continue; }       // there are only real keys
             n = MIN(20u, text.length - at);
             if (at + n < text.length) {
                 const NSRange last = [text rangeOfComposedCharacterSequenceAtIndex:at + n];
@@ -146,6 +159,7 @@ static void modifierChanged(void *context, OskMod m, bool on) {
         return;
     }
     for (int i = gBoard.keys; i < gBoard.count; ++i) if (gBoard.key[i].kind == OskModifier) show(i);
+    if (gSystem.locked()) return;       // it goes in with the key
     const CGEventFlags now = flags(osk_mods(gMods) & ~(1u << OskShift));
     emit(^{
         CGEventRef event = CGEventCreateKeyboardEvent(eventSource(), code[m], on);
@@ -254,7 +268,7 @@ static void drawKey(int i) {
     if (lit) fill(r, 10, shade(0x007aff, 0x0a84ff));
     else if (!k->bar) fill(r, 11, shade(0xffffff, 0x444444));
     if (gCursor) return;            // the space bar moves the cursor: the letters step back, as on iOS
-    NSColor *color = lit ? NSColor.whiteColor : idle || (k->kind == OskGlobe && gSecret) ? faint() : ink();
+    NSColor *color = lit ? NSColor.whiteColor : idle || (k->kind == OskGlobe && gSecret) || (k->kind == OskFloat && gSystem.locked()) ? faint() : ink();
     if (s && s->locked && k->bar) fill(NSMakeRect(x - 7, NSMaxY(r) - 6, 14, 2.5), 1.2, color);
 
     if (k->kind == OskSpace) {
@@ -538,7 +552,7 @@ static NSRect roomFor(NSSize size) {        // where the lower left corner of a 
 static void keep(void) {
     const int n = sizeNow();
     [gStore setDouble:gScale[n] forKey:kSize[n].kept];
-    if (!gBoard.block) return;
+    if (!gBoard.block || gSystem.locked()) return;
     const NSRect r = gPanel.frame, where = roomFor(r.size);
     if (where.size.width <= 0 || where.size.height <= 0) return;
     [gStore setObject:@[@(fmin(fmax((NSMinX(r) - NSMinX(where)) / where.size.width, 0), 1)), @(fmin(fmax((NSMinY(r) - NSMinY(where)) / where.size.height, 0), 1))]
@@ -560,6 +574,8 @@ static void place(void) {
             r.origin = spots[i];
             if (!gHasField || !NSPointInRect(field, NSInsetRect(r, -24 * gUnit, -24 * gUnit))) break;
         }
+        // The lock screen has the password in the middle, near the lower edge, and the clock near the upper one.
+        if (gSystem.locked()) r.origin = NSMakePoint(middle, fmin(NSMinY(all) + fmax(225, 0.26 * all.size.height), high));
     } else if (gTop) r.origin.y = NSMaxY(room) - size.height;
     gPanel.hasShadow = gBoard.block;
     [gPanel setFrame:NSIntegralRect(r) display:NO];
@@ -597,7 +613,7 @@ static void arrange(void) {                         // where the candidates are
 static void refresh(void) {         // after anything the mode depends on
     OskMode m = {.chinese = gChinese && gPinyin.usable && !gSecret, .page = gMode.page, .composing = gReading != nil};
     m.nine = m.chinese && gNine;
-    m.floating = gFloating && !m.nine;
+    m.floating = (gFloating || gSystem.locked()) && !m.nine;
     if (!m.chinese) m.composing = false;
     if (!m.composing) gExpanded = false;
     const bool resize = m.nine != gMode.nine || m.floating != gMode.floating;
@@ -748,6 +764,7 @@ static void typed(void *context, int f, int key, OskEvent event) {
             else applePinyin();
             break;
         case OskFloat:
+            if (gSystem.locked()) break;
             gFloating = !gMode.floating;
             [gStore setBool:gFloating forKey:@"Floating"];
             gTop = false;

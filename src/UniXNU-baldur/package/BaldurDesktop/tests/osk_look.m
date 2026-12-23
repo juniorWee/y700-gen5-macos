@@ -2,11 +2,11 @@
 // The keyboard itself with fingers played to it: what it would send is written down instead, no window is shown, no input source, setting or
 // dictionary of this Mac is touched. Then its pictures, as they are on the tablet's 3040 x 1904 pixels.
 //   xcrun clang -fobjc-arc -Wall -Wextra -I package/BaldurDesktop/osk package/BaldurDesktop/tests/osk_look.m package/BaldurDesktop/osk/BaldurPinyin.m
-//       -framework AppKit -framework Carbon -framework QuartzCore -framework IOKit -o /tmp/osk_look && /tmp/osk_look $(mktemp -d) PICTURES
+//       package/BaldurDesktop/osk/BaldurLock.m -framework AppKit -framework Carbon -framework QuartzCore -framework IOKit -o /tmp/osk_look && /tmp/osk_look $(mktemp -d) PICTURES
 #import "BaldurKeys.m"
 
 static NSMutableString *sent;
-static bool secretNow, visible;
+static bool secretNow, lockedNow, visible;
 static int failures;
 static NSRect screenAll;
 
@@ -33,7 +33,13 @@ static void record(CGEventRef e) {
 }
 static void recordOrder(bool in) { visible = in; }
 static void noLayout(bool on) { (void)on; }
-static bool secret(void) { return secretNow; }
+static bool secret(void) { return secretNow || lockedNow; }
+static bool isLocked(void) { return lockedNow; }
+static bool lockKey(uint16_t code, unsigned mods) {     // as the lock screen gets it: usages of a keyboard
+    const uint32_t usage = baldur_lock_usage(code);
+    @synchronized(sent) { [sent appendFormat:@"%s%s%02x ", mods & 1u << OskShift ? "+" : "", mods & 1u << OskCommand ? "@" : "", usage]; }
+    return usage != 0;
+}
 static int clicks;
 static void countClick(int kind) { (void)kind; ++clicks; }
 static void nothing(const char *format, ...) { (void)format; }
@@ -129,6 +135,35 @@ static void sizes(void) {           // dragged higher and lower, floating, moved
     language(false, false); baldurKeysHide(); expect("nothing else sent", @""); check("quiet after all that", quiet());
 }
 
+static void lockScreen(void) {
+    language(true, true);
+    lockedNow = true;
+    baldurKeysShow(CGPointZero, false);
+    const NSRect r = gPanel.frame;
+    check("lock screen: floating, English", gMode.floating && !gMode.chinese && !gMode.nine);
+    check("above the password, below the clock", NSMinY(r) >= 225 && NSMaxY(r) <= screenAll.size.height - 25 && near(NSMidX(r), NSMidX(screenAll), 1));
+    printf("     its place: %.0f to %.0f of %.0f points from below\n", NSMinY(r), NSMaxY(r), screenAll.size.height);
+    type("az"); tap(find(OskModifier, NULL, OskShift)); type("q"); page(OskNumbers); type("10"); tap(find(OskText, "@", 0)); page(OskLetters);
+    tap(find(OskSpace, NULL, -1)); tap(find(OskDelete, NULL, -1)); tap(find(OskReturn, NULL, -1));
+    expect("lock screen: a z Q 1 0 @ space delete return", @"04 1d +14 1e 27 +1f 2c 2a 28 ");
+    tap(find(OskModifier, NULL, OskCommand)); type("a"); expect("with Command", @"@04 ");
+    sendText(@"é中😀b"); expect("what is on no key is left out", @"05 ");
+    tap(find(OskFloat, NULL, -1)); tap(find(OskGlobe, NULL, -1)); check("stays as it is", gMode.floating && !gMode.chinese);
+    baldurKeysHide();
+    lockedNow = false;
+    language(true, false);
+    baldurKeysShow(CGPointZero, false);
+    check("unlocked: as before", !gMode.floating && gMode.chinese && !gBoard.block);
+    baldurKeysHide();
+    for (unichar c = 0x20; c < 0x7f; ++c) {     // every character of a password can be typed there
+        uint16_t code = 0;
+        bool shift = false;
+        if (!osk_ascii(c, &code, &shift) || !baldur_lock_usage(code)) { ++failures; printf("FAIL no usage for %c\n", c); }
+    }
+    settle();
+    @synchronized(sent) { [sent setString:@""]; }
+}
+
 static void play(void) {
     baldurKeysShow(CGPointMake(700, 200), true);
     check("shown at the bottom", visible && baldurKeysShown() && !dockedAtTop());
@@ -185,6 +220,7 @@ static void play(void) {
     baldurKeysShow(CGPointMake(700, 800), true); check("a field at the bottom: still at the bottom", !dockedAtTop()); { double top; const CGRect f = baldurKeysFrame(&top); check("its frame from the top", fabs(CGRectGetMaxY(f) - NSHeight(screen(true))) < 2 && top >= 0 && top < 60); } baldurKeysToTop(); check("moved to the top edge", dockedAtTop() && NSContainsRect(screen(false), gPanel.frame)); type("nihao"); settle(); baldurKeysHide(); expect("hidden while composing", @"");
     settle();
     sizes();
+    lockScreen();
     baldurKeysShow(CGPointZero, false); settle(); check("starts empty", !gReading && !gMode.composing); baldurKeysHide(); check("quiet", quiet());
 }
 
@@ -230,6 +266,7 @@ static void pictures(NSString *folder) {
             if (s != 1) {
                 gScale[Docked] = 0.65; place(); take(@"26-small"); gScale[Docked] = 1; place();
                 language(false, false); take(@"26-english");
+                lockedNow = true; checkSecret(); refresh(); place(); take(@"lock"); lockedNow = false; checkSecret(); refresh(); place();
                 page(OskNumbers); take(@"26-english-123"); page(OskSymbols); take(@"26-english-symbols"); page(OskLetters);
                 tap(find(OskModifier, NULL, OskShift)); tap(find(OskModifier, NULL, OskCommand)); take(@"26-english-shift"); tap(find(OskModifier, NULL, OskCommand)); tap(find(OskModifier, NULL, OskShift)); release();
                 language(true, false); page(OskNumbers); take(@"26-pinyin-123"); page(OskSymbols); take(@"26-pinyin-symbols"); page(OskLetters);
@@ -252,7 +289,7 @@ int main(int argc, char **argv) {
         NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
         setvbuf(stdout, NULL, _IOLBF, 0);
         sent = [NSMutableString string];
-        gSystem = (__typeof__(gSystem)){record, recordOrder, noLayout, secret, screen, countClick};
+        gSystem = (__typeof__(gSystem)){record, recordOrder, noLayout, secret, screen, countClick, isLocked, lockKey};
         screenAll = NSMakeRect(0, 0, 1520, 952);
         gPinyin = [[BaldurPinyin alloc] initWithFolder:[NSURL fileURLWithPath:@(argv[1]) isDirectory:YES] learning:NO send:^(NSString *s) { sendText(s); } changed:^(BaldurReading *r) { reading(r); }];
         makePanel();

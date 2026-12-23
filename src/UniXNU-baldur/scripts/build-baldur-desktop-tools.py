@@ -44,10 +44,12 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     build([SOURCE / 'rotate/baldur-rotated.m'], out / 'bin/baldur-rotated', 'org.baldur.rotated',
           ('Foundation', 'CoreFoundation', 'CoreGraphics', 'IOKit'))
-    build([SOURCE / 'osk' / name for name in ('baldur-osk.m', 'BaldurKeys.m', 'BaldurPinyin.m', 'BaldurRoom.m')], out / 'bin/baldur-osk', 'org.baldur.osk',
+    build([SOURCE / 'osk' / name for name in ('baldur-osk.m', 'BaldurKeys.m', 'BaldurLock.m', 'BaldurPinyin.m', 'BaldurRoom.m')], out / 'bin/baldur-osk', 'org.baldur.osk',
           ('Foundation', 'CoreFoundation', 'IOKit', 'AppKit', 'ApplicationServices', 'Carbon', 'QuartzCore'),
           (f'-I{SOURCE / "osk"}',), SOURCE / 'osk/entitlements.plist')
     build([SOURCE / 'pace/baldur-smooth.m'], out / 'bin/baldur-smooth', 'org.baldur.smooth', ('AppKit', 'Foundation', 'CoreGraphics'))
+    build([SOURCE / 'pace/baldur-steps.m'], out / 'bin/baldur-steps', 'org.baldur.steps',
+          ('Foundation', 'Metal', 'CoreImage', 'CoreVideo', 'IOSurface', 'ImageIO', 'CoreGraphics'))
     build([SOURCE / 'gl/baldur-gl-test.c'], out / 'bin/baldur-gl-test', 'org.baldur.gl-test', ('OpenGL', 'IOSurface', 'IOKit', 'CoreFoundation'))
     build([SOURCE / 'gl/baldur-gl-window.m'], out / 'bin/baldur-gl-window', 'org.baldur.gl-window', ('AppKit', 'Foundation', 'OpenGL'))
     build([SOURCE / 'memory/baldur-membench.c'], out / 'bin/baldur-membench', 'org.baldur.membench', ())

@@ -3,10 +3,11 @@
 // default: part of this process, so it is there at once) or macOS's Accessibility Keyboard, a program that starts anew each time.
 // Runs in the Aqua session via /Library/LaunchAgents/org.baldur.osk.plist, only when the Adreno draws the desktop. The keyboard follows the
 // finger: a tap into a text field shows it, a tap out of one hides it (BaldurOskFocus.h). Where macOS does not let this tool see the focused
-// element, the keyboard comes once, some time after login. It stays away while a hardware keyboard is attached. The Y700 menu shows or hides
-// it at any time (Darwin notification org.baldur.osk.toggle), can switch the automatic part off and chooses between the two keyboards.
+// element, the keyboard comes once, some time after login. On the lock screen any tap shows it (BaldurLock.h). It stays away while a hardware
+// keyboard is attached. The Y700 menu shows or hides it at any time (Darwin notification org.baldur.osk.toggle), can switch the automatic part
+// off and chooses between the two keyboards.
 // Requires entitlements: com.apple.private.accessibility.visuals, and com.apple.private.tcc.allow for Accessibility, ListenEvent (the touch
-// screen's reports) and PostEvent (what is typed).
+// screen's reports) and PostEvent (what is typed); com.apple.private.hid.client.event-dispatch, to type on the lock screen.
 //
 // CLI:
 //   baldur-osk --probe | --once | --show | --hide | --toggle | --auto on|off | --keyboard own|apple [--stderr]
@@ -31,6 +32,7 @@
 #include <string.h>
 #include <unistd.h>
 #import "BaldurKeys.h"
+#import "BaldurLock.h"
 #include "BaldurOskFocus.h"
 #include "BaldurOskPolicy.h"
 #include "BaldurRoom.h"
@@ -42,6 +44,7 @@
 #define SHOW_NOTIFY APP_ID ".show"
 #define HIDE_NOTIFY APP_ID ".hide"
 #define ROOM_NOTIFY APP_ID ".room-test"
+#define LOCK_NOTIFY APP_ID ".lock-test"
 #define UA_DOMAIN CFSTR("com.apple.universalaccess")
 #define UA_CHANGED CFSTR("UniversalAccessDomainAssistiveControlSettingsDidChangeNotification")
 
@@ -585,6 +588,12 @@ static void touchReport(void *context, IOReturn result, void *sender, IOHIDRepor
     }
     switch (event) {
         case OskTouchTap: {
+            if (baldurLocked()) {       // nobody to ask for the focus: any tap wants to unlock
+                if (gApple || gOnKeyboard || gExternalCount || keyboardShown()) break;
+                setKeyboard(true, NULL);
+                note("lock screen: tap -> SHOW");
+                break;
+            }
             if (!gFollow || gOnKeyboard || gExternalCount || !readAutoShowPref()) break;
             const unsigned tap = __atomic_add_fetch(&gTap, 1, __ATOMIC_RELAXED);
             const CGPoint p = desktopPoint(gTouch.x, gTouch.y);
@@ -642,6 +651,25 @@ static void byHand(bool show) {         // it stays that way until the user or a
     setKeyboard(show, NULL);
     if (show) makeRoomForFocus();
     note("by hand -> %s", show ? "SHOW" : "HIDE");
+}
+
+static void later(double seconds, dispatch_block_t then) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), then); }
+// For a test without hands: notifyutil -p org.baldur.osk.lock-test. Locks the screen, shows the keyboard on it, types three letters and takes them
+// back a good minute later: three dots in the password's field mean that typing works. The screen stays locked.
+static void lockTest(void) {
+    if (gApple) return;
+    note("lock test: asked for the lock screen: %d", baldurLockNow());
+    later(8, ^{
+        note("lock test: locked %d", baldurLocked());
+        if (!baldurLocked()) return;
+        setKeyboard(true, NULL);
+        later(2, ^{
+            bool sent = true;
+            for (int i = 0; i < 3; ++i) sent = baldurLockKey(0, 0) && sent;
+            note("lock test: keyboard shown %d, three letters sent %d", keyboardShown(), sent);
+            later(80, ^{ for (int i = 0; i < 3; ++i) baldurLockKey(0x33, 0); });
+        });
+    });
 }
 
 int main(int argc, char **argv) {
@@ -722,6 +750,12 @@ int main(int argc, char **argv) {
             makeRoomForFocus();
         });
         note("keyboard=%s", gApple ? "apple" : "own");
+        baldurLockWatch(note, ^(bool locked) {      // it leaves with the desktop, and with the lock screen
+            (void)locked;
+            __atomic_add_fetch(&gTap, 1, __ATOMIC_RELAXED);
+            gOurs = false;
+            if (!gApple) setKeyboard(false, NULL);
+        });
         putAppleAway("start");
         onNotify(TOGGLE_NOTIFY, ^{ byHand(!keyboardShown()); });
         onNotify(SHOW_NOTIFY, ^{ byHand(true); });
@@ -733,6 +767,7 @@ int main(int argc, char **argv) {
             const pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
             dispatch_async(gLook, ^{ @autoreleasepool { baldurRoomTest(front, keyboard, top, note); } });
         });
+        onNotify(LOCK_NOTIFY, ^{ lockTest(); });
         onNotify(PREFS_NOTIFY, ^{
             const bool apple = readApplePref(), shown = keyboardShown();
             if (apple == gApple) return;

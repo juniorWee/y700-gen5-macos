@@ -191,6 +191,18 @@ collect() {
     # The same in windows, as games open them: a small one for about two seconds.
     [ -x /private/var/ngpu/bin/baldur-gl-window ] && console_user &&
         report opengl-window.txt 25 "launchctl asuser $uid sudo -H -u $user /private/var/ngpu/bin/baldur-gl-window --colours"
+    # Where the time goes when a program works in small steps with the GPU (settings pages, icons, screenshots); only in tests nobody watches. The first
+    # picture's colours are too fine for the video decoder, so the processor decodes it, the second one's are not.
+    if [ "$lab" -gt 0 ] && [ -x /private/var/ngpu/bin/baldur-steps ] && console_user; then
+        steps="launchctl asuser $uid sudo -H -u $user /private/var/ngpu/bin/baldur-steps"
+        fine=/System/Library/CoreServices/DefaultDesktop.heic
+        coarse="/System/Library/Desktop Pictures/.wallpapers/Sonoma Horizon/Sonoma Horizon.heic"
+        report steps.txt 90 "$steps --picture $fine --picture '$coarse' --gpu"
+        # And once more with somebody looking over its shoulder; six times, so that it is still at it for the last look.
+        report steps-samples.txt.gz 90 "{ $steps --picture $fine --picture $fine --picture $fine --picture $fine --picture $fine --picture $fine & sleep 1
+            /private/var/ngpu/bin/baldur-threads 3 0
+            for p in baldur-steps VTDecoderXPCService; do sample \$p 3 2 -mayDie -file /dev/stdout 2>&1; done; wait; } | gzip -1"
+    fi
     # Says whether a place was found and how exactly, never the place. With Location Services off it ends at once.
     [ -x /private/var/ngpu/bin/baldur-location ] && report location.txt 75 '/private/var/ngpu/bin/baldur-location test 60'
     last=boot
@@ -213,6 +225,17 @@ power_key() {   # seconds that were left, when
         log show --last 20s --info --debug --style compact --predicate 'process == \"loginwindow\"' | grep -i 'power.\{0,1\}button'"
 }
 
+# The keyboard on the lock screen, instead of the above in the round that takes pictures: one every 72 s then, so there have to be that many.
+# Three dots in the password's field: what is typed arrives. The very last thing, too: the screen stays locked.
+lock_screen() {   # seconds that were left, when
+    console_user || return
+    left=$(($1 + $2 - $(date +%s)))
+    [ "$left" -gt 110 ] && sleep $((left - 110))
+    launchctl asuser "$uid" sudo -H -u "$user" notifyutil -p org.baldur.osk.lock-test
+    sleep 14
+    report lockscreen.txt 25 "log show --last 25s --info --debug --style compact --predicate 'subsystem == \"org.baldur.osk\"' | tail -20"
+}
+
 lab=0
 started=0
 while read -r word value <&3; do
@@ -228,6 +251,7 @@ while read -r word value <&3; do
     collect)
         began=$(date +%s)
         collect
-        [ "$lab" -gt 0 ] && power_key $((lab - value)) "$began" ;;
+        if [ "$lab" -gt 900 ]; then lock_screen $((lab - value)) "$began"
+        elif [ "$lab" -gt 0 ]; then power_key $((lab - value)) "$began"; fi ;;
     esac
 done
