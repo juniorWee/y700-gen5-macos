@@ -1,0 +1,1008 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// See BaldurKeys.h. Colours and proportions were measured from the keyboards of iPadOS 27 and iOS 27; everything is drawn here, in the text
+// system's fonts and SF Symbols, at the display's own resolution. Keys, places and fingers: BaldurKeyBoard.h. Pinyin: BaldurPinyin.h.
+#import "BaldurKeys.h"
+#import "BaldurPinyin.h"
+#import <Carbon/Carbon.h>
+#import <QuartzCore/QuartzCore.h>
+#include "BaldurKeyBoard.h"
+
+enum { kMouse = OskSlots, kMostCells = 400 };           // the contact after the ten fingers; candidates shown at most
+static const double kLongSide = 189.4 / 25.4 * 163;     // the display's long side in iPad points: 189.4 mm
+static const double kRowHeight = 46, kCellHeight = 45;  // of the candidate grid, and of the nine-key list
+
+typedef enum { RoleNone, RoleKey, RoleCursor, RoleScroll, RoleGrip, RoleMenu, RoleIgnored } Role;
+typedef struct { double at, most, speed; bool across; OskRect area; } Scroll;
+enum { Strip, Grid, List, Scrolls };
+
+@interface KeysView : NSView
+@end
+static NSPanel *gPanel;
+static NSView *gShade[OskSlots + 2];    // over each pressed key; index: the key it is on
+static int gShadeKey[OskSlots + 2];
+static KeysView *gView;
+static NSUserDefaults *gStore;          // nil in the tests
+static BaldurPinyin *gPinyin;
+static BaldurReading *gReading;         // nil: nothing is being composed
+static void (*gLog)(const char *, ...);
+static void (^gClosed)(void);
+static bool gShown, gSecret, gCursor, gExpanded, gMenu;
+static bool gChinese = true, gNine;     // what the user wants; mode() is what is possible
+static int gMenuRow = -1;
+static OskMode gMode;
+static OskBoard gBoard;
+static double gUnit = 1;                // desktop points per iPad point
+static OskSticky gMods[OskMods];
+static unsigned gPressed[64];           // fingers on each key
+static CFAbsoluteTime gReleased[64];
+static bool gFlicked[64];
+static CFAbsoluteTime gFingerSeen;
+static CGPoint gField;                  // what must stay visible
+static bool gHasField;
+static Scroll gScroll[Scrolls];
+static NSTimer *gCoast;
+static OskRect gCell[kMostCells];
+static double gStripX[kMostCells + 1];
+static struct { Role role; int scroll; double x, y, lastX, lastY; CFAbsoluteTime last; bool moved; unsigned version; NSPoint origin; NSTimer *timer; } gContact[OskFingers];
+
+static void typed(void *context, int finger, int key, OskEvent event);
+static void contact(int f, CGPoint p, bool down, bool taken);
+static OskHand gHand = {.handler = typed};
+
+// What reaches outside this file; the tests put their own in.
+static void postEvent(CGEventRef event) { CGEventPost(kCGHIDEventTap, event); }
+static void order(bool in) { if (in) [gPanel orderFrontRegardless]; else [gPanel orderOut:nil]; }
+static void asciiLayout(bool on);
+static bool secureInput(void) { return IsSecureEventInputEnabled(); }
+static NSRect screenArea(bool all) { NSScreen *s = NSScreen.screens.firstObject; return all ? s.frame : s.visibleFrame; }
+static struct {
+    void (*post)(CGEventRef);
+    void (*order)(bool in);
+    void (*ascii)(bool on);
+    bool (*secret)(void);
+    NSRect (*screen)(bool all);     // else without the menu bar and the Dock
+} gSystem = {postEvent, order, asciiLayout, secureInput, screenArea};
+static bool dockedAtTop(void) { return NSMinY(gPanel.frame) > NSMidY(gSystem.screen(true)); }
+static double fromTop(double y) { return NSMaxY(gSystem.screen(true)) - y; }
+
+// ---------------------------------------------------------------- sending
+
+static CGEventSourceRef eventSource(void) {
+    static CGEventSourceRef source;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+        if (!source) return;
+        CGEventSourceSetKeyboardType(source, 40);       // ANSI
+        CGEventSourceSetLocalEventsSuppressionInterval(source, 0);
+    });
+    return source;
+}
+static CGEventFlags flags(unsigned mods) {
+    static const CGEventFlags flag[OskMods] = {kCGEventFlagMaskShift | NX_DEVICELSHIFTKEYMASK, kCGEventFlagMaskControl | NX_DEVICELCTLKEYMASK,
+                                               kCGEventFlagMaskAlternate | NX_DEVICELALTKEYMASK, kCGEventFlagMaskCommand | NX_DEVICELCMDKEYMASK};
+    CGEventFlags all = kCGEventFlagMaskNonCoalesced;
+    for (int m = 0; m < OskMods; ++m) all |= mods & 1u << m ? flag[m] : 0;
+    return all;
+}
+static void stroke(uint16_t code, unsigned mods, const unichar *text, NSUInteger length) {      // any thread
+    for (int down = 1; down >= 0; --down) {
+        CGEventRef event = CGEventCreateKeyboardEvent(eventSource(), code, down);
+        if (!event) return;
+        const bool arrow = code >= 0x7b && code <= 0x7e;
+        CGEventSetFlags(event, flags(mods) | (arrow ? kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn : 0));
+        if (length) CGEventKeyboardSetUnicodeString(event, length, text);
+        gSystem.post(event);
+        CFRelease(event);
+    }
+}
+static void sendText(NSString *text) {      // any thread
+    for (NSUInteger at = 0; at < text.length;) {
+        unichar piece[20];
+        const unichar first = [text characterAtIndex:at];
+        uint16_t code = 0;
+        bool shift = false;
+        NSUInteger n = 1;
+        if (!osk_ascii(first, &code, &shift)) {         // not on a key: up to 20 units in one event, whole characters only
+            n = MIN(20u, text.length - at);
+            if (at + n < text.length) {
+                const NSRange last = [text rangeOfComposedCharacterSequenceAtIndex:at + n];
+                if (last.location > at) n = last.location - at;
+            }
+        }
+        [text getCharacters:piece range:NSMakeRange(at, n)];
+        stroke(code, shift ? 1u << OskShift : 0, piece, n);
+        at += n;
+    }
+}
+// Everything goes out in the order of the keys: behind the Pinyin that is still being worked on, and after what is being composed.
+static void emit(dispatch_block_t send) {
+    if (gPinyin.usable && (gMode.chinese || gPinyin.busy)) [gPinyin edit:BaldurFinish otherwise:send];
+    else send();
+}
+static void show(int key);
+static void modifierChanged(void *context, OskMod m, bool on) {
+    (void)context;
+    static const uint16_t code[OskMods] = {0x38, 0x3b, 0x3a, 0x37};
+    if (m == OskShift) {                // changes the labels; other programs see it with the character
+        gView.needsDisplay = YES;
+        return;
+    }
+    for (int i = gBoard.keys; i < gBoard.count; ++i) if (gBoard.key[i].kind == OskModifier) show(i);
+    const CGEventFlags now = flags(osk_mods(gMods) & ~(1u << OskShift));
+    emit(^{
+        CGEventRef event = CGEventCreateKeyboardEvent(eventSource(), code[m], on);
+        if (!event) return;
+        CGEventSetType(event, kCGEventFlagsChanged);
+        CGEventSetFlags(event, now);
+        gSystem.post(event);
+        CFRelease(event);
+    });
+}
+
+// ---------------------------------------------------------------- macOS's own input sources
+
+static NSString *sourceProperty(TISInputSourceRef source, CFStringRef name) { return source ? (__bridge NSString *)TISGetInputSourceProperty(source, name) : nil; }
+static id currentSource(void) { return CFBridgingRelease(TISCopyCurrentKeyboardInputSource()); }
+// While this keyboard is up, macOS uses a plain layout: an input method would take the letters for its own composition.
+static void asciiLayout(bool on) {
+    static id before, ours;
+    if (on) {
+        id now = currentSource();
+        NSString *type = sourceProperty((__bridge TISInputSourceRef)now, kTISPropertyInputSourceType);
+        if (before || !type || [type isEqualToString:(id)kTISTypeKeyboardLayout]) return;
+        ours = CFBridgingRelease(TISCopyCurrentASCIICapableKeyboardLayoutInputSource());
+        if (ours && TISSelectInputSource((__bridge TISInputSourceRef)ours) == noErr) before = now;
+    } else if (before) {
+        if (CFEqual((__bridge CFTypeRef)currentSource(), (__bridge CFTypeRef)ours)) TISSelectInputSource((__bridge TISInputSourceRef)before);
+        before = nil;
+    }
+}
+// Only when the conversion library cannot be used: the 中/英 key switches Apple's own Pinyin on and off.
+static void applePinyin(void) {
+    NSString *type = sourceProperty((__bridge TISInputSourceRef)currentSource(), kTISPropertyInputSourceType);
+    if (![type isEqualToString:(id)kTISTypeKeyboardLayout]) {
+        id plain = CFBridgingRelease(TISCopyCurrentASCIICapableKeyboardLayoutInputSource());
+        if (plain) TISSelectInputSource((__bridge TISInputSourceRef)plain);
+        return;
+    }
+    NSDictionary *want = @{(id)kTISPropertyInputSourceID: @"com.apple.inputmethod.SCIM.ITABC"};
+    id pinyin = [CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)want, true)) firstObject];
+    if (!pinyin) return;
+    TISEnableInputSource((__bridge TISInputSourceRef)pinyin);
+    gLog("no conversion library; Apple's Pinyin selected: %d", (int)TISSelectInputSource((__bridge TISInputSourceRef)pinyin));
+}
+
+// ---------------------------------------------------------------- drawing
+
+static bool gNight;
+static NSColor *shade(uint32_t light, uint32_t dark) {
+    const uint32_t c = gNight ? dark : light;
+    return [NSColor colorWithSRGBRed:(c >> 16 & 255) / 255.0 green:(c >> 8 & 255) / 255.0 blue:(c & 255) / 255.0 alpha:1];
+}
+static NSColor *ink(void) { return shade(0x000000, 0xffffff); }
+static NSColor *faint(void) { return shade(0xb4b4b8, 0x98989d); }
+static NSColor *board(void) { return shade(0xe2e3e8, 0x202020); }
+static NSRect rect(OskRect r) { return NSMakeRect(r.x, r.y, r.w, r.h); }
+static void fill(NSRect r, double radius, NSColor *color) {
+    [color setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
+}
+static NSDictionary *look(double size, NSColor *color, double spacing) {
+    return @{NSFontAttributeName: [NSFont systemFontOfSize:size], NSForegroundColorAttributeName: color, NSKernAttributeName: @(spacing)};
+}
+static void text(NSString *s, double size, NSColor *color, double x, double y, double spacing) {       // around x, y
+    NSDictionary *how = look(size, color, spacing);
+    const NSSize room = [s sizeWithAttributes:how];
+    [s drawAtPoint:NSMakePoint(x - (room.width - spacing) / 2, y - room.height / 2) withAttributes:how];
+}
+static void symbol(NSString *name, double size, NSColor *color, double x, double y) {
+    NSImageSymbolConfiguration *how = [[NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightRegular]
+        configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[color]]];
+    NSImage *image = [[NSImage imageWithSystemSymbolName:name accessibilityDescription:nil] imageWithSymbolConfiguration:how];
+    const NSSize room = image.size;
+    [image drawInRect:NSMakeRect(x - room.width / 2, y - room.height / 2, room.width, room.height) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+             fraction:1 respectFlipped:YES hints:nil];
+}
+
+static NSString *symbolOf(const OskKey *k) {
+    switch (k->kind) {
+        case OskDelete: return @"delete.left";
+        case OskReturn: return @"return";
+        case OskGlobe: return @"globe";
+        case OskDismiss: return @"keyboard.chevron.compact.down";
+        case OskTab: return @"arrow.right.to.line";
+        case OskCopy: return @"doc.on.doc";
+        case OskPaste: return @"doc.on.clipboard";
+        case OskLayout: return gMode.nine ? @"keyboard" : @"square.grid.3x3";
+        case OskMore: return gExpanded ? @"chevron.up" : @"chevron.down";
+        case OskArrow: return @[@"arrow.left", @"arrow.right", @"arrow.down", @"arrow.up"][k->code - 0x7b];
+        case OskModifier: {
+            const OskSticky *s = &gMods[k->code];
+            if (k->code == OskShift) return s->locked ? @"capslock.fill" : s->on ? @"shift.fill" : @"shift";
+            return @[@"", @"control", @"option", @"command"][k->code];
+        }
+        default: return nil;
+    }
+}
+static void drawKey(int i) {
+    const OskKey *k = &gBoard.key[i];
+    if (k->kind == OskCandidates || k->kind == OskList) return;
+    const NSRect r = rect(k->r);
+    const double x = NSMidX(r), y = NSMidY(r), h = NSHeight(r);
+    const OskSticky *s = k->kind == OskModifier ? &gMods[k->code] : NULL;
+    const bool lit = k->bar && s && s->on;
+    const bool idle = !gMode.composing && (k->kind == OskSplit || k->kind == OskChoose || k->kind == OskRetype);
+    if (lit) fill(r, 10, shade(0x007aff, 0x0a84ff));
+    else if (!k->bar) fill(r, 11, shade(0xffffff, 0x444444));
+    if (gCursor) return;            // the space bar moves the cursor: the letters step back, as on iOS
+    NSColor *color = lit ? NSColor.whiteColor : idle || (k->kind == OskGlobe && gSecret) ? faint() : ink();
+    if (s && s->locked && k->bar) fill(NSMakeRect(x - 7, NSMaxY(r) - 6, 14, 2.5), 1.2, color);
+
+    if (k->kind == OskSpace) {
+        if (gMode.nine) text(gMode.composing ? @"选定" : @"空格", 18, color, x, y, 3);
+        else if (gMode.composing) text(@"选定", 18, color, x, y, 3);
+        else text(gMode.chinese ? @"拼" : @"A", 13, faint(), NSMaxX(r) - 16, NSMaxY(r) - 14, 0);
+        return;
+    }
+    if (k->kind == OskReturn && (gMode.nine || gMode.composing)) {
+        text(gMode.composing ? @"确认" : @"换行", 18, color, x, y, 3);
+        return;
+    }
+    NSString *name = k->kind == OskGlobe && k->label ? nil : symbolOf(k);
+    if (name) {
+        symbol(name, k->bar ? 17 : k->kind == OskReturn || k->kind == OskDelete ? 21 : 22, color, x, y);
+        return;
+    }
+    NSString *label = @(k->label ?: "");
+    if (k->kind == OskText && gMode.page == OskLetters && gMods[OskShift].on) label = label.uppercaseString;
+    if (gFlicked[i]) {
+        text(@(k->flick), 26, ink(), x, y, 0);
+        return;
+    }
+    const bool nine = k->kind == OskNine || k->kind == OskSplit, punctuation = k->flick && [@",.，。" containsString:label];
+    if (punctuation) {              // ! over a comma: both are as important
+        text(@(k->flick), 19, color, x, NSMinY(r) + h * 0.32, 0);
+        text(label, 19, color, x, NSMinY(r) + h * 0.70, 0);
+    } else if (k->flick) {
+        text(@(k->flick), 12.5, faint(), x, NSMinY(r) + h * (nine ? 0.24 : 0.265), 0);
+        text(label, nine ? 18 : 23, color, x, NSMinY(r) + h * (nine ? 0.60 : 0.66), nine ? 2 : 0);
+    } else text(label, k->bar ? 16 : k->kind == OskText ? (gMode.nine ? 25 : 22) : 18, color, x, y, k->kind == OskText || k->bar || label.length != 2 ? 0 : 3);
+}
+
+static NSArray<NSString *> *listItems(void) {
+    if (gMode.composing && gReading.syllables.count) return gReading.syllables;
+    if (gMode.page != OskLetters) return @[@"+", @"-", @"×", @"÷", @"=", @"%", @"/", @":", @"(", @")", @"¥", @"@", @"#", @","];
+    return @[@"，", @"。", @"？", @"！", @"：", @"、", @"…", @"～", @"；", @"“", @"”", @"（", @"）", @"@"];
+}
+static const OskKey *keyOf(OskKind kind) {
+    for (int i = 0; i < gBoard.count; ++i) if (gBoard.key[i].kind == kind) return &gBoard.key[i];
+    return NULL;
+}
+static void clip(OskRect r, double radius, void (^draw)(void)) {
+    [NSGraphicsContext saveGraphicsState];
+    [[NSBezierPath bezierPathWithRoundedRect:rect(r) xRadius:radius yRadius:radius] addClip];
+    draw();
+    [NSGraphicsContext restoreGraphicsState];
+}
+static void drawList(void) {
+    const OskKey *k = keyOf(OskList);
+    if (!k) return;
+    fill(rect(k->r), 11, shade(0xffffff, 0x444444));
+    if (gCursor) return;
+    NSArray<NSString *> *items = listItems();
+    clip(k->r, 11, ^{
+        for (NSUInteger i = 0; i < items.count; ++i) {
+            const double y = k->r.y + i * kCellHeight - gScroll[List].at;
+            if (y > k->r.y + k->r.h || y + kCellHeight < k->r.y) continue;
+            if (gMode.composing && gReading.syllable == (NSInteger)i) fill(NSMakeRect(k->r.x, y, k->r.w, kCellHeight), 0, shade(0xe2e3e8, 0x6e6e70));
+            text(items[i], 19, ink(), k->r.x + k->r.w / 2, y + kCellHeight / 2, 0);
+            [shade(0xe2e3e8, 0x5a5a5c) setFill];
+            NSRectFill(NSMakeRect(k->r.x + 12, y + kCellHeight - 0.5, k->r.w - 24, 0.75));
+        }
+    });
+}
+static void drawStrip(void) {
+    const OskKey *k = keyOf(OskCandidates);
+    if (!k) return;
+    clip(k->r, 0, ^{
+        [gReading.text drawAtPoint:NSMakePoint(k->r.x + 15, 2) withAttributes:look(13, shade(0x6c6c70, 0xaeaeb2), 0)];
+        if (gExpanded) return;
+        for (NSUInteger i = 0; i < gReading.candidates.count; ++i) {
+            const double x = k->r.x + gStripX[i] - gScroll[Strip].at, w = gStripX[i + 1] - gStripX[i];
+            if (x > k->r.x + k->r.w) break;
+            if (x + w < k->r.x) continue;
+            if (i == 0) fill(NSMakeRect(x, 19, w, 32), 9, shade(0xf7f8fa, 0x3c3c3e));
+            text(gReading.candidates[i], 21, ink(), x + w / 2, 35, 0);
+        }
+    });
+    [shade(0xc9cacf, 0x4a4a4c) setFill];
+    NSRectFill(NSMakeRect(k->r.x + k->r.w + 1, 12, 0.75, 32));
+}
+static void drawGrid(void) {
+    const OskRect area = gScroll[Grid].area;
+    clip(area, 0, ^{
+        for (NSUInteger i = 0; i < gReading.candidates.count; ++i) {
+            OskRect c = gCell[i];
+            c.y += area.y - gScroll[Grid].at;
+            if (c.y > area.y + area.h) break;
+            if (c.y + c.h < area.y) continue;
+            if (i == 0) fill(NSMakeRect(c.x + 3, c.y + 4, c.w - 6, c.h - 8), 9, shade(0xf7f8fa, 0x3c3c3e));
+            text(gReading.candidates[i], 21, ink(), c.x + c.w / 2, c.y + c.h / 2, 0);
+            if (c.x > OskMargin + 1) continue;
+            [shade(0xd2d3d9, 0x363638) setFill];
+            NSRectFill(NSMakeRect(OskMargin + 6, c.y + c.h - 0.5, gBoard.width - 2 * OskMargin - 12, 0.75));
+        }
+    });
+}
+
+static NSString *say(NSString *english, NSString *chinese) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"] ? chinese : english; }
+static OskRect menuRect(void) {
+    const OskKey *k = keyOf(OskGlobe);
+    const OskRect g = k ? k->r : (OskRect){0};
+    const double w = 236, h = 3 * 50;
+    return (OskRect){fmin(fmax(g.x, OskMargin), gBoard.width - OskMargin - w), g.y - h - 10, w, h};
+}
+static int menuRowAt(double x, double y) {
+    const OskRect m = menuRect();
+    return osk_outside(m, x, y) > 0 ? -1 : (int)fmin((y - m.y) / 50, 2);
+}
+static void drawMenu(void) {
+    const OskRect m = menuRect();
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [NSShadow new];
+    shadow.shadowColor = [NSColor colorWithWhite:0 alpha:gNight ? 0.6 : 0.25];
+    shadow.shadowBlurRadius = 24 * gUnit;
+    shadow.shadowOffset = NSMakeSize(0, -4 * gUnit);
+    [shadow set];
+    fill(rect(m), 16, shade(0xfafafc, 0x333335));
+    [NSGraphicsContext restoreGraphicsState];
+    NSString *const names[] = {say(@"Pinyin, 26 keys", @"拼音 26键"), say(@"Pinyin, 9 keys", @"拼音 九宫格"), @"English"};
+    const int now = !gChinese ? 2 : gNine ? 1 : 0;
+    for (int i = 0; i < 3; ++i) {
+        const NSRect row = NSMakeRect(m.x, m.y + i * 50, m.w, 50);
+        if (i == gMenuRow) fill(NSInsetRect(row, 5, 5), 11, shade(0xdcdde2, 0x555557));
+        [names[i] drawAtPoint:NSMakePoint(m.x + 44, NSMidY(row) - 12) withAttributes:look(18, ink(), 0)];
+        if (i == now) symbol(@"checkmark", 15, ink(), m.x + 24, NSMidY(row));
+    }
+}
+
+@implementation KeysView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (void)viewDidChangeEffectiveAppearance { self.needsDisplay = YES; }
+- (void)drawRect:(NSRect)dirty {
+    gNight = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua];
+    [NSGraphicsContext saveGraphicsState];
+    [NSBezierPath clipRect:dirty];
+    [NSColor.clearColor setFill];
+    NSRectFillUsingOperation(dirty, NSCompositingOperationCopy);
+    NSAffineTransform *scale = [NSAffineTransform transform];
+    [scale scaleBy:gUnit];
+    [scale concat];
+    const NSRect part = NSMakeRect(NSMinX(dirty) / gUnit, NSMinY(dirty) / gUnit, NSWidth(dirty) / gUnit, NSHeight(dirty) / gUnit);
+    // Docked, only the corners at the inner edge are round.
+    NSRect all = NSMakeRect(0, 0, gBoard.width, gBoard.height);
+    if (!gMode.nine) all = NSMakeRect(0, dockedAtTop() ? -40 : 0, gBoard.width, gBoard.height + 40);
+    fill(all, 20, board());
+    if (gBoard.grip.w > 0) fill(NSMakeRect(gBoard.width / 2 - 22, gBoard.height - 9, 44, 4), 2, shade(0xb0b2b9, 0x5c5c5e));
+    for (int i = 0; i < gBoard.count; ++i)
+        if (NSIntersectsRect(rect(gBoard.key[i].r), part) && (!gExpanded || gBoard.key[i].bar)) drawKey(i);
+    drawStrip();
+    if (gExpanded) drawGrid();
+    else drawList();
+    if (gMenu) drawMenu();
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+// A mouse. macOS makes a click out of every finger as well; the finger's own report may come a moment later, so the click waits for it.
+- (void)mouse:(int)phase {
+    CGPoint p = NSEvent.mouseLocation;
+    p.y = fromTop(p.y);
+    static unsigned clicks;
+    static bool down;
+    if (phase == 1 && down) contact(kMouse, p, true, false);
+    if (phase == 2) {
+        if (down) contact(kMouse, p, false, false);
+        down = false;
+        return;
+    }
+    if (phase) return;
+    const unsigned click = ++clicks;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (click != clicks || CFAbsoluteTimeGetCurrent() - gFingerSeen < 0.7) return;
+        contact(kMouse, p, true, false);
+        down = NSEvent.pressedMouseButtons & 1;
+        if (!down) contact(kMouse, p, false, false);
+    });
+}
+- (void)mouseDown:(NSEvent *)event { (void)event; [self mouse:0]; }
+- (void)mouseDragged:(NSEvent *)event { (void)event; [self mouse:1]; }
+- (void)mouseUp:(NSEvent *)event { (void)event; [self mouse:2]; }
+- (void)rightMouseDown:(NSEvent *)event { (void)event; }
+- (void)scrollWheel:(NSEvent *)event { (void)event; }
+@end
+
+static void showRect(OskRect r) { [gView setNeedsDisplayInRect:NSInsetRect(NSMakeRect(r.x * gUnit, r.y * gUnit, r.w * gUnit, r.h * gUnit), -1, -1)]; }
+// A pressed key gets a thin grey or white sheet over it, a layer of its own: nothing is drawn again for it, so it is on its way to the screen
+// within the same millisecond.
+@interface ShadeView : NSView
+@end
+@implementation ShadeView
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+@end
+static void makeShades(void) {
+    for (int i = 0; i < (int)(sizeof gShade / sizeof *gShade); ++i) {
+        gShade[i] = [[ShadeView alloc] initWithFrame:NSZeroRect];
+        gShade[i].wantsLayer = YES;
+        gShade[i].hidden = YES;
+        gShadeKey[i] = -1;
+        [gView addSubview:gShade[i]];
+    }
+}
+static void darken(int key, bool on) {
+    if (key >= gBoard.count) return;
+    int slot = -1;
+    for (int i = 0; i < (int)(sizeof gShade / sizeof *gShade); ++i) {
+        if (gShadeKey[i] == key) { slot = i; break; }
+        if (on && slot < 0 && gShadeKey[i] < 0) slot = i;
+    }
+    if (slot < 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    NSView *v = gShade[slot];
+    if (on) {
+        const OskKey *k = &gBoard.key[key];
+        gShadeKey[slot] = key;
+        v.frame = NSMakeRect(k->r.x * gUnit, k->r.y * gUnit, k->r.w * gUnit, k->r.h * gUnit);
+        v.layer.cornerRadius = (k->bar ? 10 : 11) * gUnit;
+        v.layer.backgroundColor = [NSColor colorWithWhite:gNight ? 1 : 0.1 alpha:k->bar ? 0.12 : 0.22].CGColor;
+    } else gShadeKey[slot] = -1;
+    v.hidden = !on;
+    [CATransaction commit];
+}
+static void lighten(void) { for (int i = 0; i < (int)(sizeof gShade / sizeof *gShade); ++i) if (gShadeKey[i] >= 0) darken(gShadeKey[i], false); }
+static void show(int key) { if (key < gBoard.count) showRect(gBoard.key[key].r); }
+static void showBar(void) { showRect((OskRect){0, 0, gBoard.width, OskBar}); }
+
+// ---------------------------------------------------------------- mode and place
+
+static void stopTimer(int f) { [gContact[f].timer invalidate]; gContact[f].timer = nil; }
+static void after(int f, double seconds, void (^then)(void)) {
+    stopTimer(f);
+    gContact[f].timer = [NSTimer timerWithTimeInterval:seconds repeats:NO block:^(NSTimer *t) { (void)t; then(); }];
+    [NSRunLoop.mainRunLoop addTimer:gContact[f].timer forMode:NSRunLoopCommonModes];
+}
+static void letGo(int from, bool modifiers) {       // the fingers on the keys from this number on type nothing any more
+    for (int f = 0; f < OskFingers; ++f) {
+        if (gContact[f].role != RoleKey && gContact[f].role != RoleCursor) continue;
+        if (gHand.finger[f].key < from) continue;
+        if (!modifiers && gBoard.key[gHand.finger[f].key].kind == OskModifier) continue;
+        osk_lift(&gHand, f, true);
+        stopTimer(f);
+        gContact[f].role = RoleIgnored;
+    }
+}
+static void place(void) {
+    const NSRect all = gSystem.screen(true), room = gSystem.screen(false);
+    if (NSIsEmptyRect(all)) return;
+    gUnit = fmax(all.size.width, all.size.height) / kLongSide;
+    osk_layout(&gBoard, gMode, all.size.width / gUnit);
+    lighten();
+    const NSSize size = {ceil(gBoard.width * gUnit), ceil(gBoard.height * gUnit)};
+    const NSPoint field = {gField.x, fromTop(gField.y)};
+    NSRect r = {{NSMinX(all), NSMinY(all)}, size};
+    if (gMode.nine) {
+        const double edge = 8 * gUnit, left = NSMinX(room) + edge, right = NSMaxX(room) - size.width - edge, low = NSMinY(all) + edge, high = NSMaxY(room) - size.height - edge;
+        NSArray<NSNumber *> *kept = [gStore arrayForKey:@"NinePlace"];
+        NSPoint spots[] = {{right, low}, {right, low}, {left, low}, {right, high}, {left, high}};
+        if (kept.count == 2) spots[0] = NSMakePoint(left + kept[0].doubleValue * (right - left), low + kept[1].doubleValue * (high - low));
+        for (int i = 0; i < 5; ++i) {
+            r.origin = spots[i];
+            if (!gHasField || !NSPointInRect(field, NSInsetRect(r, -24 * gUnit, -24 * gUnit))) break;
+        }
+    } else if (gHasField && NSPointInRect(field, NSInsetRect(r, 0, -24 * gUnit))) r.origin.y = NSMaxY(room) - size.height;
+    gPanel.hasShadow = gMode.nine;
+    [gPanel setFrame:NSIntegralRect(r) display:NO];
+    gView.needsDisplay = YES;
+}
+static double candidateWidth(NSString *s) {         // Chinese characters are all as wide as the font is tall: no need to measure hundreds
+    for (NSUInteger i = 0; i < s.length; ++i)
+        if ([s characterAtIndex:i] < 0x4e00 || [s characterAtIndex:i] > 0x9fff) return ceil([s sizeWithAttributes:look(21, NSColor.blackColor, 0)].width) + 30;
+    return s.length * 21 + 30;
+}
+static void arrange(void) {                         // where the candidates are
+    const NSUInteger count = MIN(gReading.candidates.count, (NSUInteger)kMostCells);
+    const int columns = gMode.nine ? 6 : 14;
+    const double column = (gBoard.width - 2 * OskMargin) / columns;
+    double x = 0, y = 0;
+    int at = 0;
+    for (NSUInteger i = 0; i < count; ++i) {
+        const double w = fmax(candidateWidth(gReading.candidates[i]), 52);
+        gStripX[i] = x;
+        x += w;
+        const int n = (int)fmin(ceil(w / column), columns);
+        if (at + n > columns) at = 0, y += kRowHeight;
+        gCell[i] = (OskRect){OskMargin + at * column, y, n * column, kRowHeight};
+        at += n;
+    }
+    gStripX[count] = x;
+    const OskKey *strip = keyOf(OskCandidates), *list = keyOf(OskList);
+    gScroll[Strip] = (Scroll){.across = true};
+    if (strip) gScroll[Strip].area = strip->r, gScroll[Strip].most = fmax(x - strip->r.w, 0);
+    const OskRect grid = {0, OskBar, gBoard.width, gBoard.height - OskBar - (gMode.nine ? OskGripRoom : 2)};
+    gScroll[Grid] = (Scroll){.area = grid, .most = fmax(y + kRowHeight - grid.h, 0)};
+    gScroll[List] = (Scroll){0};
+    if (list) gScroll[List].area = list->r, gScroll[List].most = fmax(listItems().count * kCellHeight - list->r.h, 0);
+}
+static void refresh(void) {         // after anything the mode depends on
+    OskMode m = {.chinese = gChinese && gPinyin.usable && !gSecret, .page = gMode.page, .composing = gReading != nil};
+    m.nine = m.chinese && gNine;
+    if (!m.chinese) m.composing = false;
+    if (!m.composing) gExpanded = false;
+    const bool other = m.chinese != gMode.chinese || m.nine != gMode.nine || m.page != gMode.page;
+    if (other) letGo(0, m.nine != gMode.nine || m.page != gMode.page);
+    else if (m.composing != gMode.composing) letGo(gBoard.keys, true);
+    const bool resize = m.nine != gMode.nine;
+    if (resize) gMenu = false;
+    gMode = m;
+    if (resize) place();
+    else osk_layout(&gBoard, gMode, gBoard.width);
+    arrange();
+    gView.needsDisplay = YES;
+}
+static void reading(BaldurReading *r) {
+    const bool before = gReading != nil, wasList = gMode.nine;
+    gReading = r;
+    if (before != (r != nil) || !r) {
+        refresh();
+        return;
+    }
+    arrange();
+    if (gExpanded) gView.needsDisplay = YES;
+    else showBar();
+    if (wasList && keyOf(OskList)) showRect(keyOf(OskList)->r);
+}
+static void language(bool chinese, bool nine) {
+    if ((chinese != gChinese || nine != gNine) && gPinyin.busy) [gPinyin edit:BaldurRaw otherwise:nil];
+    gChinese = chinese;
+    gNine = nine;
+    [gStore setBool:chinese forKey:@"Chinese"];
+    [gStore setBool:nine forKey:@"NineKeys"];
+    gMode.page = OskLetters;
+    refresh();
+}
+static void checkSecret(void) {     // a password: English, no candidates, nothing learned
+    const bool secret = gSystem.secret();
+    if (secret == gSecret) return;
+    gSecret = secret;
+    [gPinyin forget];
+    gReading = nil;
+    gMode.page = OskLetters;
+    refresh();
+}
+
+// ---------------------------------------------------------------- keys
+
+static void strike(int f, int key, bool again) {       // the ones that act at once and repeat
+    const OskKey k = gBoard.key[key];
+    const unsigned mods = osk_mods(gMods);
+    dispatch_block_t send = ^{ stroke(k.code, mods, NULL, 0); };
+    if (k.kind == OskDelete && gMode.chinese && !(mods & ~(1u << OskShift))) [gPinyin edit:again ? BaldurEraseAgain : BaldurErase otherwise:send];
+    else emit(send);
+    osk_mods_spent(gMods, modifierChanged, NULL);
+    static int repeats[OskFingers];
+    repeats[f] = again ? repeats[f] + 1 : 0;
+    after(f, !again ? 0.4 : repeats[f] < 12 ? 0.09 : 0.045, ^{ strike(f, key, true); });
+}
+static void sendKey(uint16_t code, unsigned mods) {
+    emit(^{ stroke(code, mods, NULL, 0); });
+    osk_mods_spent(gMods, modifierChanged, NULL);
+}
+static void character(NSString *s, bool letter) {
+    const unsigned mods = osk_mods(gMods);
+    uint16_t code;
+    bool shift;
+    if (mods & ~(1u << OskShift) && s.length == 1 && osk_ascii([s characterAtIndex:0], &code, &shift)) {    // a shortcut
+        sendKey(code, mods | (shift ? 1u << OskShift : 0));
+        return;
+    }
+    if (letter && gMode.chinese && !(mods & 1u << OskShift)) [gPinyin type:s];
+    else {
+        NSString *out = letter && mods & 1u << OskShift ? s.uppercaseString : s;
+        emit(^{ sendText(out); });
+    }
+    osk_mods_spent(gMods, modifierChanged, NULL);
+}
+static void page(int name) {
+    gMode.page = (OskPageName)name;
+    refresh();
+}
+
+static void typed(void *context, int f, int key, OskEvent event) {
+    (void)context;
+    const OskKey k = gBoard.key[key];
+    if (event == OskPressed) {
+        ++gPressed[key];
+        darken(key, true);
+        if (k.kind == OskModifier) osk_mod_down(gMods, k.code, CFAbsoluteTimeGetCurrent(), modifierChanged, NULL);
+        if (k.kind == OskDelete || k.kind == OskArrow) strike(f, key, false);
+        if (k.kind == OskSpace && !gReading) after(f, 0.45, ^{
+            if (gReading || gPinyin.busy) return;
+            osk_lift(&gHand, f, true);
+            gContact[f].role = RoleCursor;
+            gCursor = true;
+            gView.needsDisplay = YES;
+        });
+        if (k.kind == OskGlobe && gPinyin.usable && !gSecret) after(f, 0.4, ^{
+            osk_lift(&gHand, f, true);
+            gContact[f].role = RoleMenu;
+            gContact[f].moved = false;
+            gMenu = true;
+            gMenuRow = -1;
+            gView.needsDisplay = YES;
+        });
+        return;
+    }
+    if (event == OskReleased) {
+        if (gPressed[key]) --gPressed[key];
+        gFlicked[key] = false;
+        stopTimer(f);
+        gReleased[key] = CFAbsoluteTimeGetCurrent();        // a quick tap is over before a frame has shown it: it stays for a moment
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 70 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (!gPressed[key] && CFAbsoluteTimeGetCurrent() - gReleased[key] > 0.06) darken(key, false);
+        });
+        if (k.kind == OskModifier) osk_mod_up(gMods, k.code, CFAbsoluteTimeGetCurrent(), modifierChanged, NULL);
+        return;
+    }
+    if (event == OskFlickChanged) {
+        gFlicked[key] = !gFlicked[key];
+        show(key);
+        return;
+    }
+    if (event == OskTypedFlick) {
+        character(@(k.flick), false);
+        return;
+    }
+    const unsigned mods = osk_mods(gMods);
+    switch ((OskKind)k.kind) {
+        case OskText: character(@(k.label), islower((unsigned char)k.label[0]) && gMode.page == OskLetters); break;
+        case OskNine: [gPinyin type:baldurNine(k.code)]; break;
+        case OskSplit: [gPinyin type:@"'"]; break;
+        case OskSpace: case OskReturn: {
+            dispatch_block_t send = ^{ stroke(k.code, mods, NULL, 0); };
+            if (gMode.chinese) [gPinyin edit:k.kind == OskSpace ? BaldurTake : BaldurRaw otherwise:send];
+            else emit(send);
+            osk_mods_spent(gMods, modifierChanged, NULL);
+            if (gMode.page != OskLetters && !gMode.nine) page(OskLetters);
+            break;
+        }
+        case OskEscape: case OskTab: sendKey(k.code, mods); break;
+        case OskCopy: case OskPaste: sendKey(k.code, 1u << OskCommand); break;
+        case OskPage: page(k.code); break;
+        case OskGlobe:
+            if (gSecret) break;
+            if (gPinyin.usable) language(!gChinese, gNine);
+            else applePinyin();
+            break;
+        case OskLayout: if (gPinyin.usable && !gSecret) language(true, !gMode.nine); break;
+        case OskDismiss: baldurKeysHide(); if (gClosed) gClosed(); break;
+        case OskChoose: [gPinyin edit:BaldurCycle otherwise:nil]; break;
+        case OskRetype: [gPinyin edit:BaldurDrop otherwise:nil]; break;
+        case OskMore:
+            letGo(0, true);
+            gExpanded = !gExpanded && gReading;
+            gScroll[Grid].at = gScroll[Strip].at = 0;
+            gView.needsDisplay = YES;
+            break;
+        case OskDelete: case OskArrow: case OskModifier: case OskCandidates: case OskList: break;
+    }
+}
+
+// ---------------------------------------------------------------- fingers
+
+static void scrollBy(int s, double by) {
+    Scroll *c = &gScroll[s];
+    c->at = fmin(fmax(c->at + by, 0), c->most);
+    if (c->at <= 0 || c->at >= c->most) c->speed = 0;
+    showRect(c->area);
+}
+static void coast(void) {           // a flung list runs out slowly
+    if (gCoast) return;
+    gCoast = [NSTimer timerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *timer) {
+        bool moving = false;
+        for (int s = 0; s < Scrolls; ++s) {
+            if (fabs(gScroll[s].speed) < 12) { gScroll[s].speed = 0; continue; }
+            moving = true;
+            scrollBy(s, gScroll[s].speed / 60);
+            gScroll[s].speed *= 0.955;
+        }
+        if (moving) return;
+        [timer invalidate];
+        gCoast = nil;
+    }];
+    [NSRunLoop.mainRunLoop addTimer:gCoast forMode:NSRunLoopCommonModes];
+}
+static void tapScroll(int s, double x, double y, unsigned version) {
+    const Scroll *c = &gScroll[s];
+    if (s == List) {
+        const NSUInteger i = (NSUInteger)((y - c->area.y + c->at) / kCellHeight);
+        NSArray<NSString *> *items = listItems();
+        if (i >= items.count) return;
+        if (gReading.syllables.count) [gPinyin takeSyllable:i version:version];
+        else character(items[i], false);
+        return;
+    }
+    for (NSUInteger i = 0; i < MIN(gReading.candidates.count, (NSUInteger)kMostCells); ++i) {
+        const double at = x - c->area.x + c->at;
+        const OskRect cell = gCell[i];
+        if (s == Strip ? at < gStripX[i] || at >= gStripX[i + 1] : osk_outside(cell, x, y - c->area.y + c->at) > 0) continue;
+        [gPinyin take:i version:version];
+        return;
+    }
+}
+static int scrollAt(double x, double y) {
+    if (gExpanded && y >= OskBar) return Grid;
+    const OskKey *strip = keyOf(OskCandidates), *list = keyOf(OskList);
+    if (strip && !gExpanded && y < OskBar && x < strip->r.x + strip->r.w) return Strip;
+    return list && y >= OskBar && y < list->r.y + list->r.h + 4 && x < list->r.x + list->r.w + 4 ? List : -1;
+}
+
+static void landed(int f, double x, double y, CGPoint p) {
+    checkSecret();
+    __typeof__(&gContact[0]) c = &gContact[f];
+    *c = (__typeof__(gContact[0])){.role = RoleKey, .x = x, .y = y, .lastX = x, .lastY = y, .last = CFAbsoluteTimeGetCurrent(), .timer = nil};
+    if (gMenu) {
+        c->role = RoleMenu;
+        c->moved = true;            // this one closes it, wherever it ends
+        gMenuRow = menuRowAt(x, y);
+        gView.needsDisplay = YES;
+        return;
+    }
+    if (gCursor) { c->role = RoleIgnored; return; }
+    const int s = scrollAt(x, y);
+    if (s >= 0) {
+        osk_flush(&gHand);
+        c->role = RoleScroll;
+        c->scroll = s;
+        c->moved = fabs(gScroll[s].speed) > 60;     // stops a running list, takes nothing
+        c->version = gReading.version;
+        gScroll[s].speed = 0;
+        return;
+    }
+    if (gExpanded && y < OskBar && x < gBoard.width - 70) { c->role = RoleIgnored; return; }
+    if (gBoard.grip.w > 0 && !osk_outside(gBoard.grip, x, y) && y > gBoard.height - OskGripRoom) {
+        c->role = RoleGrip;
+        c->x = p.x;
+        c->y = p.y;
+        c->origin = gPanel.frame.origin;
+        return;
+    }
+    if (osk_press(&gHand, &gBoard, f, x, y) < 0) c->role = RoleIgnored;
+}
+static void moved(int f, double x, double y, CGPoint p) {
+    __typeof__(&gContact[0]) c = &gContact[f];
+    const CFAbsoluteTime time = CFAbsoluteTimeGetCurrent();
+    switch (c->role) {
+        case RoleKey: {
+            osk_move(&gHand, &gBoard, f, x, y);
+            const int kind = gBoard.key[gHand.finger[f].key].kind;
+            if ((kind == OskSpace || kind == OskGlobe) && hypot(x - c->x, y - c->y) > 14 && c->timer) stopTimer(f);
+            break;
+        }
+        case RoleCursor:        // with Shift held, it selects
+            for (; x - c->lastX >= 11; c->lastX += 11) sendKey(0x7c, osk_mods(gMods));
+            for (; c->lastX - x >= 11; c->lastX -= 11) sendKey(0x7b, osk_mods(gMods));
+            for (; y - c->lastY >= 26; c->lastY += 26) sendKey(0x7d, osk_mods(gMods));
+            for (; c->lastY - y >= 26; c->lastY -= 26) sendKey(0x7e, osk_mods(gMods));
+            break;
+        case RoleScroll: {
+            Scroll *s = &gScroll[c->scroll];
+            const double by = s->across ? c->lastX - x : c->lastY - y, apart = time - c->last;
+            if (!c->moved && fabs(s->across ? x - c->x : y - c->y) < 8) break;
+            c->moved = true;
+            scrollBy(c->scroll, by);
+            if (apart > 0.001) s->speed = 0.6 * by / apart + 0.4 * s->speed;
+            c->lastX = x;
+            c->lastY = y;
+            c->last = time;
+            break;
+        }
+        case RoleGrip: {
+            const NSRect room = gSystem.screen(true);
+            const NSSize size = gPanel.frame.size;
+            [gPanel setFrameOrigin:NSMakePoint(fmin(fmax(c->origin.x + p.x - c->x, NSMinX(room)), NSMaxX(room) - size.width),
+                                               fmin(fmax(c->origin.y - (p.y - c->y), NSMinY(room)), NSMaxY(room) - size.height))];
+            break;
+        }
+        case RoleMenu: {
+            const int row = menuRowAt(x, y);
+            if (hypot(x - c->x, y - c->y) > 12) c->moved = true;
+            if (row == gMenuRow) break;
+            gMenuRow = row;
+            gView.needsDisplay = YES;
+            break;
+        }
+        case RoleNone: case RoleIgnored: break;
+    }
+}
+static void lifted(int f, double x, double y, bool taken) {
+    __typeof__(&gContact[0]) c = &gContact[f];
+    const Role role = c->role;
+    c->role = RoleNone;
+    switch (role) {
+        case RoleKey: osk_lift(&gHand, f, taken); break;
+        case RoleCursor:
+            gCursor = false;
+            gView.needsDisplay = YES;
+            break;
+        case RoleScroll:
+            if (!c->moved && !taken) tapScroll(c->scroll, x, y, c->version);
+            else if (CFAbsoluteTimeGetCurrent() - c->last > 0.08) gScroll[c->scroll].speed = 0;     // it had come to rest
+            else coast();
+            break;
+        case RoleGrip: {
+            const NSRect room = gSystem.screen(false), r = gPanel.frame;
+            const double edge = 8 * gUnit, left = NSMinX(room) + edge, right = NSMaxX(room) - r.size.width - edge, low = NSMinY(gSystem.screen(true)) + edge,
+                         high = NSMaxY(room) - r.size.height - edge;
+            if (right > left && high > low)
+                [gStore setObject:@[@(fmin(fmax((r.origin.x - left) / (right - left), 0), 1)), @(fmin(fmax((r.origin.y - low) / (high - low), 0), 1))] forKey:@"NinePlace"];
+            break;
+        }
+        case RoleMenu: {
+            if (!c->moved && !taken) break;         // opened it and let go: it stays
+            const int row = taken ? -1 : gMenuRow;
+            gMenu = false;
+            gMenuRow = -1;
+            gView.needsDisplay = YES;
+            if (row >= 0) language(row < 2, row < 2 ? row == 1 : gNine);
+            break;
+        }
+        case RoleNone: case RoleIgnored: break;
+    }
+}
+
+static void contact(int f, CGPoint p, bool down, bool taken) {
+    const NSRect frame = gPanel.frame;
+    const double x = (p.x - NSMinX(frame)) / gUnit, y = (p.y - fromTop(NSMaxY(frame))) / gUnit;
+    const bool was = gContact[f].role != RoleNone;
+    if (!gShown) return;
+    if (down && !was) {
+        if (x >= 0 && y >= 0 && x < gBoard.width && y < gBoard.height) landed(f, x, y, p);
+    } else if (down) moved(f, x, y, p);
+    else if (was) lifted(f, x, y, taken);
+}
+void baldurKeysTouches(const CGPoint at[OskSlots], const OskContact now[OskSlots]) {
+    static bool was[OskSlots];
+    bool landed = false;
+    for (int s = 0; s < OskSlots; ++s) {
+        const bool down = now[s].down;
+        if (down) gFingerSeen = CFAbsoluteTimeGetCurrent();
+        // A finger that came down elsewhere and slides over the keyboard types nothing. A lifted slot has no place any more: the last one counts.
+        static CGPoint last[OskSlots];
+        if (down) last[s] = at[s];
+        if (gShown && (down ? !was[s] || gContact[s].role != RoleNone : gContact[s].role != RoleNone)) contact(s, last[s], down, now[s].taken);
+        landed = landed || (down && !was[s]);
+        was[s] = down;
+    }
+    if (landed && gShown) [CATransaction flush];     // the pressed key first, whatever else has to be drawn after it
+}
+
+// ---------------------------------------------------------------- the panel
+
+bool baldurKeysShown(void) { return __atomic_load_n(&gShown, __ATOMIC_RELAXED); }
+bool baldurKeysAt(CGPoint p) { return gShown && NSPointInRect(NSMakePoint(p.x, fromTop(p.y)), gPanel.frame); }
+
+static void release(void) {         // no key, no modifier and no list stays as it was
+    letGo(0, true);
+    for (int f = 0; f < OskFingers; ++f) {
+        stopTimer(f);
+        gContact[f].role = RoleNone;        // one that is still down does nothing until it lands again (baldurKeysTouches)
+    }
+    for (int m = 0; m < OskMods; ++m) {
+        gMods[m].fingers = 0;
+        osk_mod_off(gMods, m, modifierChanged, NULL);
+    }
+    memset(gPressed, 0, sizeof gPressed);
+    lighten();
+    memset(gFlicked, 0, sizeof gFlicked);
+    [gCoast invalidate];
+    gCoast = nil;
+    gCursor = gMenu = gExpanded = false;
+    gMenuRow = -1;
+}
+
+@interface KeysPanel : NSPanel
+@end
+@implementation KeysPanel               // never takes the focus away from the text
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen { (void)screen; return frame; }
+@end
+static void makePanel(void) {
+    gPanel = [[KeysPanel alloc] initWithContentRect:NSMakeRect(0, 0, 400, 200) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                            backing:NSBackingStoreBuffered defer:NO];
+    gPanel.level = CGWindowLevelForKey(kCGAssistiveTechHighWindowLevelKey) - 1;     // above every dialog, below the round button
+    gPanel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
+        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+    gPanel.opaque = NO;
+    gPanel.backgroundColor = NSColor.clearColor;
+    gPanel.hidesOnDeactivate = NO;
+    gPanel.releasedWhenClosed = NO;
+    gPanel.ignoresMouseEvents = NO;     // said explicitly, the clear corners keep clicks as well
+    gPanel.animationBehavior = NSWindowAnimationBehaviorNone;
+    gView = [[KeysView alloc] initWithFrame:NSMakeRect(0, 0, 400, 200)];
+    gView.wantsLayer = YES;
+    gView.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
+    gPanel.contentView = gView;
+    makeShades();
+    refresh();
+    place();
+    arrange();
+}
+
+static void startPinyin(void) {
+    gPinyin = [[BaldurPinyin alloc] initWithFolder:[NSURL fileURLWithPath:[@"~/Library/Application Support/Baldur Keyboard" stringByExpandingTildeInPath] isDirectory:YES]
+                                          learning:YES send:^(NSString *s) { sendText(s); } changed:^(BaldurReading *r) { reading(r); }];
+    // A library that is not meant for others may one day not like being called: after two starts that did not come back, go on without it once.
+    const NSInteger tries = [gStore integerForKey:@"PinyinTries"];
+    [gStore setInteger:tries < 2 ? tries + 1 : 0 forKey:@"PinyinTries"];
+    if (tries >= 2) {
+        gLog("Pinyin: the library did not come back twice, left out this time");
+        return;
+    }
+    [gStore synchronize];
+    [gPinyin start:^(BOOL usable, double ms) {
+        [gStore setInteger:0 forKey:@"PinyinTries"];
+        gLog("Pinyin: %s after %.0f ms", usable ? "ready" : "the library cannot be used", ms);
+        refresh();
+    }];
+}
+
+void baldurKeysPrepare(void (*log)(const char *, ...), void (^closed)(void)) {
+    gLog = log;
+    gClosed = [closed copy];
+    gStore = [[NSUserDefaults alloc] initWithSuiteName:@"org.baldur.osk"];
+    [gStore registerDefaults:@{@"Chinese": @([NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"])}];
+    gChinese = [gStore boolForKey:@"Chinese"];
+    gNine = [gStore boolForKey:@"NineKeys"];
+    makePanel();
+    startPinyin();
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        (void)n;
+        release();
+        gHasField = false;
+        place();
+        arrange();
+    }];
+}
+void baldurKeysShow(CGPoint finger, bool hasFinger) {
+    if (gShown) return;
+    gField = finger;
+    gHasField = hasFinger;
+    gSecret = gSystem.secret();
+    gMode.page = OskLetters;
+    refresh();
+    place();
+    arrange();
+    if (gPinyin.usable) gSystem.ascii(true);
+    __atomic_store_n(&gShown, true, __ATOMIC_RELAXED);
+    gSystem.order(true);
+    // It slides in; the keys already work where they will be.
+    CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+    slide.fromValue = @((dockedAtTop() ? 1 : -1) * gPanel.frame.size.height);
+    slide.toValue = @0;
+    slide.duration = 0.2;
+    slide.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.9 :0.3 :1];
+    [gView.layer addAnimation:slide forKey:@"slide"];
+}
+void baldurKeysHide(void) {
+    if (!gShown) return;
+    release();
+    [gPinyin forget];
+    gReading = nil;
+    __atomic_store_n(&gShown, false, __ATOMIC_RELAXED);
+    gSystem.order(false);
+    gSystem.ascii(false);
+}

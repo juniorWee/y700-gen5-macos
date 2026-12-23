@@ -1,0 +1,42 @@
+nw_awdl_bridge.c: no address bytes of other people's devices in the log
+
+The election TLVs in hex (they hold the master's address) and three bytes of the last
+sender's address are left out; the list of TLV types and lengths stays.
+
+--- a/src/nw_awdl_bridge.c
++++ b/src/nw_awdl_bridge.c
+@@ -1274,22 +1274,6 @@
+     pos += 3u + l;
+   }
+   for (size_t i = 0; i < o; i += 90u) lx_log(6, "awdl: %.90s", b + i);
+-  /* The values of a received frame's election TLVs (0x05, 0x18) in hex, to check their layout against Apple's. */
+-  if (tag[0] == 'r') {
+-    pos = m->tlv_offset;
+-    while (pos + 3u <= end) {
+-      unsigned t = frame[pos], l = (unsigned)frame[pos + 1u] | ((unsigned)frame[pos + 2u] << 8);
+-      if (pos + 3u + l > end) break;
+-      if (t == 0x18u || t == 0x05u) {
+-        char hx[100];
+-        unsigned n = l > 48u ? 48u : l;
+-        for (unsigned k = 0; k < n; k++) snprintf(hx + 2u * k, sizeof(hx) - 2u * k, "%02x", frame[pos + 3u + k]);
+-        hx[2u * n] = 0;
+-        lx_log(6, "awdl: rx %02x %.96s", t, hx);
+-      }
+-      pos += 3u + l;
+-    }
+-  }
+ }
+ 
+ static bool awdl_tx_inflight_full_locked(struct nw_awdl_runtime *rt, uint64_t now_us) {
+@@ -1653,9 +1637,8 @@
+      * retransmits); unicast data TX path: offchan completion events / unmatched / sent via the offchan data command /
+      * sent without the firmware service; sv = 0x100 | firmware offchan services (bit 0 OFFCHAN_TX_WMI, bit 1 DATA_TID);
+      * rc = 0x10 | last AWDL ROC scan variant (bit 0 no promiscuous filter, bit 1 active scan). */
+-    lx_log(6, "awdl: ub sf=%u/%u/%02x:%02x:%02x oc=%u/%u/%u/%u sv=%x rc=%x",
+-           d_ua.rxd_self_retry, d_ua.rxd_self_dup, d_ua.rxd_self_last_sa[0], d_ua.rxd_self_last_sa[1],
+-           d_ua.rxd_self_last_sa[2], m[36], m[37], m[38], m[39], m[31], m[30]);
++    lx_log(6, "awdl: ub sf=%u/%u oc=%u/%u/%u/%u sv=%x rc=%x",
++           d_ua.rxd_self_retry, d_ua.rxd_self_dup, m[36], m[37], m[38], m[39], m[31], m[30]);
+     /* RX slot alignment: frames counted, matches at our slot -2..+2, AW-in-slot quarters;
+      * parent drift last/max/>8ms; sync phy_tx-target_tx delay last/max/clamped. */
+     lx_log(6, "awdl: al n=%u k=%u/%u/%u/%u/%u q=%u/%u/%u/%u dr=%d/%u/%u dl=%u/%u/%u",

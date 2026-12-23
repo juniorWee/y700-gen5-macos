@@ -35,13 +35,24 @@ int main(void) {
         for (int i = 0; i < 4; ++i) osk_to_desktop(angle, x, y, &x, &y);
         assert(fabs(x - 0.2) < 1e-9 && fabs(y - 0.7) < 1e-9);
     }
-    //                     text  inside changed last  shown ours
-    assert(osk_focus((OskFocus){true, true, false, false, false, false}) == OskShow);     // tapped again after closing it
-    assert(osk_focus((OskFocus){true, false, true, false, false, false}) == OskShow);     // a button opened a search field
-    assert(osk_focus((OskFocus){true, false, false, true, false, false}) == OskKeep);     // tapped elsewhere, the old field keeps focus
-    assert(osk_focus((OskFocus){true, true, true, true, true, true}) == OskKeep);
-    assert(osk_focus((OskFocus){false, false, true, false, true, true}) == OskKeep);      // too early
-    assert(osk_focus((OskFocus){false, false, true, true, true, true}) == OskHide);
-    assert(osk_focus((OskFocus){false, false, true, true, true, false}) == OskKeep);      // the user opened it from the menu
+    OskContact c[OskSlots];
+    assert(!osk_contacts(c, report(2, true, 0.2, 0.7, false), 12));
+    assert(osk_contacts(c, report(2, true, 0.2, 0.7, false), OskReportBytes) && c[2].down && !c[2].taken && !c[1].down && fabs(c[2].x - 0.2) < 0.001 && fabs(c[2].y - 0.7) < 0.001);
+    uint8_t one[OskReportBytes];
+    memcpy(one, report(2, true, 0.2, 0.7, false), sizeof one);
+    one[1 + 6 * 2] = 0x03;                                                                 // a palm
+    assert(osk_contacts(c, one, sizeof one) && !c[2].down && c[2].taken);
+    one[1 + 6 * 2] = 0x0f;                                                                 // cancelled
+    assert(osk_contacts(c, one, sizeof one) && !c[2].down && c[2].taken);
+    one[1 + 6 * 2] = 0x04;                                                                 // lifted
+    assert(osk_contacts(c, one, sizeof one) && !c[2].down && !c[2].taken);
+
+    //                     text  inside last  shown ours
+    assert(osk_focus((OskFocus){true, true, false, false, false}) == OskShow);     // also when tapped again after closing it
+    assert(osk_focus((OskFocus){true, false, true, false, false}) == OskKeep);     // tapped elsewhere: the old field keeps the focus, or a search field took it
+    assert(osk_focus((OskFocus){true, true, true, true, true}) == OskKeep);
+    assert(osk_focus((OskFocus){false, false, false, true, true}) == OskKeep);     // too early
+    assert(osk_focus((OskFocus){false, false, true, true, true}) == OskHide);
+    assert(osk_focus((OskFocus){false, false, true, true, false}) == OskKeep);     // the user opened it from the menu
     puts("all passed");
 }

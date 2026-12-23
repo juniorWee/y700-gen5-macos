@@ -18,6 +18,7 @@ Licence: BSD-2-Clause-Patent, see LICENSE. What it is made from (all of it BSD-2
 - chenyuhao0628/legion-y700-gen4-macos b8d86ae63557, patches/onepluspad-2pro-macos-v0.14.0-elden.patch and docs/PITFALLS.md section 18
   (Legion Y700 Gen 4, WCN7861): the peripheral-side sequence at 8 Mbit/s with TME-L, the answer 0xfc to every 0xfd of the chip, peripheral-side
   bytes taken out for as long as the port lives, the form of the six vendor answers that bluetoothd's parser wants.
+- MiaM1ku/Y700-5th-Gen-macOS (this tablet), xnu-kit/drivers/soc/bluetooth/BaldurBtHciShim.h: the form of the answer to 0xfe6e.
 - UniXNU/QcaBluetooth effe4ec5c57c, src/qbt_tty.c, by way of the two repositories above -> BtTty.c: the serial device /dev/cu.BLTH.
 - zhangxucheng018/UniXNU-iceland ed9dc17c91cf, package/bluetooth/IcelandBluetoothProbe.cpp (OnePlus Pad 3 Pro, the same SM8850P): one byte a
   FIFO word, stale count and receive interrupt, the TLV route, and BtLeAssist.h (shorter connection intervals for LE keyboards and mice).

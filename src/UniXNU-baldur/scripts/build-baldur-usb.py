@@ -150,6 +150,8 @@ def driver_rules(data: bytes) -> str:
         need(name in kexts.get(bundle, {}), f"no rule {name} of {bundle}")
         rule = {key: text(value) for key, value in pairs(kexts[bundle][name]).items() if key not in ("IOMatchDefer", "IOPersonalityPublisher")}
         rule["IOProbeScore"] = f'<integer size="32">{RULE_SCORE:#x}</integer>'
+        if "IOUSBHostHIDDevice" in bundle:  # no "allow accessory to connect?" for the keyboard it would take to answer (as MiaM1ku's port)
+            rule["Built-In"], rule["HIDRMDeviceState"] = "<true/>", "<string>Allowed</string>"
         rules.append("<dict>" + "".join(f"<key>{escape(key)}</key>{value}" for key, value in rule.items()) + "</dict>")
     xml = "<array>" + "".join(rules) + "</array>"
     need(xml.isascii(), "a rule has a character outside ASCII")

@@ -295,6 +295,7 @@ archives = [
   "build-baldur-usb.py",
   # Built-in speakers (docs/baldur-audio.md); links in local/audio-fw/aw882xx_acf.bin (private).
   "build-baldur-audio.py",
+  "build-baldur-sensors.py",
   # Bluetooth, powered through build-baldur-wifi.py (docs/baldur-bluetooth.md).
   "build-baldur-bluetooth.py",
 ]
@@ -355,9 +356,9 @@ kernel_args = [
 # baldur-gpu=2: start the Adreno 840 and hand it to Metal once its self test passed, else the CPU draws (1: self test only; 0: off).
 # baldur-shots=<s>: pictures of the panel every so often for tools/pull-lab.py; baldur-lab=<s>: restart (into Android) after that time.
 [os_overrides."macos-27.3-26C5035r".adt.chosen.string]
-# iceland-gpu-perf=14, iceland-gpu-dcvs-max=14: at most 902 MHz until the GPU has run here; above that Android uses voltage and current
-# protections (ACD, BCL, CLX) which this driver does not set up.
-baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-max=14 baldur-clock=2 baldur-backlight=2 baldur-battery=2 baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=bluetoothd,BlueTool baldur-wifi=2 baldur-drivers-late=50 baldur-shots=0"
+# iceland-gpu-perf=14: starts at 902 MHz; iceland-gpu-dcvs-max=18: up to 1200 MHz while cool (the same chip runs so in UniXNU-iceland and in
+# MiaM1ku's port, also without Android's adaptive clock distribution). The driver steps down from 82 C.
+baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-min=5 iceland-gpu-dcvs-max=18 baldur-clock=2 baldur-backlight=2 baldur-battery=2 baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=bluetoothd,BlueTool,wifip2pd,sharingd,rapportd baldur-wifi=2 baldur-awdl=1 awdl=1 baldur-audio=2 baldur-sensors=2 baldur-shots=0"
 
 [os_overrides."macos-27.3-26C5035r".payload.adt]
 chip_id = "6050"

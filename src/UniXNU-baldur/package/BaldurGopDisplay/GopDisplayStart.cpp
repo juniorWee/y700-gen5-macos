@@ -39,6 +39,8 @@
 
 extern kmod_info_t g_kernel_kmod_info;
 
+extern "C" void baldur_scan_start(uint64_t base, uint32_t pitch, uint32_t height, IOService *report);   // PanelScan.cpp
+
 /* Build a 128-byte EDID 1.4 block for the TB323FU 8.8-inch 1904x3040@60 Hz
  * internal portrait panel (369.50 MHz, 12x19 cm) so CoreDisplay / WindowServer
  * attaches IODisplayConnect cleanly without depending on UEFI EDID handoff. */
@@ -624,6 +626,12 @@ extern "C" void native_baldur_gop_display_start(void)
         return;
     }
     printf("BALDUR GopDisplay: provider=%s %p\n", provider->getName(), (void *)provider);
+    {
+        PE_Video video = {};
+        if (PE_current_console(&video) == 0 && video.v_width == 1904 && video.v_height == 3040 && video.v_depth == 32) {
+            baldur_scan_start(video.v_baseAddr & ~3ull, uint32_t(video.v_rowBytes), uint32_t(video.v_height), provider);
+        }
+    }
     printf("BALDUR GopDisplay: attaching the display-subsystem node\n");
     attach_gop_device_tree(provider);
 

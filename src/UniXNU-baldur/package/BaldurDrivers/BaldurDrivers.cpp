@@ -29,6 +29,7 @@ const Driver kDrivers[] = {
     {"usb", baldur_usb_start, {"baldur-usb"}, 10, true},
     {"bluetooth", baldur_bluetooth_start, {"baldur-bt"}, 10, true},
     {"wifi", baldur_wifi_start, {"baldur-wifi"}, 15, true},
+    {"sensors", baldur_sensors_start, {"baldur-sensors"}, 3, true},   // waits for audio, which starts the DSP
     {"audio", baldur_audio_start, {"baldur-audio", "baldur-adsp"}, 10, true},
 };
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // en0 of the Wi-Fi driver: an IOEthernetController of the kernelcache's own IONetworkingFamily (Apple's headers; the build compares every
-// vtable slot with the kernelcache, scripts/net-ether-26C5035r.json). From UniXNU-sheng package/ShengEthernet.cpp without its AWDL part.
+// vtable slot with the kernelcache, scripts/net-ether-26C5035r.json). From UniXNU-sheng package/ShengEthernet.cpp; its AWDL part is in
+// BaldurWifiAwdlEther.cpp.
 //
 // How macOS takes it for a Wi-Fi interface: the controller carries IOClassNameOverride = "IO80211Controller" (SystemConfiguration asks
 // IOObjectConformsTo), the interface's subfamily is Wi-Fi, and IO80211.framework finds the interface by IOInterfaceName. The framework
@@ -12,8 +13,7 @@
 //
 // The classes register late: their constructor is kept out of __mod_init_func by the build and called here, once the family is there.
 #include "BaldurWifiInternal.h"
-#include <IOKit/IOMemoryDescriptor.h>
-#include <IOKit/IOUserClient.h>
+#include "BaldurWifiChannel.h"
 #include <kern/thread.h>
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSMetaClass.h>
@@ -44,11 +44,10 @@ static int (*volatile gRequest)(unsigned long, void *);
 static int (*volatile gKernelRequest)(unsigned long, void *, void *, uint32_t);
 static volatile bool gLink;
 
-static constexpr unsigned long kSetRequest = 0x802869c8ul, kGetRequest = 0xc02869c9ul;   // SIOCSA80211, SIOCGA80211
+using baldur_wifi_channel::kGetRequest, baldur_wifi_channel::kSetRequest;
 
 // The framework's request channel. Methods, as IO80211.framework 26C5035r calls them:
-//   0  an Apple80211 request: in {request code, data length, data[0x3c00], the 40-byte request}, out the answer's data (4 bytes holding
-//      the value for a request without data); the result is the request's errno
+//   0  an Apple80211 request (BaldurWifiChannel.h)
 //   1  one byte: requests go through this connection (yes)
 //   5  one byte: events come through this connection (no: over the kernel event socket)
 //   7  one byte: a DriverKit driver (no)
@@ -56,8 +55,6 @@ static constexpr unsigned long kSetRequest = 0x802869c8ul, kGetRequest = 0xc0286
 // the interface names them in NativeSandboxGrantProcess instead (a patch in our kernel's IOUserClient.cpp).
 class BaldurWifiUserClient : public IOUserClient {
     OSDeclareDefaultStructors(BaldurWifiUserClient)
-    enum : uint32_t {kInputSize = 0x3c30, kDataAt = 8, kDataMax = 0x3c00, kRequestAt = 0x3c08, kTypeAt = kRequestAt + 16,
-                     kValueAt = kRequestAt + 20, kLengthAt = kRequestAt + 24};
     bool administrator = false;
 
 public:
@@ -75,99 +72,12 @@ public:
     IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *, OSObject *, void *) override
     {
         switch (selector) {
-        case 0: return request(args);
-        case 1: return answerByte(args, 1);
+        case 0: return baldur_wifi_channel::request(args, administrator, gKernelRequest);
+        case 1: return baldur_wifi_channel::answerByte(args, 1);
         case 5:
-        case 7: return answerByte(args, 0);
+        case 7: return baldur_wifi_channel::answerByte(args, 0);
         default: return kIOReturnUnsupported;
         }
-    }
-
-private:
-    static uint32_t word(const uint8_t *input, uint32_t at)
-    {
-        uint32_t value;
-        memcpy(&value, input + at, sizeof value);
-        return value;
-    }
-    static IOReturn answerByte(IOExternalMethodArguments *args, uint8_t value)
-    {
-        if (!args->structureOutput || args->structureOutputSize < 1) return kIOReturnBadArgument;
-        *static_cast<uint8_t *>(args->structureOutput) = value;
-        args->structureOutputSize = 1;
-        return kIOReturnSuccess;
-    }
-    static bool readInput(IOExternalMethodArguments *args, uint8_t *input)
-    {
-        if (IOMemoryDescriptor *in = args->structureInputDescriptor) {
-            if (in->getLength() != kInputSize || in->prepare() != kIOReturnSuccess) return false;
-            const bool all = in->readBytes(0, input, kInputSize) == kInputSize;
-            in->complete();
-            return all;
-        }
-        if (!args->structureInput || args->structureInputSize != kInputSize) return false;
-        memcpy(input, args->structureInput, kInputSize);
-        return true;
-    }
-    static IOReturn writeOutput(IOExternalMethodArguments *args, const void *from, uint32_t bytes)
-    {
-        if (IOMemoryDescriptor *out = args->structureOutputDescriptor) {
-            if (bytes > args->structureOutputDescriptorSize) bytes = args->structureOutputDescriptorSize;
-            if (out->prepare() != kIOReturnSuccess) return kIOReturnVMError;
-            const bool all = out->writeBytes(0, from, bytes) == bytes;
-            out->complete();
-            if (!all) return kIOReturnVMError;
-            args->structureOutputDescriptorSize = bytes;
-        } else if (args->structureOutput) {
-            if (bytes > args->structureOutputSize) bytes = args->structureOutputSize;
-            memcpy(args->structureOutput, from, bytes);
-            args->structureOutputSize = bytes;
-        }
-        return kIOReturnSuccess;
-    }
-    IOReturn carryOut(IOExternalMethodArguments *args, uint8_t *input, bool set)
-    {
-        const uint32_t sent = word(input, 4);
-        const uint32_t room = args->structureOutputDescriptor ? args->structureOutputDescriptorSize : args->structureOutputSize;
-        // The framework leaves the request's own length empty: a set has as much data as it sent; a get sends the size of its buffer or,
-        // for a single value, nothing and has room for four bytes.
-        uint32_t length = word(input, kLengthAt);
-        if (!length) length = set ? sent : sent ? (sent < room ? sent : room) : room == 4 ? 0 : room;
-        if (length > kDataMax && !set) length = kDataMax;
-        if (length > kDataMax || sent > kDataMax) return kIOReturnBadArgument;
-        if (set && !administrator) {
-            WLOG("a set request %u without the administrator privilege is refused", word(input, kTypeAt));
-            return kIOReturnNotPrivileged;
-        }
-        memcpy(input + kLengthAt, &length, sizeof length);
-        if (sent < length) memset(input + kDataAt + sent, 0, length - sent);
-        int (*const handler)(unsigned long, void *, void *, uint32_t) = gKernelRequest;
-        const int error = handler ? handler(set ? kSetRequest : kGetRequest, input + kRequestAt, input + kDataAt, length) : ENXIO;
-        if (error || set) return static_cast<IOReturn>(error);
-        const uint32_t answered = word(input, kLengthAt);
-        if (!answered) return writeOutput(args, input + kValueAt, 4);
-        return writeOutput(args, input + kDataAt, answered < kDataMax ? answered : static_cast<uint32_t>(kDataMax));
-    }
-    IOReturn request(IOExternalMethodArguments *args)
-    {
-        uint8_t *input = static_cast<uint8_t *>(IOMallocZeroData(kInputSize));
-        if (!input) return kIOReturnNoMemory;
-        IOReturn result = kIOReturnBadArgument;
-        const bool read = readInput(args, input);
-        const uint32_t code = word(input, 0);
-        if (read && (code == kSetRequest || code == kGetRequest)) {
-            result = carryOut(args, input, code == kSetRequest);
-        } else {
-            static unsigned told;
-            if (told < 8) {
-                ++told;
-                WLOG("a request the framework sent is not understood: %s, code %x", read ? "read" : "wrong size", code);
-            }
-        }
-        memset(input, 0, kInputSize);                           // it may hold a password
-        __asm__ volatile("" : : "r"(input) : "memory");
-        IOFreeData(input, kInputSize);
-        return result;
     }
 };
 OSDefineMetaClassAndStructors(BaldurWifiUserClient, IOUserClient)
@@ -378,6 +288,7 @@ void publishThread(void *, wait_result_t)
     } else {
         WLOG("en0 is registered as a Wi-Fi interface, address made from this tablet's chip number");
         baldur_wifi_net_attach();
+        baldur_wifi_awdl_start();
     }
     (void)thread_terminate(current_thread());
 }

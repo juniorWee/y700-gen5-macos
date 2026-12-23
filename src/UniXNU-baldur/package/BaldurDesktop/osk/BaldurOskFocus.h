@@ -44,6 +44,19 @@ static inline OskTouchEvent osk_touch(OskTouch *t, const uint8_t *report, long b
     return OskTouchNothing;
 }
 
+// All ten slots, for the keyboard's own keys. taken: the touch turned out to be a palm, or the system cancelled it; it must do nothing.
+typedef struct { double x, y; bool down, taken; } OskContact;
+
+static inline bool osk_contacts(OskContact c[OskSlots], const uint8_t *report, long bytes) {
+    if (bytes < OskReportBytes || report[0] != OskReportId) return false;
+    for (int s = 0; s < OskSlots; ++s) {
+        const uint8_t *p = report + 1 + 6 * s;
+        const bool tip = p[0] & 1, good = (p[0] & 4) && !(p[0] & 8);
+        c[s] = (OskContact){(double)(p[2] | p[3] << 8) / OskScale, (double)(p[4] | p[5] << 8) / OskScale, tip && good, (tip && !good) || (p[0] & 8)};
+    }
+    return true;
+}
+
 // From the display's own axes to the desktop, both 0..1. The angle is one set in macOS on top (CGDisplayRotation): 0 unless the user turned it.
 static inline void osk_to_desktop(int angle, double u, double v, double *x, double *y) {
     switch (((angle % 360) + 360) % 360) {
@@ -56,8 +69,7 @@ static inline void osk_to_desktop(int angle, double u, double v, double *x, doub
 
 typedef struct {
     bool text;                  // the focused element takes text
-    bool inside;                // the tap was in it
-    bool changed;               // it is not the one of the last tap
+    bool inside;                // the tap was in it, or right next to it
     bool last;                  // the last look after this tap
     bool shown;                 // the keyboard is on the screen
     bool ours;                  // and this helper put it there
@@ -65,6 +77,6 @@ typedef struct {
 typedef enum { OskKeep, OskShow, OskHide } OskAnswer;
 
 static inline OskAnswer osk_focus(OskFocus f) {
-    if (f.text) return !f.shown && (f.inside || f.changed) ? OskShow : OskKeep;
+    if (f.text) return !f.shown && f.inside ? OskShow : OskKeep;     // a field that took the focus by itself asks for no keyboard
     return f.last && f.shown && f.ours ? OskHide : OskKeep;     // focus may still be on its way until the last look
 }

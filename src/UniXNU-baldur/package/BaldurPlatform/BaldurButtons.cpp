@@ -9,12 +9,14 @@
 // The keys are looked at 20 times a second, 50 times while in use. No interrupt: the PMIC arbiter's is one line for every peripheral of
 // that bus. The PMIC is only read, through the arbiter's observer channel of that one block; no PMIC register is ever written.
 //
-// Level 1 logs the presses and publishes nothing. Level 2 publishes the device (package/BaldurTouch/BaldurHidDevice.cpp).
+// Level 1 logs the presses and publishes nothing. Level 2 publishes the device (package/BaldurTouch/BaldurHidDevice.cpp), and a short press of
+// the power key switches the screen (PowerKey.h, BaldurScreen.cpp).
 // The PMIC's own long-press reset stays as the firmware set it.
 //
 // Register use and the 420 ms press from iceland's package/power/IcelandButtonsProbe.cpp.
 #include "BaldurPlatform.h"
 #include "BaldurHidDevice.h"
+#include "PowerKey.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 
 namespace {
@@ -26,7 +28,6 @@ constexpr uint32_t kCommand = 0x00, kStatus = 0x08, kReadData = 0x18, kReadLong 
 constexpr uint8_t kRegType = 0x04, kRegSubtype = 0x05, kRegLevels = 0x10;
 constexpr uint8_t kPonPower = 1u << 7, kPonResin = 1u << 6;
 constexpr uint8_t kPower = 1u << 0, kVolumeUp = 1u << 1, kVolumeDown = 1u << 2;   // the report's bits
-constexpr uint32_t kPowerPressMs = 420;   // loginwindow ignores a shorter press of a Mac's power key
 
 // Consumer control: three keys, five bits of padding.
 const uint8_t kDescriptor[] = {0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x09, 0x30,
@@ -142,10 +143,11 @@ void keyThread(void *, wait_result_t)
     }
     uint8_t seen = look(), sent = 0, ignored = seen;   // a key that is down from the start counts after it was released once
     if (ignored) BP_LOG("buttons: down from the start, ignored until released: %#x", ignored);
-    uint64_t usedMs = baldur_platform_ms(), powerMs = 0;
+    uint64_t usedMs = baldur_platform_ms();
+    baldur_buttons::PowerKey power;
     uint32_t told = 0, errors = 0;
     for (;;) {
-        IOSleep(sent || baldur_platform_ms() - usedMs < 10000 ? 20 : 50);
+        IOSleep(sent || power.busy() || baldur_platform_ms() - usedMs < 10000 ? 20 : 50);
         uint8_t raw = look();
         if (raw != seen) {
             IOSleep(10);
@@ -159,8 +161,13 @@ void keyThread(void *, wait_result_t)
         if (seen) usedMs = now;
         ignored &= seen;
         uint8_t keys = seen & ~ignored;
-        if (keys & ~sent & kPower) powerMs = now;
-        if (sent & ~keys & kPower && now - powerMs < kPowerPressMs) keys |= kPower;
+        if (gLevel >= 2) {
+            using Act = baldur_buttons::PowerKey::Act;
+            const Act act = power.update(keys & kPower, now);
+            if (act == Act::Long) baldur_platform_screen_on();
+            if ((act == Act::Short && baldur_platform_screen_key()) || baldur_platform_screen_wake_asked()) power.tap(now);
+            keys = uint8_t((keys & ~kPower) | (power.reported() ? kPower : 0));
+        }
         if (keys == sent) continue;
         if (device && report) {
             *static_cast<uint8_t *>(report->getBytesNoCopy()) = keys;

@@ -5,6 +5,7 @@
 //   BaldurWifiDma.cpp    memory the radio may reach, and its entry in the apps SMMU
 //   BaldurWifiNet.cpp    frames between the radio and en0; the requests of airportd (Apple80211)
 //   BaldurWifiEther.cpp  en0 itself (IOEthernetController)
+//   BaldurWifiAwdl.cpp, BaldurWifiAwdlEther.cpp  AirDrop's awdl0, only with baldur-awdl=1
 #pragma once
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
@@ -32,6 +33,9 @@ void baldur_wifi_net_failed(void);
 void baldur_wifi_net_leave(void);
 void baldur_wifi_net_opened(void);
 uint32_t baldur_wifi_net_sent(void);
+bool baldur_wifi_net_usable(void);                              // the core may be entered
+bool baldur_wifi_net_power(void);                               // macOS wants the radio on
+void baldur_wifi_net_country(char code[3]);
 
 // en0 (BaldurWifiEther.cpp). start: true when this driver publishes en0, so that nobody else has to.
 bool baldur_wifi_ethernet_start(void);
@@ -40,6 +44,23 @@ void baldur_wifi_ethernet_attach(int (*output)(mbuf_t), int (*request)(unsigned 
 void baldur_wifi_ethernet_link(bool up);
 void baldur_wifi_ethernet_speed(uint64_t bitsPerSecond);
 ifnet_t baldur_wifi_ethernet_ifnet(void);
+
+// AirDrop (BaldurWifiAwdl.cpp). start: after en0; does nothing without baldur-awdl=1, and then neither does any of the others.
+void baldur_wifi_awdl_start(void);
+bool baldur_wifi_awdl(void);                                    // awdl0 exists
+void baldur_wifi_awdl_radio(void);                              // the radio came up, or macOS switched it
+void baldur_wifi_awdl_failed(void);                             // any thread, as baldur_wifi_net_failed
+// from awdl0 (BaldurWifiAwdlEther.cpp)
+void baldur_wifi_awdl_opened(void);
+void baldur_wifi_awdl_enabled(bool on);
+int baldur_wifi_awdl_output(mbuf_t packet);                     // takes the packet in any case; an errno
+int baldur_wifi_awdl_ioctl(unsigned long command, void *request);
+int baldur_wifi_awdl_request(unsigned long command, void *request, void *data, uint32_t capacity);
+// to awdl0. publish: null, or the step that failed.
+const char *baldur_wifi_awdl_publish(const uint8_t mac[6]);
+void baldur_wifi_awdl_link(bool up);
+ifnet_t baldur_wifi_awdl_ifnet(void);
+void baldur_wifi_awdl_event(uint32_t code, const void *payload, size_t length);
 }
 
 namespace baldur_wifi {

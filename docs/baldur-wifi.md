@@ -18,6 +18,7 @@ in the package. mac80211, cfg80211, MHI and QRTR are GPL-2.0: a kernel with this
 | `wifi-hw-csum=1` | checksums by the radio (default: by macOS) |
 | `wcn-hv=1` | upstream's higher rail voltages |
 | `en0=0` | no en0 at all, neither ours nor the plain one |
+| `baldur-awdl` | 0/absent: no awdl0, the radio core never hears of AWDL. 1: awdl0 for AirDrop (needs `baldur-wifi=2`). Other values: as 0 |
 
 Order for a first test: 1, 3, 4, 2. The start function returns at once; a line `next: ...` is flushed to storage before each step that can hang.
 
@@ -73,6 +74,46 @@ join to `unixnu-wpa_supplicant`, a root daemon that does the WPA handshake. **Wi
 
 en0 exists from early boot, long before the radio; until then it answers as switched on and busy. The first "power off" airportd sends at
 start-up is ignored once, because this macOS never had a radio and may have "off" stored. A later "off" by the user works.
+
+**After a restart** nothing of ours reconnects, and nothing has to: airportd joins known networks by itself. In lab24 it stored the password in the
+system keychain and read it back without an error; no log shows a restart after that yet. The Y700-5th-Gen port needed a password file because its
+own daemon read the keychain (-25293); ours never asks for a password there.
+
+## AirDrop (awdl0), not tried on the tablet
+
+`BaldurWifiAwdl.cpp` (requests, packets), `BaldurWifiAwdlEther.cpp` (the interface), `WifiAwdlCore.h` (sheng's request layouts). The protocol is the
+core's `nw_awdl_*.c`: a second device in the firmware (P2P device) that visits channels 6, 44 and 149 with remain-on-channel, a few milliseconds at
+a time. The core does nothing for it until macOS switches AWDL on.
+
+- **Joined network first** (`core/0001`): while AWDL only looks around, visits are at least 0.96 s apart when en0 has traffic, 8 s during a download.
+  During a transfer (six seconds after the last packet of a connection) 96 ms. Expect a slower network during a transfer, not otherwise.
+- **Aggregated frames** (`ath12k/0004`, `0011`): with AWDL on, the chip's monitor filter hands over frames that the core puts back into the normal path.
+  Each subframe now keeps the addresses and the "more follow" mark of its frame. Without AWDL none of this code runs.
+- **User space**: `vmm-hide=bluetoothd,BlueTool,wifip2pd,sharingd,rapportd`, because sharingd calls AirDrop "not ready" on a virtual machine.
+  `airdrop-compat` (UniXNU's library in rapportd) is on by default.
+- **Switching it on**: Finder > AirDrop, or Control Center > AirDrop, "Everyone". "Contacts Only" needs Apple certificates that this machine lacks.
+  Others report a six-digit code on the first transfer. One port asks to sign out of the Apple Account; with `airdrop-compat` that should not be needed.
+- **Tests**: `package/BaldurWifi/tests/run.sh` (address, undefined-behaviour and thread checkers).
+
+| log line | meaning |
+|---|---|
+| `wifi-awdl: awdl0 is there` | the interface exists |
+| `awdl0 failed at: ...` | no AirDrop, Wi-Fi goes on |
+| `wifip2pd opened awdl0's request channel` | macOS found it. Missing: wifip2pd does not run or does not see AWDL in the card's abilities |
+| `AWDL on` | AirDrop asked for it. Missing with the AirDrop window open: `vmm-hide`, or Bluetooth off |
+| `on, following, peers 1; announcements out .. in ..` | in stays 0: the chip delivers no AWDL frames (receive filter); out stays 0: remain-on-channel refused |
+| `a peer is reachable, .. dBm -> 0` | macOS may connect. Another number: awdl0 has no route to it |
+| `packets out .. in ..` | in stays 0 with a reachable peer: data frames are lost; look at `lost` |
+
+What is known about this chip's firmware, and what is not:
+
+- The Pad 2 Pro's own WCN7860 driver runs AWDL beside a station with a second device (id 1), sends its data as WMI messages and warns that a second
+  *peer* on a station device stops the firmware. We create no peer for AWDL. That driver uses a plain station device with channel switches, though;
+  ours is a P2P device with remain-on-channel, seen working only on the WCN7850 with this same core.
+- This tablet's firmware says at start `offchan_tx_wmi=0 offchan_data_tid=1` (m3-log23, m3-log24), so the core sends unicast data with the off-channel
+  data command. Whether the firmware sends it is open. If not, others see the tablet and it sees them, but transfers never start.
+- The receive filter that lets AWDL's address through is taken over from the QCC2072 layout (`ath12k/0004`), unproven here.
+- If the firmware stops because of any of this, Wi-Fi is gone until the next restart; then drop `baldur-awdl=1`.
 
 ## After a failure
 

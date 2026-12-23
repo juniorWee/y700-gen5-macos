@@ -18,5 +18,6 @@ Every driver folder under `src/UniXNU-baldur/package/` has an `UPSTREAM` file th
 | [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) | UEFI platform package and BootShim patch | BSD-2-Clause-Patent |
 | [apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu) | The kernel patches quote a few lines of context around each change | APSL-2.0 |
 | [UniXNU/Ath12kWifi](https://github.com/UniXNU/Ath12kWifi) (Linux ath12k, mac80211) | Not here; fetched when building. The patches in `package/BaldurWifi/ath12k` apply to it | BSD-3-Clause-Clear and GPL-2.0 |
+| [MiaM1ku/Y700-5th-Gen-macOS](https://github.com/MiaM1ku/Y700-5th-Gen-macOS) (the same tablet), [UniXNU-Pagani-Drivers](https://github.com/UniXNU/UniXNU-Pagani-Drivers), UniXNU-piano | Sensors: the DSP's file service and sensor protocol; the idea of waking the GPU with a touch | BSD-2-Clause |
 
 Facts only, no code: [joonhoekim/tb323fu-linux](https://github.com/joonhoekim/tb323fu-linux), [chenyuhao0628/legion-y700-gen4-macos](https://github.com/chenyuhao0628/legion-y700-gen4-macos), the Linux kernel.

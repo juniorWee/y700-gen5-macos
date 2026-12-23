@@ -3,14 +3,15 @@
 """Build the TB323FU Wi-Fi archive (libBaldurWifi.a): board driver, en0, the ath12k core from source, and the firmware.
 
 The core is the Ath12kWifi module (Linux v7.0 ath12k + mac80211 + cfg80211 + MHI + QRTR + QMI on a small shim) at a fixed commit,
-with the patches of package/BaldurWifi/ath12k (file "series"). Nothing is downloaded here: the checkout, its deps/ and Apple's
+with the patches of package/BaldurWifi/ath12k (for Linux's part) and package/BaldurWifi/core (for the module's own src/; both have a
+file "series"). Nothing is downloaded here: the checkout, its deps/ and Apple's
 IONetworkingFamily headers must already be there (BALDUR_ATH12K_DIR, BALDUR_IONETWORKING_DIR; defaults below).
 
 The radio firmware is the tablet's own (from its /vendor/firmware_mnt/image/peach). It is linked in from the private directory
 BALDUR_WIFI_FW_DIR and is never committed.
 
 How the core is compiled (flags, include trees, the renaming of its global names) follows UniXNU-sheng scripts/build-ath12k-wifi.py;
-how en0's class is bound to the kernelcache's IONetworkingFamily follows UniXNU-iceland package/build-iceland-legacy-display.py.
+how the classes of en0 and awdl0 are bound to the kernelcache's IONetworkingFamily follows UniXNU-iceland package/build-iceland-legacy-display.py.
 
   build-baldur-wifi.py               the kernel archive
   build-baldur-wifi.py --core        only the ath12k core objects
@@ -119,7 +120,32 @@ def prepare_core(module: Path, patches: Path) -> list[dict]:
     return record
 
 
-def core_jobs(module: Path, raw: Path) -> list[tuple[Path, Path, list[str]]]:
+def patch_module_sources(module: Path, patches: Path, copies: Path) -> tuple[dict[str, Path], list[dict]]:
+    """Copies of the module's own sources with package/BaldurWifi/core applied; the checkout itself stays as it was fetched."""
+    names = [l.strip() for l in (patches / "series").read_text().splitlines() if l.strip() and not l.startswith("#")]
+    need(sorted(names) == sorted(p.name for p in patches.glob("*.patch")), "core/series does not list exactly the *.patch files")
+    fresh = copies.with_name(copies.name + ".new")
+    shutil.rmtree(fresh, ignore_errors=True)
+    fresh.mkdir(parents=True)
+    replaced: dict[str, Path] = {}
+    for name in names:
+        targets = re.findall(r"^\+\+\+ b/(\S+)", (patches / name).read_text(), re.M)
+        need(targets, f"{name}: no target files")
+        for target in targets:
+            need(re.fullmatch(r"src/[\w-]+\.c", target) and (module / target).is_file(), f"{name}: {target} is not one of the module's sources")
+            if target not in replaced:
+                (fresh / target).parent.mkdir(exist_ok=True)
+                shutil.copyfile(module / target, fresh / target)
+                replaced[target] = copies / target
+        result = subprocess.run(["git", "apply", "-p1", str(patches / name)], cwd=fresh, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(fresh.parent)})
+        need(result.returncode == 0, f"{name} does not apply:\n{result.stdout}")
+    shutil.rmtree(copies, ignore_errors=True)
+    fresh.rename(copies)
+    return replaced, [{"name": n, "sha256": digest(patches / n)} for n in names]
+
+
+def core_jobs(module: Path, raw: Path, replaced: dict[str, Path]) -> list[tuple[Path, Path, list[str]]]:
     out = module / "out"
     inc = lambda *paths: [a for p in paths for a in ("-I", str(p))]
     trees = {"ath12k": inc(out / "ath12k-src", out / "ath12k-src/wifi7"), "mhi": inc(out / "mhi-src"), "qmi": inc(out / "os-src"),
@@ -133,7 +159,7 @@ def core_jobs(module: Path, raw: Path) -> list[tuple[Path, Path, list[str]]]:
         if not line or line.startswith("#"):
             continue
         tree, _, name = line.partition(":") if ":" in line else ("", "", line)
-        src = (roots[tree] if tree else module) / name
+        src = roots[tree] / name if tree else replaced.get(name, module / name)
         prefix = "w7_" if "/wifi7/" in str(src) else f"{tree}_" if tree else ""
         extra = list(trees.get(tree, trees["ath12k"] if name.startswith("src/") else []))
         if name.startswith("src/nw_cfg80211_") or name == "src/nw_awdl_bridge.c":
@@ -146,11 +172,14 @@ def core_jobs(module: Path, raw: Path) -> list[tuple[Path, Path, list[str]]]:
             extra = [*extra, "-Daes_siv_encrypt=nw_aes_siv_encrypt", "-Daes_siv_decrypt=nw_aes_siv_decrypt"]
         jobs.append((src, raw / f"{prefix}{src.stem}.o", extra))
     need(len({o for _, o, _ in jobs}) == len(jobs), "two core sources have the same object name")
+    need(set(replaced.values()) <= {s for s, _, _ in jobs}, "a patch in core/ is for a source that is not compiled")
     return jobs
 
 
-def build_core(module: Path, patches: Path, output: Path, triple: str) -> tuple[list[Path], list[dict]]:
-    record = prepare_core(module, patches)
+def build_core(module: Path, package: Path, output: Path, triple: str) -> tuple[list[Path], list[dict]]:
+    record = prepare_core(module, package / "ath12k")
+    replaced, more = patch_module_sources(module, package / "core", output / "core-src")
+    record += more
     raw, final = output / "core-raw", output / "core"
     raw.mkdir(parents=True, exist_ok=True)
     final.mkdir(parents=True, exist_ok=True)
@@ -163,7 +192,7 @@ def build_core(module: Path, patches: Path, output: Path, triple: str) -> tuple[
              '-DCONFIG_MAC80211_RC_DEFAULT=""', "-nostdinc", "-isystem", str(module / "shim/libc"), "-isystem", resource,
              "-include", "lx_pci.h", "-I", str(module / "shim/include"), "-I", str(module / "include"), "-I", str(module / "out/pinned"),
              "-I", str(module / "src"), "-I", str(module / "out"), *shlex.split(os.environ.get("BALDUR_ATH12K_FLAGS", ""))]
-    jobs = core_jobs(module, raw)
+    jobs = core_jobs(module, raw, replaced)
 
     def build(job: tuple[Path, Path, list[str]]) -> bool:
         src, obj, extra = job
@@ -205,7 +234,7 @@ def build_core(module: Path, patches: Path, output: Path, triple: str) -> tuple[
     return objects, record
 
 
-# ---- en0: the classes of the kernelcache's own IONetworkingFamily -------------------------------------------------------------------
+# ---- en0 and awdl0: the classes of the kernelcache's own IONetworkingFamily -------------------------------------------------------------------
 
 def macho_sections(data: bytes) -> tuple[tuple, list[dict]]:
     need(struct.unpack_from("<I", data)[0] == 0xFEEDFACF, "not a 64-bit Mach-O object")
@@ -247,21 +276,22 @@ def object_vtable(data: bytes, found: list[tuple[str, int, int]], name: str, cou
     return [entries.get(va + 16 + 8 * i) for i in range(count)]
 
 
-def bind_ethernet(output: Path, obj: Path, abi: dict, classes: tuple[tuple[str, str, str], ...], assemble) -> list[Path]:
-    """Addresses for every name of the family that our two classes use; each vtable slot is compared with the kernelcache's."""
+def bind_ethernet(output: Path, objects: dict[Path, tuple[tuple[str, str, str], ...]], abi: dict, assemble) -> list[Path]:
+    """Addresses for every name of the family that our classes use (objects: which are in which file); each vtable slot is compared with the kernelcache's."""
     slide = int(abi["collection_slide"], 16)
     pure = int(abi["pure_target"], 16)
     family = tuple(f"{len(c)}{c}" for c in ("IONetworkController", "IOEthernetController", "IONetworkMedium", "IONetworkInterface",
                                             "IOEthernetInterface", "IOOutputQueue"))
     bindings = {n: int(v, 16) + slide for n, v in abi["bindings"].items()}
-    data = obj.read_bytes()
-    found = object_symbols(data)
-    used = {n for n, _, k in found if k == 1 and any(c in n for c in family)}
-    for cls, base, key in classes:
+    contents = {obj: obj.read_bytes() for obj in objects}
+    symbols = {obj: object_symbols(data) for obj, data in contents.items()}
+    used = {n for found in symbols.values() for n, _, k in found if k == 1 and any(c in n for c in family)}
+    classes = [(obj, *entry) for obj, entries in objects.items() for entry in entries]
+    for obj, cls, base, key in classes:
         slots = [(int(t, 16), int(d, 16)) for t, d in abi[key]]
         table = f"__ZTV{len(cls)}{cls}"
         own = (f"__ZN{len(cls)}{cls}", f"__ZNK{len(cls)}{cls}")
-        entries = object_vtable(data, found, table, len(slots) + 1)
+        entries = object_vtable(contents[obj], symbols[obj], table, len(slots) + 1)
         need(all(entries[:len(slots)]) and not entries[len(slots)], f"{table}: not exactly {len(slots)} entries of {base}")
         overridden = {}
         for i, (name, word) in enumerate(entries[:len(slots)]):
@@ -289,7 +319,7 @@ def bind_ethernet(output: Path, obj: Path, abi: dict, classes: tuple[tuple[str, 
             code += f".globl {name}\n{name}:\n bti c\n b {name}.original\n"
     (output / "eth-bindings.S").write_text(code)
     (output / "eth-addresses.S").write_text(addresses)
-    print(f"baldur-wifi: en0 bound to the kernelcache: {len(used)} names, {', '.join(c[0] for c in classes)} vtables match")
+    print(f"baldur-wifi: en0 and awdl0 bound to the kernelcache: {len(used)} names, {', '.join(c[1] for c in classes)} vtables match")
     return [assemble(output / "eth-bindings.S"), assemble(output / "eth-addresses.S")]
 
 
@@ -357,7 +387,7 @@ def main() -> None:
     output = tree / "build/baldur-wifi"
     output.mkdir(parents=True, exist_ok=True)
 
-    objects, patches = build_core(module, source / "ath12k", output, target.TRIPLE)
+    objects, patches = build_core(module, source, output, target.TRIPLE)
     if "--core" in sys.argv:
         return
 
@@ -390,17 +420,24 @@ def main() -> None:
     flags = ["-Os", "-Dconstinit=", "-DXNU_TARGET_OS_OSX=1", "-Wno-sign-conversion", "-Wno-shorten-64-to-32",
              "-Wno-missing-field-initializers", "-Wno-unused-function", "-Wframe-larger-than=3000",
              f"-DBALDUR_WIFI_CONTROLLER_SIZE={abi['instance_size']}", f"-DBALDUR_WIFI_INTERFACE_SIZE={abi['interface_instance_size']}"]
-    for name in ("BaldurWcnPower.cpp", "BaldurWifi.cpp", "BaldurWifiPcie.cpp", "BaldurWifiDma.cpp", "BaldurWifiNet.cpp", "BaldurWifiEther.cpp"):
+    # Their classes are registered by the driver itself, once IONetworkingFamily is loaded: the constructor is taken out of __mod_init_func.
+    ethernet = {"BaldurWifiEther.cpp": (("BaldurWifiController", "IOEthernetController", "slots"),
+                                        ("BaldurWifiInterface", "IOEthernetInterface", "interface_slots")),
+                "BaldurWifiAwdlEther.cpp": (("BaldurAwdlController", "IOEthernetController", "slots"),
+                                            ("BaldurAwdlInterface", "IOEthernetInterface", "interface_slots"))}
+    bound = {}
+    for name in ("BaldurWcnPower.cpp", "BaldurWifi.cpp", "BaldurWifiPcie.cpp", "BaldurWifiDma.cpp", "BaldurWifiNet.cpp", "BaldurWifiAwdl.cpp",
+                 *ethernet):
         obj = output / (Path(name).stem + ".o")
         log_and_check(subprocess.run(build_compile_cmd(cxx, source / name, obj, includes, flags), cwd=cxx["directory"], text=True,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT), obj, name)
-        if name == "BaldurWifiEther.cpp":
-            objects += bind_ethernet(output, obj, abi, (("BaldurWifiController", "IOEthernetController", "slots"),
-                                                        ("BaldurWifiInterface", "IOEthernetInterface", "interface_slots")), assemble)
-            late = output / "BaldurWifiEther.late.o"
-            defer_constructor(obj, late, "__GLOBAL__sub_I_BaldurWifiEther.cpp")
+        if name in ethernet:
+            bound[obj] = ethernet[name]
+            late = output / (Path(name).stem + ".late.o")
+            defer_constructor(obj, late, f"__GLOBAL__sub_I_{name}")
             obj = late
         objects.append(obj)
+    objects += bind_ethernet(output, bound, abi, assemble)
     text, report = firmware_source(firmware)
     (output / "BaldurWifiFirmware.S").write_text(text)
     objects.append(assemble(output / "BaldurWifiFirmware.S"))

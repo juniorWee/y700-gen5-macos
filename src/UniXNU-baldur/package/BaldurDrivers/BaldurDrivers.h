@@ -13,6 +13,7 @@ void baldur_bluetooth_start(void);
 void baldur_wifi_start(void);
 bool baldur_wifi_ethernet_start(void);   // early: true when Wi-Fi brings en0 (baldur-wifi=2), else BaldurEthernet does
 void baldur_audio_start(void);
+void baldur_sensors_start(void);   // before audio: it waits for the DSP that audio starts
 
 void baldur_drivers_start(void);
 #ifdef __cplusplus

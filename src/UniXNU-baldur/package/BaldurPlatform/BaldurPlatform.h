@@ -76,10 +76,14 @@ bool baldur_platform_late_classes(const char *const *names, unsigned count, void
 
 // One function each. level: 1 looks and logs, 2 works (see docs/baldur-platform.md); never called with 0.
 void baldur_platform_poweroff(uint32_t level);
+bool baldur_platform_leaving(void);       // a restart or power off has begun: seconds are left
 void baldur_platform_battery(uint32_t level);
 void baldur_platform_buttons(uint32_t level);
 void baldur_platform_syscfg(uint32_t level);
 void baldur_platform_thermal(uint32_t level);
+bool baldur_platform_screen_key(void);                  // BaldurScreen.cpp: a short press; true: macOS's display is asleep, tell it
+void baldur_platform_screen_on(void);
+bool baldur_platform_screen_wake_asked(void);           // a touch on a display that macOS turned off, once
 void baldur_platform_acm(uint32_t mode);                // acm/: the software Apple Credential Manager, boot argument acm only
 
 extern "C" {
@@ -88,6 +92,9 @@ void baldur_platform_start(void);                       // the entry point
 int32_t baldur_platform_battery_temp_deci(void);
 // 1 a charger or a powered port is attached, 0 none, -1 unknown.
 int baldur_platform_usb_online(void);
+// The screen (BaldurScreen.cpp): is it lit; may macOS have this touch.
+bool baldur_screen_lit(void);
+bool baldur_screen_touch(void);
 // Called by reboot_kernel() at its start when the kernel has the optional patch 0114-baldur-shutdown; halt: 1 power off, 0 restart.
 void baldur_platform_shutdown_begin(int halt);
 }

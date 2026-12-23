@@ -17,13 +17,13 @@ LAB = Path(__file__).resolve().parents[1]
 BOARD = LAB / 'src/UniXNU-baldur'
 SKIP_NAMES = {'.DS_Store', '__pycache__', '.cache', '.git'}
 # Not finished, or only of use for the iPadOS port of the sister tablet this board repository started from.
-SKIP_BOARD = ('package/.gitkeep', 'firmware/mu-silicium/make-binaries-wuji.py')
+SKIP_BOARD = ('package/BaldurDp', 'package/.gitkeep', 'firmware/mu-silicium/make-binaries-wuji.py')
 BOARD_FILES = ['board.toml', 'feeds.toml', 'unixnu.lock', 'upstream.lock.json', 'local.toml.example', '.gitignore',
                'tools/pinned-extents-header.py', 'dts/baldur.dts',
                'scripts/baldur_archive_util.py', 'scripts/baldur_hid_abi.py', 'scripts/legacy-display-26C5035r.json', 'scripts/net-ether-26C5035r.json']
 BOARD_TREES = ['package', 'configs', 'firmware', 'soc', 'patches/unixnu']
 TOOLS_SKIP = {'pinfile'}
-DOCS_SKIP = {'driver-port-brief.md'}
+DOCS_SKIP = {'driver-port-brief.md', 'baldur-dp.md'}
 
 
 def copy(source: Path, target: Path):
@@ -53,6 +53,8 @@ def board(out: Path):
     for name in BOARD_TREES:
         tree(BOARD / name, out / name, [f'src/UniXNU-baldur/{s}' for s in SKIP_BOARD])
     for path in BOARD.glob('scripts/build-baldur-*.py'):
+        if path.name == 'build-baldur-dp.py':
+            continue                                 # not finished
         copy(path, out / 'scripts' / path.name)
     series = BOARD / 'patches/xnu-12377/series'
     copy(series, out / 'patches/xnu-12377/series')
@@ -61,9 +63,9 @@ def board(out: Path):
             copy(series.parent / line.strip(), out / 'patches/xnu-12377' / line.strip())
     # The working copy's line belongs to the last test; this one is for a tablet somebody sits at.
     edit(out / 'board.toml', r'(?m)^baldur-boot-args = ".*"$',
-         'baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-max=14 baldur-clock=2 baldur-backlight=2 baldur-battery=2 '
-         'baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=bluetoothd,BlueTool baldur-wifi=2 '
-         'baldur-drivers-late=50 baldur-shots=0"')
+         'baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-min=5 iceland-gpu-dcvs-max=18 baldur-clock=2 baldur-backlight=2 baldur-battery=2 '
+         'baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=bluetoothd,BlueTool,wifip2pd,sharingd,rapportd '
+         'baldur-wifi=2 baldur-awdl=1 awdl=1 baldur-audio=2 baldur-sensors=2 baldur-shots=0"')
 
 
 def upstream_patch(repo: Path, target: Path, base: str, leave_out=()):

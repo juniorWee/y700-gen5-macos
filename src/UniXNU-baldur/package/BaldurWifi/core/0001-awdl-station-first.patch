@@ -1,0 +1,151 @@
+nw_awdl_bridge.c: the station first while AWDL only looks around
+
+After UniXNU Ath12kWifi 40fce605bbf0 "fix(awdl): keep STA ROC backoff under idle action
+frames and escalation" (rpone), rewritten for 1846d2db2bc0. That commit follows a hardware
+data path this driver does not take, so what it calls queued data is here a connection:
+queued data or a unicast TCP/UDP packet to or from a peer in the last six seconds (its
+active_peer_boost, without mDNS). Discovery and background action frames no longer shorten
+the time at home while the station has traffic; during a transfer the gaps are as before.
+Runs only while AWDL is configured (never without baldur-awdl=1).
+
+--- a/src/nw_awdl_bridge.c
++++ b/src/nw_awdl_bridge.c
+@@ -56,6 +56,7 @@
+ #define NW_AWDL_STA_STREAM_XFER_GAP_MS  96u
+ #define NW_AWDL_STA_ESCALATED_GAP_MS    32u
+ #define NW_AWDL_STA_CH6_THROTTLE_MS   4000u
++#define NW_AWDL_SESSION_HOLD_MS       6000u /* a peer connection counts as active this long after its last packet */
+ #define NW_AWDL_DISCOVERY_BOOST_MS    3000u
+ #define NW_AWDL_DIAG_INTERVAL_MS      30000u
+ #define NW_AWDL_UC_HOLD_MAX_MS        700u
+@@ -124,6 +125,7 @@
+   uint64_t offchan_gap_until_ms;
+   uint64_t last_ch6_roc_ms;
+   uint64_t discovery_boost_until_ms;
++  uint64_t session_until_ms;
+   uint32_t last_home_freq_mhz;
+   uint32_t idle_sweep_freqs[4];
+   uint8_t idle_sweep_count;
+@@ -217,6 +219,18 @@
+   lx_shared_spin_unlock(&g_awdl_lock);
+ }
+ 
++/* A unicast TCP or UDP packet between us and a peer: a connection (AirDrop's, not discovery). Multicast, neighbour
++ * discovery and mDNS do not count. */
++static bool awdl_is_session_packet(const uint8_t *eth, size_t len) {
++  if (len < 14u + 40u + 4u || (eth[0] & 0x01u) != 0u) return false;
++  if (eth[12] != 0x86u || eth[13] != 0xddu) return false;
++  const uint8_t *ip6 = eth + 14u;
++  if (ip6[6] == 6u) return true;
++  if (ip6[6] != 17u) return false;
++  const uint8_t *udp = ip6 + 40u;
++  return !(udp[0] == 0x14u && udp[1] == 0xe9u) && !(udp[2] == 0x14u && udp[3] == 0xe9u); /* 5353 */
++}
++
+ static void awdl_notify_bt_coex(int active) {
+   void (*cb)(int) = NULL;
+   int norm = active ? 1 : 0;
+@@ -586,30 +600,33 @@
+ static uint32_t awdl_offchan_roc_gap_ms(const struct nw_sta_coex_state *coex,
+                                         uint32_t target_freq_mhz, bool escalated,
+                                         uint8_t peer_count, bool has_pending_tx,
+-                                        bool discovery_boost) {
++                                        bool session, bool discovery_boost) {
+   if (!coex || !coex->connected || coex->home_freq_mhz == 0u ||
+       target_freq_mhz == 0u || target_freq_mhz == coex->home_freq_mhz)
+     return 0u;
+-  if (coex->bulk_throughput && !escalated && !has_pending_tx) {
+-    /* Sustained STA bulk transfer while AWDL is idle: keep >99.1% home airtime
+-     * so TCP cwnd does not repeatedly collapse during downloads; fresh BLE/UI
+-     * discovery boost drops to 1000 ms and active AWDL transfer snaps to 96 ms. */
++  if (coex->bulk_throughput) {
++    /* Sustained STA bulk transfer: keep >99.1% home airtime unless a peer
++     * connection is active (do not let background action frames or discovery
++     * collapse TCP cwnd). */
++    if (session) return NW_AWDL_STA_STREAM_XFER_GAP_MS;
+     return discovery_boost ? NW_AWDL_STA_STREAM_ROC_GAP_MS
+                            : NW_AWDL_STA_BULK_ROC_GAP_MS;
+   }
+   if (coex->high_throughput) {
+-    /* Never let AWDL escalation override STA high_throughput down to 32 ms: keep
+-     * 1000 ms when AWDL is idle (>95% home airtime for AirPlay/streaming) and
+-     * >= 96 ms balanced home gap during active AWDL transfer. */
+-    return (escalated || has_pending_tx) ? NW_AWDL_STA_STREAM_XFER_GAP_MS
+-                                         : NW_AWDL_STA_STREAM_ROC_GAP_MS;
++    /* Keep 1000 ms without a peer connection (>95% home airtime for
++     * streaming) and >= 96 ms balanced home gap during one. */
++    return session ? NW_AWDL_STA_STREAM_XFER_GAP_MS
++                   : NW_AWDL_STA_STREAM_ROC_GAP_MS;
+   }
++  if (coex->sta_active && !discovery_boost && !session) {
++    /* Do not let background action frames or peer escalation drop interactive
++     * STA (ping/SSH/DNS/web) down to 32/56 ms off-channel gaps. */
++    return NW_AWDL_STA_QUIET_ROC_GAP_MS;
++  }
+   if (escalated)
+     return NW_AWDL_STA_ESCALATED_GAP_MS;
+   if (has_pending_tx)
+     return NW_AWDL_STA_ROC_MIN_GAP_MS;
+-  if (coex->sta_active && !discovery_boost)
+-    return NW_AWDL_STA_QUIET_ROC_GAP_MS;
+   return peer_count > 0u ? NW_AWDL_STA_ROC_MIN_GAP_MS : NW_AWDL_STA_IDLE_ROC_GAP_MS;
+ }
+ 
+@@ -987,6 +1004,8 @@
+   /* Escalate to 5 GHz data slots only on inbound connection triggers (SYN/8770/mDNS/QUIC Initial/NS/NA)
+    * or large (> 512 B) data frames; ignore tiny inbound keepalives. */
+   (void)nw_awdl_proto_note_rx_eth(&rt->proto, rt->decap_scratch, eth_len, lx_now_ms());
++  if (awdl_is_session_packet(rt->decap_scratch, eth_len))
++    rt->session_until_ms = lx_now_ms() + NW_AWDL_SESSION_HOLD_MS;
+   struct nw_awdl_eth_slot *slot = &rt->rx_slots[rt->rx_tail];
+   slot->len = (uint16_t)eth_len;
+   memcpy(slot->frame, rt->decap_scratch, eth_len);
+@@ -1774,19 +1793,20 @@
+         uint64_t req_now_ms = lx_now_ms();
+         bool has_pending_tx = (af_head_freq != 0u || has_tx_data);
+         bool discovery_boost = rt->discovery_boost_until_ms > req_now_ms;
++        bool session = has_tx_data || rt->session_until_ms > req_now_ms;
+         uint32_t min_gap = awdl_offchan_roc_gap_ms(&coex, target_freq, escalated,
+                                                    peer_count, has_pending_tx,
+-                                                   discovery_boost);
++                                                   session, discovery_boost);
++        bool sta_busy = coex.sta_active || coex.high_throughput || coex.bulk_throughput;
+         bool idle_discovery = (peer_count == 0u && !escalated && !has_pending_tx &&
+                                coex.connected && coex.home_freq_mhz != 0u &&
+                                target_freq != coex.home_freq_mhz);
+         bool offchan_sta = coex.connected && coex.home_freq_mhz != 0u && target_freq != coex.home_freq_mhz;
+-        bool sta_protect = offchan_sta && (coex.sta_active || coex.high_throughput) &&
+-                           !escalated && !has_pending_tx && peer_count > 0u;
++        bool sta_protect = offchan_sta && sta_busy && !session && peer_count > 0u;
+         bool skip_redundant_slot0 = sta_protect && slot_freq == target_freq && cur_slot == 0u &&
+                                     idle_ch2 == nw_awdl_freq_to_chan(target_freq);
+-        bool ch6_throttled_now = offchan_sta && !escalated && !has_pending_tx && !discovery_boost &&
+-                                 (coex.sta_active || coex.high_throughput) &&
++        bool ch6_throttled_now = offchan_sta && !session && !discovery_boost &&
++                                 sta_busy &&
+                                  (peer_count > 0u || coex.home_freq_mhz >= 4900u) &&
+                                  rt->last_ch6_roc_ms != 0u && req_now_ms >= rt->last_ch6_roc_ms &&
+                                  (req_now_ms - rt->last_ch6_roc_ms) < NW_AWDL_STA_CH6_THROTTLE_MS;
+@@ -1807,11 +1827,10 @@
+           rt->offchan_gap_until_ms = rt->last_offchan_roc_end_ms + (uint64_t)min_gap;
+         } else if (!sweep_skip && !skip_redundant_slot0 && !skip_ch6_throttle && !skip_late_slot) {
+           uint32_t req_dwell = target_dwell;
+-          if (idle_discovery && !coex.sta_active && !coex.high_throughput &&
++          if (idle_discovery && !sta_busy &&
+               req_dwell < NW_AWDL_IDLE_DISCOVERY_DWELL) {
+             req_dwell = NW_AWDL_IDLE_DISCOVERY_DWELL;
+-          } else if (offchan_sta && !escalated && !has_pending_tx &&
+-                     (coex.sta_active || coex.high_throughput)) {
++          } else if (offchan_sta && !session && sta_busy) {
+             if (isolated_slot && slot_rem_ms < req_dwell) req_dwell = slot_rem_ms;
+             if (req_dwell > NW_AWDL_MIN_ROC_DWELL) req_dwell = NW_AWDL_MIN_ROC_DWELL;
+           } else if (isolated_slot) {
+@@ -2162,6 +2181,8 @@
+     return -ENOBUFS;
+   }
+   (void)nw_awdl_proto_note_tx_eth(&rt->proto, eth, len, tx_enq_ms);
++  if (awdl_is_session_packet(eth, len))
++    rt->session_until_ms = tx_enq_ms + NW_AWDL_SESSION_HOLD_MS;
+   struct nw_awdl_eth_slot *slot = &rt->tx_slots[rt->tx_tail];
+   slot->queued_ms = tx_enq_ms;
+   slot->len = (uint16_t)len;

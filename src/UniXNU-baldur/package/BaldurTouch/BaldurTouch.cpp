@@ -33,6 +33,10 @@ extern const uint32_t baldur_touch_fw_len;
 #include "TouchNative.h"
 #include "../BaldurGopDisplay/PanelTurn.h"
 
+extern "C" bool baldur_screen_touch(void) __attribute__((weak_import)), baldur_screen_lit(void) __attribute__((weak_import));   // package/BaldurPlatform/BaldurScreen.cpp
+extern "C" void iceland_gpu_input_boost(uint32_t ms) __attribute__((weak_import));   // the GPU driver's
+extern "C" void baldur_scan_touched(uint32_t kind) __attribute__((weak_import));
+extern "C" void baldur_scan_wake(void) __attribute__((weak_import));   // the display driver's: the full refresh rate again
 extern "C" uint32_t baldur_panel_turn(void);   // the display driver's: a landscape display on the upright panel
 
 namespace {
@@ -283,7 +287,7 @@ void worker(void *, wait_result_t)
     screenCfg.primaryUsagePage = pianotouch::kPageDigitizer;
     screenCfg.primaryUsage = pianotouch::kUsageTouchScreen;
     // The display driver turns every frame for the upright panel: touches are turned back before macOS sees them.
-    const uint32_t turn = baldur_panel_turn();
+    uint32_t turn = baldur_panel_turn();
     const int32_t deskW = turn ? kPanelH : kPanelW, deskH = turn ? kPanelW : kPanelH;
     static constexpr pianotouch::ScreenDescriptor kUpright = pianotouch::kScreenDescriptor, kLandscape = pianotouch::kScreenDescriptorLandscape;
     screenCfg.reportDescriptor = turn ? kLandscape.bytes : kUpright.bytes;
@@ -315,7 +319,7 @@ void worker(void *, wait_result_t)
 
     uint32_t slotFrames[NVT_MAX_FINGERS + 1] = {};
     uint32_t reports = 0, reportErrors = 0, readErrors = 0, sumErrors = 0, sumGood = 0, touches = 0, reloads = 0, lost = 0, errRun = 0;
-    bool useSum = true, down = false;
+    bool useSum = true, down = false, dark = false;
     uint64_t lastGoodMs = nowMs(), lastTouchMs = 0;
     uint32_t heldBefore = 0;
     int32_t sentX[NVT_MAX_FINGERS + 1] = {}, sentY[NVT_MAX_FINGERS + 1] = {};
@@ -373,6 +377,10 @@ void worker(void *, wait_result_t)
             lost = errRun = 0;
             continue;
         }
+        if (const uint32_t held = baldur_panel_turn(); held != turn) {   // the tablet was turned round
+            if (down) release();
+            turn = held;
+        }
         bool good = !rc && !lost;
         if (good && useSum) {
             if (checksumOk(raw)) {
@@ -408,6 +416,23 @@ void worker(void *, wait_result_t)
         }
         for (unsigned i = 0; i <= NVT_MAX_FINGERS; ++i)
             if (!seen[i]) slotFrames[i] = 0;
+        // On a dark screen a touch means nothing to macOS, and one that began there stays so until all fingers are up.
+        if (n && baldur_screen_touch && !baldur_screen_touch()) dark = true;
+        else if (!n) dark = false;
+        if (dark) {
+            if (down) release();
+            IOSleep(baldur_screen_lit && !baldur_screen_lit() ? 40 : 8);
+            continue;
+        }
+        // Everything the next picture needs wakes up while macOS is still being told: the panel's full rate, the GPU's clock and memory.
+        if (n && baldur_scan_wake) baldur_scan_wake();
+        static uint32_t boost = 1, turns = 0;                       // baldur-boost: 0 never, 1 always, 2 every other touch, to compare
+        static bool asked = false;
+        if (!asked) asked = true, (void)PE_parse_boot_argn("baldur-boost", &boost, sizeof boost);
+        if (n && !down) ++turns;
+        const bool raise = boost == 1 || (boost == 2 && (turns & 1));
+        if (n && raise && iceland_gpu_input_boost) iceland_gpu_input_boost(200);
+        if (n && !down && baldur_scan_touched) baldur_scan_touched(raise);
         if (n && !down && !toggled && ++touches <= 5u)   // no more: taps on an on-screen keyboard spell passwords
             IOLog("BALDUR Touch: touch %u fingers=%u raw=%u,%u pixel=%d,%d reports=%u errors=%u\n", touches, n, fingers[0].x,
                   fingers[0].y, contacts[0].x, contacts[0].y, reports, reportErrors);
@@ -426,7 +451,7 @@ void worker(void *, wait_result_t)
             IOSleep(4);
             continue;
         }
-        // A finger that comes or goes is sent at once, a moving one about 140 times a second (more often than the panel draws), a resting
+        // A finger that comes or goes is sent at once, a moving one up to 300 times a second, a resting
         // one 60 times.
         uint32_t held = 0;
         bool moved = false;
@@ -434,7 +459,22 @@ void worker(void *, wait_result_t)
             held |= 1u << contacts[i].id;
             moved = moved || contacts[i].x != sentX[contacts[i].id] || contacts[i].y != sentY[contacts[i].id];
         }
-        if (direct && n && down && held == heldBefore && now - lastTouchMs < (moved ? 6u : 16u)) {
+        // How often the controller has something new: times only, no positions.
+        static uint32_t steps = 0, stepUs = 0, told = 0;
+        static uint64_t changedAt = 0;
+        if (n && moved) {
+            uint64_t us = 0;
+            const uint64_t at = mach_absolute_time();
+            absolutetime_to_nanoseconds(at - changedAt, &us);
+            us /= 1000;
+            changedAt = at;
+            if (down && us < 20000) ++steps, stepUs += uint32_t(us);
+            if (steps == 1000) {
+                if (told++ < 10) IOLog("BALDUR Touch: a moving finger is new every %u us\n", stepUs / steps);
+                steps = stepUs = 0;
+            }
+        }
+        if (direct && n && down && held == heldBefore && now - lastTouchMs < (moved ? 3u : 16u)) {
             IOSleep(2);
             continue;
         }
@@ -454,7 +494,7 @@ void worker(void *, wait_result_t)
             lastTouchMs = now;
         }
         down = n != 0;
-        IOSleep(n ? 2 : now - lastTouchMs < 3000u ? 4 : 8);
+        IOSleep(n ? 1 : now - lastTouchMs < 10000u ? 2 : 4);     // a finger must not wait to be seen
     }
 }
 

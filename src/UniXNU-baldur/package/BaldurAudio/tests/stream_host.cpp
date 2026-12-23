@@ -25,6 +25,12 @@ static uint32_t simWrite(uint8_t *out, uint32_t capacity, uint32_t port, uint32_
 #include "../BaldurAudioReach.h"
 #define baldur_audio_ar_write simWrite
 #include "../BaldurAudio.cpp"
+
+// The accelerometer on the same link has its own test (BaldurSensors/tests).
+
+extern "C" void baldur_sensors_link(QcomGlink *, void (*)(void)) {}
+extern "C" void baldur_sensors_service(uint32_t) {}
+extern "C" uint32_t baldur_sensors_pace(uint32_t ms) {return ms;}
 #undef baldur_audio_ar_write
 
 extern "C" {

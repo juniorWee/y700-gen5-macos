@@ -30,6 +30,7 @@ SOURCES = (
     ("BaldurBattery.cpp", False),
     ("BaldurSmartBattery.cpp", True),
     ("BaldurButtons.cpp", False),
+    ("BaldurScreen.cpp", False),
     ("BaldurSysCfg.cpp", True),
     ("BaldurThermalLevel.cpp", True),
     ("acm/MinimalAppleACMRegistry.c", False),

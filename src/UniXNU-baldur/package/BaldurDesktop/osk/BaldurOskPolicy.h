@@ -38,13 +38,15 @@ static inline bool tb_osk_streq(const char *a, const char *b) {
 #define TB_OSK_HID_USAGE_GD_KEYBOARD 0x06u
 
 // Classify an IOHIDDevice as an external physical keyboard.
-// Ignore Built-In devices, Virtual/software keyboards, and the tablet's own input devices.
+// Ignore Built-In devices, Virtual/software keyboards, and the tablet's own input devices. What is plugged in counts although its driver calls it
+// built in (build-baldur-usb.py, so that macOS does not ask for each one); a receiver does not, a mouse alone looks the same.
 static inline bool tb_osk_is_external_keyboard(bool builtIn,
                                                const char *transport,
                                                const char *product,
                                                uint32_t primaryUsagePage,
                                                uint32_t primaryUsage) {
-    if (builtIn) return false;
+    if (builtIn && !tb_osk_streq(transport, "USB")) return false;
+    if (product && strstr(product, "Receiver")) return false;
     if (primaryUsagePage != TB_OSK_HID_PAGE_GENERIC_DESKTOP ||
         primaryUsage != TB_OSK_HID_USAGE_GD_KEYBOARD) {
         return false;

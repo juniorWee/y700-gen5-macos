@@ -494,6 +494,22 @@ void linkThread(void *, wait_result_t)
             BP_LOG("battery: no channel after 30 s: version %s, FIFO %s, %u in, %u out, others open: %s", agreed ? "agreed" : "not agreed",
                    b.glink.rx.data ? "there" : "missing", b.glink.rx_messages, b.glink.tx_messages, b.glink.unknown_names);
         }
+        // The SOCCP goes on running while everything else restarts. Left in the middle of a conversation (test 26 and 27, with a hub on the port and
+        // so more to tell), it did not answer the next system: Android waited for its battery for ever. So it is told before we go.
+        if (baldur_platform_leaving()) {
+            const uint64_t from = baldur_platform_ms();
+            while (b.sent && baldur_platform_ms() - from < 300) (void)qcom_glink_poll(&b.glink), IOSleep(5);
+            const bool answered = !b.sent;
+            int rc = QcomGlinkAgain;
+            while (!qcom_glink_closed(b.channel) && baldur_platform_ms() - from < 1200) {
+                if (rc == QcomGlinkAgain) rc = qcom_glink_close(&b.glink, b.channel);
+                if (qcom_glink_poll(&b.glink) < 0) break;
+                IOSleep(5);
+            }
+            BP_LOG("battery: goodbye to the SOCCP: last request %s, channel %s after %llu ms", answered ? "answered" : "NOT answered",
+                   qcom_glink_closed(b.channel) ? "closed by both" : "NOT closed by it", baldur_platform_ms() - from);
+            break;
+        }
         ask();
         if (b.complete) publish();
         const uint64_t now = baldur_platform_ms();

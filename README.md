@@ -1,5 +1,9 @@
 # macOS 27.3 on the Lenovo Legion Y700 Gen 5 (TB323FU)
 
+English | [简体中文](README.zh-CN.md)
+
+> **中文简介：** 在联想拯救者 Y700 五代（TB323FU，骁龙 SM8850P）上直接运行 macOS 27.3，不是虚拟机。目前可用：显卡加速桌面、165 Hz 原生分辨率、触摸、中英文屏幕键盘、Wi-Fi、扬声器、电池和按键；自动旋转正在完善，外接显示器正在开发。完整的功能状态、已知问题和风险见[中文说明](README.zh-CN.md)。
+
 ![macOS desktop on the tablet, drawn by the Adreno 840](docs/images/desktop.png)
 
 *The tablet's own picture, taken by the display driver on 22 December 2026.*
@@ -10,61 +14,57 @@ This is a hobby experiment, still in development. Read [Risks and limits](#risks
 
 ## Progress
 
-As of 22 December 2026, macOS starts, logs in by itself and shows a landscape desktop drawn by the GPU. Touch works, and System Settings, Safari and Chess open. It joins a Wi-Fi network from macOS's own menu, password typed on the screen, and goes online. Bluetooth is on and sees nearby devices; pairing one is still to be tested.
+As of 23 December 2026, macOS starts, logs in by itself and shows a landscape desktop at the panel's own resolution and 165 Hz, drawn by the GPU. Touch, a tablet-style on-screen keyboard (Chinese and English), Wi-Fi, speakers, the power and volume keys, battery, clock and brightness work. The picture follows the way the tablet is held.
+
+![The on-screen keyboard, nine keys for pinyin](docs/images/keyboard.png)
+
+*The on-screen keyboard made for this port, here with nine keys for pinyin.*
 
 ### Status
 
-"Verified" means it ran on this tablet. "Partly" means some of it did, see the notes. "Hardware looked at" means the driver has read the hardware's state on the tablet without switching anything on. "Untested" means it compiles and has never run on the tablet.
+"Verified" means it ran on this tablet. "Partly" means some of it did, see the notes. "In progress" means it is being written and has never run on the tablet.
 
 | Part | State | Notes |
 | --- | --- | --- |
 | UEFI, UniXNU, XNU | Verified | Mu-Silicium platform package `baldurPkg` |
 | Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition |
-| Display | Verified | 1904 x 3040 panel, turned to landscape by the driver. macOS is told 120 Hz since the last test; the panel's real rate is not measured yet. A picture enlarged by a third is easier to hit with a finger, but text gets soft: the panel's own pixels will be the default again |
-| Adreno 840 graphics (Metal) | Verified | Capped at 902 MHz for now; no recovery yet when the GPU hangs |
-| Touch | Verified | Published as a native ten-finger touch screen; gestures with several fingers are not confirmed |
-| On-screen keyboard | Partly | macOS's Accessibility Keyboard, with a floating button on the screen to call it. It works but opens slowly, because macOS starts a program for it every time |
+| Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, one picture pixel per panel pixel |
+| Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves |
+| Automatic rotation | Partly | The accelerometer turns the picture over when the tablet is held the other way round, with a short animation; it can be locked in the menu bar. After a while the animation could disappear and the sensor could pause for seconds. Both causes are found and fixed in this source; the fixes are still being tested |
+| Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm; no recovery yet when the GPU hangs |
+| Touch | Verified | Published as a native ten-finger touch screen |
+| On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English, opens in text fields or from a button. It stays away while a USB keyboard is attached |
+| Speakers | Verified | Both amplifiers. For safety 20 dB below Android's level |
+| Power and volume keys | Verified | The power key turns the screen off and on, the volume keys change the volume |
+| Sleep | Partly | Only the screen goes off, also when idle (time chosen in the menu bar). The tablet itself does not sleep yet |
 | Battery | Verified | Level, charging state, voltage, temperature |
 | Date and time | Verified | From the PMIC's counter and Android's stored offset; nothing is written |
 | Screen brightness | Verified | macOS's own brightness control |
-| Restart into Android | Verified | File systems are written first |
-| Power and volume keys, sleep | Partly | The driver starts; the keys are not confirmed one by one. The screen stays on: no sleep yet |
-| Thermal levels | Partly | The service starts; no hot tablet has been tested |
-| Wi-Fi (WCN7860) | Verified | macOS's own Wi-Fi menu lists the networks (2.4 and 5 GHz), joins one with a password and goes online. Speed and long use are not measured |
-| USB host (keyboard, mouse, storage) | Partly | The host controller runs on the side connector; nothing has been plugged in yet |
-| Speakers | Hardware looked at | Both amplifiers answer; no sound yet |
+| Processor clocks and temperature | Verified | Full clocks, taken back above 90 C and when the battery gets warm |
+| Wi-Fi (WCN7860) | Verified | Joins networks from macOS's own menu and by itself after a start; 573 Mbit/s link rate seen |
+| USB host | Partly | On the side connector: a hub, keyboards and an Ethernet adapter are recognized; not each of them was used |
 | Bluetooth (WCN7860) | Partly | macOS's own bluetoothd runs on it and finds nearby devices; pairing is not tested yet |
+| AirDrop | Partly | Its services and the `awdl0` interface run; no file has been sent yet |
 | Memory | Verified | macOS gets 12 GB of 16 GB |
-| Cameras, microphones, sensors | Not started | |
+| Restart into Android | Verified | File systems are written first. See the note on Android's start below |
+| External display (USB-C DisplayPort) | In progress | The same chip drives one in [UniXNU-iceland](https://github.com/zhangxucheng018/UniXNU-iceland) |
+| Cameras, microphones | Not started | |
 | Starting without a computer | Not yet | Every start needs `fastboot boot` |
 
-### From the last tests
+### Known problems
 
-Two boots on 22 December 2026, with 12 GB of memory, Wi-Fi, Bluetooth and the USB host on.
-
-First boot, about ten minutes, from its log:
-
-- Wi-Fi: 31 scans, between 24 and 64 networks each, no error.
-- Bluetooth: the controller's firmware loaded at 3.2 Mbit/s, bluetoothd reported "On" and took in more than 2,200 advertising reports in about five minutes.
-- Display: turning a frame for the panel takes 1.7 ms on average with four threads. macOS never received a refresh tick, so it kept to 60 frames a second.
-- macOS wrote no crash report, and the tablet went back to Android by itself.
-
-Second boot, seen on the tablet (its log is not evaluated yet):
-
-- Wi-Fi: joined a network with a password, and web access works.
-- The on-screen keyboard opens slowly.
-- The enlarged picture looks blurry next to text drawn in the panel's own pixels. The driver now enlarges with a Catmull-Rom filter instead of plain blending. That is sharper in a test on a Mac and has not run on the tablet, and it does not reach the panel's own pixels either.
+- After two macOS sessions Android stopped on its boot screen; one more restart cured it. The processor that looks after battery and USB-C keeps running through a restart and no longer answered. macOS now closes its connection to it before restarting. Android came up normally after the first session with that change, which is one test and no proof.
+- A few apps may open by themselves after login.
+- The first start of an app is slow, because its graphics shaders are compiled then.
 
 ### Next
 
-1. The panel's own pixels again, and larger text and controls through macOS's own settings.
-2. An on-screen keyboard of our own that opens at once, in the style of a tablet, with a full layout and a nine-key one for Chinese.
-3. The power key turns the screen off and on, and the tablet sleeps when idle.
-4. Pair a Bluetooth keyboard; USB keyboards, mice and storage on the side connector.
-5. The speakers.
-6. The panel's 144 and 165 Hz modes and switching between rates. They need the panel's clock and commands, which macOS has no driver for here.
-7. GPU recovery after a hang, and the clock levels above 902 MHz.
-8. Starting macOS without a computer.
+1. Shorter touch delay: waking the GPU and the panel's full rate with the first contact.
+2. A monitor on USB-C.
+3. AirDrop and Bluetooth pairing with real devices.
+4. Real sleep.
+5. GPU recovery after a hang.
+6. Starting macOS without a computer.
 
 ## Risks and limits
 
@@ -97,7 +97,7 @@ This describes how the author builds. It is not a one-click recipe: several inpu
    - `src/Mu-Silicium`: [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) at `08e225d`, with `src/UniXNU-baldur/firmware/mu-silicium/` copied in (`baldurPkg` to `Platforms/Lenovo/`, `baldur.toml` to `Resources/Configs/`, the BootShim patch applied)
    - `src/ShengUfs`: [ShengUfs](https://github.com/UniXNU/ShengUfs) at `31f953f`, with `patches/ShengUfs.patch` applied
    - `work/drivers/wifi/Ath12kWifi`: [Ath12kWifi](https://github.com/UniXNU/Ath12kWifi) at `1846d2d`
-2. Make `local/` (private, ignored by Git): `unique_chip_id`, and `gpu-fw/` (`gen80200_*`), `touch-fw/`, `wifi-fw/` and `audio-fw/` from your tablet's vendor partitions. `docs/` says which files each driver takes.
+2. Make `local/` (private, ignored by Git): `unique_chip_id`, and `gpu-fw/` (`gen80200_*`), `touch-fw/`, `wifi-fw/`, `bluetooth-fw/`, `audio-fw/`, `backlight-fw/` and `sensors-fw/` from your tablet (`sensors-fw` also holds its calibration). `docs/` says which files each driver takes.
 3. Follow UniXNU's guide for the macOS kernelcache, the root image and the Data seed.
 4. Build the Metal plug-in with `tools/build-nm-bundle.sh` (from [iceland-gpu-userland](https://github.com/mzakamin-hub/iceland-gpu-userland) and [NativeMetal](https://github.com/UniXNU/NativeMetal)).
 5. `bash tools/build-m3-image.sh logs/build.log`, then `bash tools/boot-image.sh IMAGE`.
@@ -108,6 +108,8 @@ Every driver has a boot argument where 0 is off and 1 only looks at the hardware
 
 - C code in an arm64e kernel needs `-mkernel`. Without it function pointers are signed differently, and the first call from C++ panics. `tools/check-pac.py` finds such objects.
 - The NativeMetal plug-in gives Metal no device unless a file named `NativeAdrenoMetal.publish` lies beside its bundle. WindowServer then aborts after 30 seconds without saying why.
+- The DSP's router (QRTR) stops after ten packets until it gets a RESUME_TX that names the receiving port, not the sender's. The copy of the router code found in several ports names the wrong one.
+- An address handed to the display controller looks "not taken" while any other flush of the same path is pending. Do not conclude from one look that it has stopped listening.
 - Compare boot UUIDs, not times: without a clock driver every boot starts at the same time.
 
 ## Credits

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The Awinic AW99706 backlight chip of the TB323FU: what may be read, and the one thing that may be written, the brightness code.
+// The Awinic AW99706 backlight chip of the TB323FU: what may be read, and the two things that may be written: brightness code, on or off.
 // No kernel headers: tests/backlight_host.cpp runs this against a model of the chip.
 //
 // Facts used: register numbers and values from the tablet itself (Android's aw99706a tables and register dump, the values UEFI leaves)
@@ -82,6 +82,22 @@ int setCode(Bus &bus, uint32_t code, uint32_t *seen)
     if (result) return result;
     *seen = static_cast<uint32_t>(high & 0x0f) << 8 | low;
     return *seen == code ? kDone : kNotTaken;
+}
+
+// The backlight on or off, by bit 7 of register 0x0d alone; the brightness code stays in the chip.
+template <typename Bus>
+int setLit(Bus &bus, bool on)
+{
+    uint8_t id = 0, power = 0;
+    int result = bus.read(kRegId, &id);
+    if (!result && id != kChipId) result = kWrongChip;
+    if (!result) result = bus.read(kRegPower, &power);
+    if (result) return result;
+    if (bool(power & kPowerOn) == on) return kDone;
+    const uint8_t want = static_cast<uint8_t>(on ? power | kPowerOn : power & ~kPowerOn);
+    result = bus.write(kRegPower, want);
+    if (!result) result = bus.read(kRegPower, &power);
+    return result ? result : power == want ? kDone : kNotTaken;
 }
 
 }  // namespace baldur_aw99706

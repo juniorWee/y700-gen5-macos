@@ -11,5 +11,9 @@ STAND_IN(usb)
 STAND_IN(bluetooth)
 STAND_IN(wifi)
 STAND_IN(audio)
+STAND_IN(sensors)
+__attribute__((weak, visibility("hidden"))) void baldur_sensors_link(void *link, void (*wake)(void)) { (void)link; (void)wake; }
+__attribute__((weak, visibility("hidden"))) void baldur_sensors_service(unsigned state) { (void)state; }
+__attribute__((weak, visibility("hidden"))) unsigned baldur_sensors_pace(unsigned ms) { return ms; }
 __attribute__((weak, visibility("hidden"))) bool baldur_wifi_ethernet_start(void) { return false; }
 __attribute__((weak, visibility("hidden"))) int baldur_platform_battery_temp_deci(void) { return -1000; }   // "not known"

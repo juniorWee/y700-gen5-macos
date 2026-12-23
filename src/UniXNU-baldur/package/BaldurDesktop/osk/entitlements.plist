@@ -8,6 +8,7 @@
 	<array>
 		<string>kTCCServiceAccessibility</string>
 		<string>kTCCServiceListenEvent</string>
+		<string>kTCCServicePostEvent</string>
 	</array>
 </dict>
 </plist>

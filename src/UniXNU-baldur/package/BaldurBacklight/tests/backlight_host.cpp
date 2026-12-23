@@ -236,6 +236,18 @@ int main()
             }
         }
     }
+    {   // off and on: one bit, the brightness stays, nothing is written twice
+        Model m;
+        Bus bus(m);
+        uint32_t seen = 0;
+        const uint32_t code = m.code();
+        assert(setLit(bus, true) == kDone && !m.writes);
+        assert(setLit(bus, false) == kDone && m.reg[0x0d] == 0x78 && m.code() == code && m.writes == 1);
+        assert(setCode(bus, 500, &seen) == kSwitchedOff && setLit(bus, false) == kDone && m.writes == 1);
+        assert(setLit(bus, true) == kDone && m.reg[0x0d] == 0xf8 && m.code() == code && m.writes == 2);
+        m.reg[0x11] = 0x08;
+        assert(setLit(bus, false) == kWrongChip && m.writes == 2);
+    }
     {   // a slave that holds the data line for some clocks, one that stretches the clock, and one that never lets go
         for (unsigned stuck = 1; stuck <= 9; ++stuck) {
             Model m;

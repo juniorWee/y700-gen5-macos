@@ -48,11 +48,13 @@ static int platform_power_invoke(uint32_t fid) {
   return -1;
 }
 extern unsigned panic_active(void);
+extern void baldur_scan_console(void) __attribute__((weak_import));
 static int platform_halt_restart(unsigned type) {
   // baldur: panic-hold=1 keeps a panic on the screen (no restart), so the panic text can be photographed. Only the request to restart is
   // held: XNU's first call (kPEPanicBegin) comes before it has printed the panic text and the backtrace.
   uint32_t hold = 0;
   const int restarts = type == kPERestartCPU || type == kPEPanicRestartCPU || type == kPEPanicRestartCPUNoCallouts || type == kPEHangCPU;
+  if (type == kPEPanicBegin && baldur_scan_console) baldur_scan_console();   // the text goes to the buffer the display started with
   if (restarts && panic_active() && PE_parse_boot_argn("panic-hold", &hold, sizeof hold) && hold) {
     for (;;) __asm__ volatile("wfe");
   }

@@ -1,0 +1,24 @@
+The accelerometer of the TB323FU (baldur, SM8850P) under macOS 27.3. First ran on the tablet on 23 December 2026.
+
+MiaM1ku/Y700-5th-Gen-macOS b64570d7d776 (the same tablet), xnu-kit/drivers/soc/sensors/Sm8750Sensors (BSD-2-Clause-Patent)
+    SensorsArena, SensorsFixed, SensorsPack, SensorsPb, SensorsRpc, SensorsSsc (.c, .h) and SensorsText.h: unchanged, byte for byte. Their
+    comments still speak of other devices. They come from UniXNU-Pagani-Drivers 3d570b7653bf (Copyright UniXNU contributors) by way of
+    UniXNU-piano's PianoSensors (Copyright Leo Zhang).
+    Sm8750Sensors.cpp, its baldur path -> the 8 MiB window at 0x10000000 and its page tables in BaldurSensorsSmmu.h, the FastRPC client id 1
+    tools/baldur-pack-sensors.c -> the list of files and the soc0 values in scripts/build-baldur-sensors.py (written anew)
+mzakamin-hub/UniXNU-iceland, hakios_iceland_adsp.c (BSD-2-Clause-Patent; the same SoC): the design of sensors riding on the audio code's DSP and
+    link, file service first; no code taken
+MiaM1ku's and UniXNU-piano's QcomQrtr.c, resume_tx (BSD-2-Clause-Patent): what a confirmation has to name -> BaldurSensorsFlow.h, written anew
+UniXNU-baldur, package/BaldurUsb/BaldurUsbSmmu.h -> the context bank and stream entry handling in BaldurSensorsSmmu.h
+Facts only, no code
+    joonhoekim/tb323fu-linux 39ab1c812b4d (MIT for these files), userspace/platform: the axes, measured on this model by turning it by hand; the
+    partitions the files are on. MiaM1ku's mount matrix has left and right the other way round and was not followed (docs/baldur-sensors.md)
+    Linux drivers/misc/fastrpc.c, hexagonrpc, libssc (GPL), Qualcomm's sensinghub and fastrpc (BSD-3): the protocols, through the above
+    This tablet's device tree: sessions, streams, qcom,dsp-iova-format, GLINK channels
+Private, never in this folder: the sensor configuration and this tablet's calibration, which the build links in from local/sensors-fw.
+
+Different here
+    No driver of the DSP of its own: BaldurAudio owns the DSP and its link. Three calls from its thread (BaldurSensors.h).
+    Accelerometer only, a client of 200 lines (BaldurSensorsHub.h) in place of SensorsClient, SensorsStream, SensorsGuard and AutoStream.
+    Landscape only: 90 or 270 (BaldurSensorsTurn.h). The picture is turned by BaldurGopDisplay, not by WindowServer.
+    The files are linked into the kernel, not read from the EFI partition.

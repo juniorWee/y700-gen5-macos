@@ -8,9 +8,9 @@
 //   2            the same, then a service that macOS takes for Apple's own backlight, so that the brightness slider works
 //
 // The pins are driven by software (BitI2c.h) for the length of one operation and then get their old configuration back. The serial
-// engine behind them (QUP SE12) is not touched, so no clock or power domain has to be on. Only the brightness code is ever
-// written, always between kMinCode and kMaxCode (PanelCurve.h), and only while the chip answers with its id and is switched on. After an
-// error the chip stays as it is.
+// engine behind them (QUP SE12) is not touched, so no clock or power domain has to be on. Only the brightness code, always between
+// kMinCode and kMaxCode (PanelCurve.h), and the on/off bit are ever written, and only while the chip answers with its id. After an error
+// the chip stays as it is.
 //
 // The service follows the sheng board's AppleARMBacklight.cpp and UniXNU-iceland's IcelandBacklight.cpp; see UPSTREAM.
 #include <IOKit/IODeviceMemory.h>
@@ -36,6 +36,12 @@ extern kmod_info_t g_kernel_kmod_info;
 // it once Apple's class can be found.
 extern "C" void baldur_backlight_meta_init(void) __asm__("__GLOBAL__sub_I_BaldurBacklight.cpp");
 extern "C" void baldur_backlight_start(void);
+extern "C" bool baldur_backlight_power(bool on);         // BaldurScreen.cpp: macOS's display sleep
+extern "C" void baldur_screen_idle(bool dark);
+extern "C" uint32_t baldur_panel_turn(void);            // package/BaldurGopDisplay/PanelTurn.cpp
+extern "C" void baldur_panel_turn_request(uint32_t turn, bool fromSensor);
+extern "C" void baldur_panel_turn_by_sensor(bool on);
+extern "C" void baldur_backlight_lit(bool on);          // from package/BaldurPlatform/BaldurScreen.cpp
 
 namespace {
 
@@ -122,6 +128,7 @@ struct Bus {
 // ---------------------------------------------------------------- the service
 
 uint32_t gLevel, gStarted;
+void *volatile gService;
 const OSMetaClass *gAppleClass;
 bool gPosing;
 
@@ -140,12 +147,13 @@ public:
     bool start(IOService *provider) override;
     IOReturn setProperties(OSObject *properties) override;
     void serve();
+    void setLit(bool on);
     uint32_t firstCode;
 
 private:
     IOLock *lock;
     uint32_t wanted;
-    bool pending;
+    bool pending, wantDark;
     uint32_t requests;
 
     void publishLevel(uint32_t code);
@@ -252,6 +260,20 @@ IOReturn BaldurBacklight::setProperties(OSObject *properties)
 {
     OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
     if (!dictionary) return kIOReturnBadArgument;
+    // From Y700.app (package/BaldurDesktop/menu), which has no driver of its own to talk to.
+    if (OSBoolean *dark = OSDynamicCast(OSBoolean, dictionary->getObject("BaldurIdleDark"))) {
+        baldur_screen_idle(dark->isTrue());
+        return kIOReturnSuccess;
+    }
+    if (OSBoolean *sensor = OSDynamicCast(OSBoolean, dictionary->getObject("BaldurTurnBySensor"))) {
+        baldur_panel_turn_by_sensor(sensor->isTrue());
+        return kIOReturnSuccess;
+    }
+    if (OSNumber *turn = OSDynamicCast(OSNumber, dictionary->getObject("BaldurTurn"))) {
+        baldur_panel_turn_request(turn->unsigned32BitValue(), false);
+        setProperty("BaldurTurn", baldur_panel_turn(), 32);
+        return kIOReturnSuccess;
+    }
     uint32_t code;
     int32_t asked;
     const char *unit;
@@ -266,6 +288,8 @@ IOReturn BaldurBacklight::setProperties(OSObject *properties)
     } else {
         return kIOReturnSuccess;                                        // fade times and the like: nothing to do
     }
+    (void)baldur_backlight_power(asked > 0);                            // 0 is how macOS switches the display off
+    if (asked <= 0) return kIOReturnSuccess;
     IOLockLock(lock);
     wanted = code;
     pending = true;
@@ -277,9 +301,19 @@ IOReturn BaldurBacklight::setProperties(OSObject *properties)
     return kIOReturnSuccess;
 }
 
+void BaldurBacklight::setLit(bool on)
+{
+    IOLockLock(lock);
+    wantDark = !on;
+    pending = true;
+    IOLockWakeup(lock, &pending, true);
+    IOLockUnlock(lock);
+}
+
 // The driver's own thread.
 void BaldurBacklight::serve()
 {
+    bool off = false;
     uint32_t failures = 0, written = 0, shown = firstCode;
     bool dark = false;
     while (failures < kGiveUpAfter) {
@@ -294,8 +328,30 @@ void BaldurBacklight::serve()
             if (IOLockSleepDeadline(lock, &pending, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) break;     // look whether it is on again
         }
         const uint32_t code = wanted;
+        const bool wantOff = wantDark;
         pending = false;
         IOLockUnlock(lock);
+
+        if (wantOff != off) {
+            int switched = 0;
+            for (unsigned i = 0; i < kTries; ++i) {
+                if (i) IOSleep(5);
+                Bus bus;
+                switched = chip::setLit(bus, !wantOff);
+                if (!switched) break;
+                slowDown();
+            }
+            if (!switched) off = wantOff;
+            else IOLog("BALDUR Backlight: switching %s failed (%d)\n", wantOff ? "off" : "on", switched);
+            if (switched && !wantOff) {                                 // never leave the user in the dark: until it works
+                IOSleep(200);
+                IOLockLock(lock);
+                pending = true;
+                IOLockUnlock(lock);
+                continue;
+            }
+        }
+        if (off) continue;                                              // the newest brightness is written when it is on again
 
         int result = 0;
         for (unsigned i = 0; i < kTries; ++i) {
@@ -376,6 +432,7 @@ void startService(uint32_t code)
     }
     IOLog("BALDUR Backlight: ready, codes %u..%u, %u..%u millinits, now %u\n", panel::kMinCode, panel::kMaxCode,
           panel::milliNits(panel::nitsForCode(panel::kMinCode)), panel::milliNits(panel::nitsForCode(panel::kMaxCode)), code);
+    __atomic_store_n(&gService, static_cast<void *>(service), __ATOMIC_RELEASE);
     service->serve();
 }
 
@@ -433,6 +490,11 @@ void run(void *argument, wait_result_t result)
 }
 
 }  // namespace
+
+extern "C" void baldur_backlight_lit(bool on)
+{
+    if (auto *service = static_cast<BaldurBacklight *>(__atomic_load_n(&gService, __ATOMIC_ACQUIRE))) service->setLit(on);
+}
 
 extern "C" void baldur_backlight_start(void)
 {

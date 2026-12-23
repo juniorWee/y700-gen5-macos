@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// baldur-osk (tb321fu-osk of y700-gen3-macos, adapted): event-driven LaunchAgent that shows macOS's native Accessibility Keyboard
-// when no external physical keyboard is attached, and hides it when one connects.
-// Runs in the Aqua session via /Library/LaunchAgents/org.baldur.osk.plist. Differences to y700-gen3-macos: only when the Adreno draws
-// the desktop, and the keyboard follows the finger: a tap into a text field shows it, a tap out of one hides it (BaldurOskFocus.h). Where
-// macOS does not let this tool see the focused element, the keyboard comes once, some time after login. The Y700 menu shows or hides it
-// at any time and can switch the automatic part off.
-// Requires entitlements: com.apple.private.accessibility.visuals, and com.apple.private.tcc.allow for Accessibility and ListenEvent.
+// baldur-osk (tb321fu-osk of y700-gen3-macos, adapted): the LaunchAgent of the on-screen keyboard. It is either our own (BaldurKeys.h, the
+// default: part of this process, so it is there at once) or macOS's Accessibility Keyboard, a program that starts anew each time.
+// Runs in the Aqua session via /Library/LaunchAgents/org.baldur.osk.plist, only when the Adreno draws the desktop. The keyboard follows the
+// finger: a tap into a text field shows it, a tap out of one hides it (BaldurOskFocus.h). Where macOS does not let this tool see the focused
+// element, the keyboard comes once, some time after login. It stays away while a hardware keyboard is attached. The Y700 menu shows or hides
+// it at any time (Darwin notification org.baldur.osk.toggle), can switch the automatic part off and chooses between the two keyboards.
+// Requires entitlements: com.apple.private.accessibility.visuals, and com.apple.private.tcc.allow for Accessibility, ListenEvent (the touch
+// screen's reports) and PostEvent (what is typed).
 //
 // CLI:
-//   baldur-osk --probe | --once | --show | --hide | --toggle | --auto on|off [--stderr]
+//   baldur-osk --probe | --once | --show | --hide | --toggle | --auto on|off | --keyboard own|apple [--stderr]
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
@@ -18,6 +19,8 @@
 #include <IOKit/hid/IOHIDUsageTables.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <mach/mach_time.h>
+#include <pthread.h>
 #include <notify.h>
 #include <os/log.h>
 #include <stdarg.h>
@@ -27,12 +30,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#import "BaldurKeys.h"
 #include "BaldurOskFocus.h"
 #include "BaldurOskPolicy.h"
 #include "HardwareGpu.h"
 
 #define APP_ID "org.baldur.osk"
 #define PREFS_NOTIFY APP_ID ".prefs"
+#define TOGGLE_NOTIFY APP_ID ".toggle"
+#define SHOW_NOTIFY APP_ID ".show"
+#define HIDE_NOTIFY APP_ID ".hide"
 #define UA_DOMAIN CFSTR("com.apple.universalaccess")
 #define UA_CHANGED CFSTR("UniversalAccessDomainAssistiveControlSettingsDidChangeNotification")
 
@@ -65,6 +72,7 @@ static bool gStderr = false;
 static bool gRunning = false;
 static bool gFollow = false;        // the keyboard follows the finger
 static bool gOurs = false;          // it is on the screen because a tap led into a text field
+static bool gApple = false;         // the user prefers the Accessibility Keyboard
 static UaBackend gUa;
 static BaldurOskPolicy gPolicy;
 static IONotificationPortRef gPort = NULL;
@@ -110,12 +118,40 @@ static bool loadUaBackend(void) {
     return false;
 }
 
-static bool readAutoShowPref(void) {
+static bool readPref(CFStringRef key, bool otherwise) {
     CFStringRef domain = CFSTR(APP_ID);
     CFPreferencesAppSynchronize(domain);
     Boolean valid = false;
-    Boolean v = CFPreferencesGetAppBooleanValue(CFSTR("AutoShow"), domain, &valid);
-    return valid ? (v != false) : true;
+    Boolean v = CFPreferencesGetAppBooleanValue(key, domain, &valid);
+    return valid ? (v != false) : otherwise;
+}
+static bool readAutoShowPref(void) { return readPref(CFSTR("AutoShow"), true); }
+static bool readApplePref(void) { return gUa.ready && readPref(CFSTR("AppleKeyboard"), false); }
+
+static bool keyboardShown(void) { return gApple ? gUa.isEnabled() != false : baldurKeysShown(); }      // any thread
+static void setKeyboard(bool show, const CGPoint *tapped) {     // main thread
+    if (gApple) gUa.setEnabled(show, false, true, true);
+    else if (show) baldurKeysShow(tapped ? *tapped : CGPointZero, tapped != NULL);
+    else baldurKeysHide();
+}
+
+// macOS keeps the Accessibility Keyboard's switch, and earlier versions of this program left it on: without this both would be on the screen,
+// and its own close button has been seen to do nothing here. So its program is ended too if it is still there two seconds later.
+static void putAppleAway(const char *when) {
+    if (gApple || !gUa.ready) return;
+    const bool on = gUa.isEnabled() != false;
+    if (on) {
+        gUa.setEnabled(false, false, true, true);
+        CFPreferencesAppSynchronize(UA_DOMAIN);
+        note("Accessibility Keyboard was on (%s) -> off, on now: %d", when, gUa.isEnabled() ? 1 : 0);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gApple || gUa.isEnabled() || (gUa.switchControlEnabled && gUa.switchControlEnabled())) return;
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+            if (![app.bundleURL.lastPathComponent isEqualToString:@"Assistive Control.app"]) continue;
+            note("Accessibility Keyboard switched off but still running (%s): ended %d", when, [app forceTerminate]);
+        }
+    });
 }
 
 static bool readBoolProp(io_service_t service, CFStringRef key, bool *out) {
@@ -204,22 +240,21 @@ static bool removeExternal(uint64_t regId) {
 }
 
 static void reconcile(const char *trigger) {
-    if (!gUa.ready) return;
     CFPreferencesAppSynchronize(UA_DOMAIN);
-    const bool enabled = gUa.isEnabled() != false;
+    const bool enabled = keyboardShown();
     const bool switchCtrl = gUa.switchControlEnabled ? (gUa.switchControlEnabled() != false) : false;
     const bool autoShow = readAutoShowPref();
     const BaldurOskDecision d = tb_osk_evaluate(&gPolicy, gExternalCount, enabled, switchCtrl, autoShow);
 
     if (d.action == TB_OSK_SHOW) {
         if (gFollow) return;
-        gUa.setEnabled(true, false, true, true);
+        setKeyboard(true, NULL);
         note("trigger=%s ext=%u -> SHOW (%s) enabled=%d->%d",
-             trigger, gExternalCount, d.reason, enabled ? 1 : 0, gUa.isEnabled() ? 1 : 0);
+             trigger, gExternalCount, d.reason, enabled ? 1 : 0, keyboardShown() ? 1 : 0);
     } else if (d.action == TB_OSK_HIDE) {
-        gUa.setEnabled(false, false, true, true);
+        setKeyboard(false, NULL);
         note("trigger=%s ext=%u -> HIDE (%s) enabled=%d->%d",
-             trigger, gExternalCount, d.reason, enabled ? 1 : 0, gUa.isEnabled() ? 1 : 0);
+             trigger, gExternalCount, d.reason, enabled ? 1 : 0, keyboardShown() ? 1 : 0);
     } else if (!strcmp(trigger, "startup")) {
         note("trigger=%s ext=%u -> NONE (%s) enabled=%d auto=%d",
              trigger, gExternalCount, d.reason, enabled ? 1 : 0, autoShow ? 1 : 0);
@@ -292,17 +327,17 @@ static void uaChangedCallback(CFNotificationCenterRef center, void *observer, CF
 
 // ---------------------------------------------------------------- the keyboard follows the finger
 
-static AXUIElementRef gSystem, gLast;       // gLast: the element that had the focus after the tap before
+static AXUIElementRef gSystem;
 static dispatch_queue_t gLook;              // questions to other programs' windows may take a while
 static OskTouch gTouch;
 static bool gOnKeyboard;                    // this touch began on the keyboard
 static unsigned gTap;                       // the newest one; looks for an older one are dropped
 
-static CGPoint desktopPoint(const OskTouch *t) {
+static CGPoint desktopPoint(double u, double v) {
     const CGDirectDisplayID display = CGMainDisplayID();
     const CGRect all = CGDisplayBounds(display);
     double x, y;
-    osk_to_desktop((int)(CGDisplayRotation(display) + 0.5), t->x, t->y, &x, &y);
+    osk_to_desktop((int)(CGDisplayRotation(display) + 0.5), u, v, &x, &y);
     return CGPointMake(all.origin.x + x * all.size.width, all.origin.y + y * all.size.height);
 }
 
@@ -350,18 +385,18 @@ static bool takesText(AXUIElementRef element) {
     return [[NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier isEqualToString:@"com.apple.Terminal"];
 }
 
-static bool contains(AXUIElementRef element, CGPoint p) {
+// Was the tap on this field, or next to it? A magnifying glass that opens into a search field is; a field that takes the focus by itself
+// somewhere else in the window is not. An element that does not say where it is counts as touched.
+static bool touched(AXUIElementRef element, CGPoint p) {
     CFTypeRef at = NULL, size = NULL;
-    CGRect r = CGRectNull;
-    if (AXUIElementCopyAttributeValue(element, kAXPositionAttribute, &at) == kAXErrorSuccess && CFGetTypeID(at) == AXValueGetTypeID() &&
-        AXUIElementCopyAttributeValue(element, kAXSizeAttribute, &size) == kAXErrorSuccess && CFGetTypeID(size) == AXValueGetTypeID()) {
-        CGPoint o = CGPointZero;
-        CGSize s = CGSizeZero;
-        if (AXValueGetValue(at, kAXValueTypeCGPoint, &o) && AXValueGetValue(size, kAXValueTypeCGSize, &s)) r = (CGRect){o, s};
-    }
+    CGPoint o = CGPointZero;
+    CGSize s = CGSizeZero;
+    const bool known = AXUIElementCopyAttributeValue(element, kAXPositionAttribute, &at) == kAXErrorSuccess && CFGetTypeID(at) == AXValueGetTypeID() &&
+        AXUIElementCopyAttributeValue(element, kAXSizeAttribute, &size) == kAXErrorSuccess && CFGetTypeID(size) == AXValueGetTypeID() &&
+        AXValueGetValue(at, kAXValueTypeCGPoint, &o) && AXValueGetValue(size, kAXValueTypeCGSize, &s);
     if (at) CFRelease(at);
     if (size) CFRelease(size);
-    return CGRectContainsPoint(CGRectInset(r, -10, -10), p);
+    return !known || CGRectContainsPoint(CGRectInset((CGRect){o, s}, -16, -16), p);
 }
 
 static AXError focusOf(pid_t pid, CFTypeRef *found) {
@@ -403,45 +438,67 @@ static void look(unsigned tap, CGPoint p, bool last) {      // on gLook
     const bool secret = IsSecureEventInputEnabled() != false;
     const AXError error = focused(p, &found, errors, &asked);
     if (!secret && error != kAXErrorSuccess && error != kAXErrorNoValue) {
-        if (last) note("tap %u at %.0f,%.0f: focus unknown (%d %d %d %d)", tap, p.x, p.y, errors[0], errors[1], errors[2], errors[3]);
+        if (last) note("tap %u: focus unknown (%d %d %d %d)", tap, errors[0], errors[1], errors[2], errors[3]);
         return;         // no answer is not an answer
     }
     AXUIElementRef element = (AXUIElementRef)found;
-    OskFocus f = {.last = last, .shown = gUa.isEnabled() != false, .ours = gOurs};
-    f.text = secret || (element && takesText(element));
-    f.inside = secret || (f.text && contains(element, p));
-    f.changed = element && (!gLast || !CFEqual(element, gLast));
+    OskFocus f = {.last = last, .shown = keyboardShown(), .ours = gOurs};
+    f.text = element ? takesText(element) : secret;
+    f.inside = f.text && (!element || touched(element, p));
     const OskAnswer answer = osk_focus(f);
     if (last || answer != OskKeep) {
         NSString *role = element ? attribute(element, kAXRoleAttribute) : nil;
-        note("tap %u at %.0f,%.0f: %s way=%d (%d %d %d %d) secret=%d text=%d inside=%d changed=%d shown=%d -> %s", tap, p.x, p.y,
-             role.UTF8String ?: "no focus", asked, errors[0], errors[1], errors[2], errors[3], secret, f.text, f.inside, f.changed, f.shown,
+        note("tap %u: %s way=%d (%d %d %d %d) secret=%d text=%d inside=%d shown=%d -> %s", tap,
+             role.UTF8String ?: "no focus", asked, errors[0], errors[1], errors[2], errors[3], secret, f.text, f.inside, f.shown,
              answer == OskShow ? "SHOW" : answer == OskHide ? "HIDE" : "keep");
-        if (gLast) CFRelease(gLast);
-        gLast = element ? (AXUIElementRef)CFRetain(element) : NULL;
     }
     if (element) CFRelease(element);
     if (answer == OskKeep) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (tap != gTap) return;        // the user has gone on
         gOurs = answer == OskShow;
-        gUa.setEnabled(answer == OskShow, false, true, true);
+        setKeyboard(answer == OskShow, &p);
     });
 }
 
-static void touchReport(void *context, IOReturn result, void *sender, IOHIDReportType type, uint32_t id, uint8_t *report, CFIndex bytes) {
+// How long reports take from the driver to here and are worked on here. Times only: never which key or where.
+static void timed(uint64_t sent, uint64_t began) {
+    static double way, wayMost, work, workMost;
+    static unsigned n;
+    static mach_timebase_info_data_t base;
+    if (!base.denom) mach_timebase_info(&base);
+    const double ms = 1e-6 * base.numer / base.denom, w = began > sent ? (double)(began - sent) * ms : 0, d = (double)(mach_absolute_time() - began) * ms;
+    way += w, work += d;
+    wayMost = fmax(wayMost, w), workMost = fmax(workMost, d);
+    if (++n < 2000) return;
+    note("%u touch reports: %.2f ms on the way (most %.1f), %.2f ms of work (most %.1f)", n, way / n, wayMost, work / n, workMost);
+    way = wayMost = work = workMost = n = 0;
+}
+
+static void touchReport(void *context, IOReturn result, void *sender, IOHIDReportType type, uint32_t id, uint8_t *report, CFIndex bytes, uint64_t sent) {
     (void)context; (void)sender; (void)type; (void)id;
     if (result != kIOReturnSuccess) return;
-    switch (osk_touch(&gTouch, report, bytes)) {
-        case OskTouchDown:
-            gOnKeyboard = gUa.isEnabled() && keyboardAt(desktopPoint(&gTouch));
-            break;
+    const uint64_t began = mach_absolute_time();
+    const OskTouchEvent event = osk_touch(&gTouch, report, bytes);
+    if (event == OskTouchDown) {
+        const CGPoint p = desktopPoint(gTouch.x, gTouch.y);
+        gOnKeyboard = gApple ? gUa.isEnabled() && keyboardAt(p) : baldurKeysAt(p);
+    }
+    OskContact contact[OskSlots];
+    if (osk_contacts(contact, report, bytes)) {
+        CGPoint at[OskSlots] = {{0, 0}};
+        for (int s = 0; s < OskSlots; ++s) if (contact[s].down) at[s] = desktopPoint(contact[s].x, contact[s].y);
+        baldurKeysTouches(at, contact);
+        timed(sent, began);
+    }
+    switch (event) {
         case OskTouchTap: {
-            if (gOnKeyboard || gExternalCount || !readAutoShowPref()) break;
+            if (!gFollow || gOnKeyboard || gExternalCount || !readAutoShowPref()) break;
             const unsigned tap = __atomic_add_fetch(&gTap, 1, __ATOMIC_RELAXED);
-            const CGPoint p = desktopPoint(&gTouch);
-            const int after[] = {150, 500, 1200};       // ms: the program must have moved the focus first
-            for (int i = 0; i < 3; ++i) {
-                const bool last = i == 2;
+            const CGPoint p = desktopPoint(gTouch.x, gTouch.y);
+            const int after[] = {40, 120, 400, 1200};   // ms: the program must have moved the focus first; most have after the first
+            for (int i = 0; i < 4; ++i) {
+                const bool last = i == 3;
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, after[i] * (int64_t)NSEC_PER_MSEC), gLook, ^{ @autoreleasepool { look(tap, p, last); } });
             }
             break;
@@ -450,14 +507,9 @@ static void touchReport(void *context, IOReturn result, void *sender, IOHIDRepor
     }
 }
 
-static bool follow(void) {
-    if (!AXIsProcessTrusted()) {
-        note("not trusted for Accessibility: the keyboard cannot follow the finger");
-        return false;
-    }
-    gSystem = AXUIElementCreateSystemWide();
-    AXUIElementSetMessagingTimeout(gSystem, 0.6f);
-    gLook = dispatch_queue_create(APP_ID ".look", DISPATCH_QUEUE_SERIAL);
+static bool openTouchScreen(void) {     // for our own keys, and to know where a tap was
+    static bool open;
+    if (open) return true;
     static uint8_t buffer[256];
     IOHIDManagerRef manager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
     IOHIDManagerSetDeviceMatching(manager, (__bridge CFDictionaryRef)@{@kIOHIDVendorIDKey: @0x1af4, @kIOHIDProductIDKey: @0x5453});
@@ -465,19 +517,47 @@ static bool follow(void) {
     NSSet *devices = CFBridgingRelease(IOHIDManagerCopyDevices(manager));
     IOHIDDeviceRef screen = (__bridge IOHIDDeviceRef)devices.anyObject;
     note("touch screen: %lu found, open %#x", (unsigned long)devices.count, opened);
-    if (opened != kIOReturnSuccess || !screen) return false;
+    if (opened != kIOReturnSuccess || !screen) {
+        CFRelease(manager);
+        return false;
+    }
     CFRetain(screen);       // both for the life of the process
-    IOHIDDeviceRegisterInputReportCallback(screen, buffer, sizeof buffer, touchReport, NULL);
+    IOHIDDeviceRegisterInputReportWithTimeStampCallback(screen, buffer, sizeof buffer, touchReport, NULL);
     IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
-    return true;
+    return open = true;
+}
+static bool follow(void) {
+    const bool touch = openTouchScreen();
+    if (!AXIsProcessTrusted()) {
+        note("not trusted for Accessibility: the keyboard cannot follow the finger");
+        return false;
+    }
+    if (!gSystem) {
+        gSystem = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(gSystem, 0.6f);
+        gLook = dispatch_queue_create(APP_ID ".look", DISPATCH_QUEUE_SERIAL);
+    }
+    return touch;
+}
+
+static void onNotify(const char *name, dispatch_block_t then) {
+    int token = 0;
+    notify_register_dispatch(name, &token, dispatch_get_main_queue(), ^(int t) { (void)t; then(); });
+}
+static void byHand(bool show) {         // it stays that way until the user or a hardware keyboard changes it
+    __atomic_add_fetch(&gTap, 1, __ATOMIC_RELAXED);
+    gOurs = false;
+    setKeyboard(show, NULL);
+    note("by hand -> %s", show ? "SHOW" : "HIDE");
 }
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         gLog = os_log_create(APP_ID, "osk");
         tb_osk_init(&gPolicy);
         bool doProbe = false, doOnce = false, doShow = false, doHide = false, doToggle = false;
-        int automatic = -1;
+        int automatic = -1, apple = -1;
         for (int i = 1; i < argc; ++i) {
             if (!strcmp(argv[i], "--stderr")) gStderr = true;
             else if (!strcmp(argv[i], "--probe")) doProbe = true;
@@ -486,42 +566,36 @@ int main(int argc, char **argv) {
             else if (!strcmp(argv[i], "--hide")) doHide = true;
             else if (!strcmp(argv[i], "--toggle")) doToggle = true;
             else if (!strcmp(argv[i], "--auto") && i + 1 < argc) automatic = !strcmp(argv[++i], "on");
+            else if (!strcmp(argv[i], "--keyboard") && i + 1 < argc) apple = !strcmp(argv[++i], "apple");
             else {
-                fprintf(stderr, "usage: baldur-osk [--probe|--once|--show|--hide|--toggle|--auto on|off] [--stderr]\n");
+                fprintf(stderr, "usage: baldur-osk [--probe|--once|--show|--hide|--toggle|--auto on|off|--keyboard own|apple] [--stderr]\n");
                 return 2;
             }
         }
 
-        if (!loadUaBackend()) {
-            note("failed: %s", gUa.error);
-            if (doProbe || doShow || doHide || doToggle) printf("ua_ready=0 error=\"%s\"\n", gUa.error);
-            return 1;
-        }
+        if (!loadUaBackend()) note("Accessibility Keyboard: %s", gUa.error);
 
-        if (automatic >= 0) {
-            CFPreferencesSetAppValue(CFSTR("AutoShow"), automatic ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
+        if (automatic >= 0 || apple >= 0) {
+            if (automatic >= 0) CFPreferencesSetAppValue(CFSTR("AutoShow"), automatic ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
+            if (apple >= 0) CFPreferencesSetAppValue(CFSTR("AppleKeyboard"), apple ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
             CFPreferencesAppSynchronize(CFSTR(APP_ID));
+            notify_post(PREFS_NOTIFY);
             return 0;
         }
-
-        if (doShow || doHide || doToggle) {
-            bool cur = gUa.isEnabled() != false;
-            bool want = doShow ? true : doHide ? false : !cur;
-            gUa.setEnabled(want, false, true, true);
-            notify_post(PREFS_NOTIFY);
-            printf("osk_enabled=%d->%d\n", cur ? 1 : 0, gUa.isEnabled() ? 1 : 0);
+        if (doShow || doHide || doToggle) {     // the agent does it
+            notify_post(doShow ? SHOW_NOTIFY : doHide ? HIDE_NOTIFY : TOGGLE_NOTIFY);
             return 0;
         }
 
         armHidWatches();
 
         if (doProbe) {
-            printf("ua_ready=1 lib=\"%s\" session=%s osk_enabled=%d switch_ctrl=%d auto_show=%d external_keyboards=%u\n",
-                   gUa.library,
+            printf("ua_ready=%d lib=\"%s\" session=%s apple_shown=%d switch_ctrl=%d auto_show=%d apple=%d external_keyboards=%u\n",
+                   gUa.ready, gUa.library ?: "",
                    (gUa.outsideLoginWindow && gUa.outsideLoginWindow()) ? "aqua" : "loginwindow",
-                   gUa.isEnabled() ? 1 : 0,
+                   gUa.ready && gUa.isEnabled() ? 1 : 0,
                    (gUa.switchControlEnabled && gUa.switchControlEnabled()) ? 1 : 0,
-                   readAutoShowPref() ? 1 : 0,
+                   readAutoShowPref() ? 1 : 0, readApplePref() ? 1 : 0,
                    gExternalCount);
             for (unsigned i = 0; i < gExternalCount; ++i) {
                 printf("  ext[%u]: id=%#llx transport=\"%s\" product=\"%s\"\n",
@@ -531,8 +605,9 @@ int main(int argc, char **argv) {
             return 0;
         }
 
-        if (doOnce) {
-            reconcile("once");
+        if (doOnce) {       // this process is gone right after, so only Apple's keyboard can be meant
+            gApple = gUa.ready;
+            if (gApple) reconcile("once");
             return 0;
         }
 
@@ -543,10 +618,22 @@ int main(int argc, char **argv) {
                                         NULL, uaChangedCallback, UA_CHANGED, NULL,
                                         CFNotificationSuspensionBehaviorCoalesce);
 
-        int tok = 0;
-        notify_register_dispatch(PREFS_NOTIFY, &tok, dispatch_get_main_queue(), ^(int t) {
-            (void)t;
-            gOurs = false;      // shown or hidden by hand
+        [NSApplication sharedApplication];
+        NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+        gApple = readApplePref();
+        baldurKeysPrepare(note, ^{ gOurs = false; });
+        note("keyboard=%s", gApple ? "apple" : "own");
+        putAppleAway("start");
+        onNotify(TOGGLE_NOTIFY, ^{ byHand(!keyboardShown()); });
+        onNotify(SHOW_NOTIFY, ^{ byHand(true); });
+        onNotify(HIDE_NOTIFY, ^{ byHand(false); });
+        onNotify(PREFS_NOTIFY, ^{
+            const bool apple = readApplePref(), shown = keyboardShown();
+            if (apple == gApple) return;
+            if (shown) setKeyboard(false, NULL);        // the other one takes its place
+            gApple = apple;
+            if (shown) setKeyboard(true, NULL);
+            note("keyboard=%s", gApple ? "apple" : "own");
         });
 
         gFollow = follow();
@@ -554,9 +641,10 @@ int main(int argc, char **argv) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             gRunning = true;
             if (!gFollow) gFollow = follow();
+            putAppleAway("25 s later");     // the session may have opened it after our start
             reconcile("startup");
         });
-        CFRunLoopRun();   // also serves the main queue
+        [NSApp run];
     }
     return 0;
 }

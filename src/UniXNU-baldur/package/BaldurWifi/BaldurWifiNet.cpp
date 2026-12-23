@@ -63,6 +63,7 @@ enum RequestType {
     kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
     kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kRsnElement = 46,
     kCountryCode = 51, kScanMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHardwareChannels = 254,
+    kVirtualIfCreate = 94, kVirtualIfDelete = 95, kGatewayAddress = 450,
     kAbortScan = 382, kVirtualIfState = 503, kDeviceTypeInDhcp = 552, kProtocolCleanup = 560, kConnectionId = 563,
 };
 enum { kScanTypeCached = 3 };                                   // a scan request that wants the results already held
@@ -747,6 +748,7 @@ int setPower(const Request &rq)
             nw_wifi_power(wanted);
             baldur_wifi_wake();
         }
+        baldur_wifi_awdl_radio();
     }
     postEvent(kEvPowerChanged);
     return 0;
@@ -921,6 +923,14 @@ int setRequest(Request &rq, uint8_t *scratch, size_t scratchBytes)
     case kAbortScan:                                            // a scan under way still runs to its end and reports it
     case kVirtualIfState:
     case kProtocolCleanup: return 0;
+    case kVirtualIfCreate: {                                    // {version, address, role}: awdl0 (role 6) is there already
+        if (!baldur_wifi_awdl()) return EOPNOTSUPP;
+        uint32_t words[4] = {};
+        if (rq.length >= sizeof words && copyIn(rq, words, sizeof words)) return EFAULT;
+        return (rq.length >= sizeof words ? words[3] : static_cast<uint32_t>(rq.value)) == 6 ? 0 : EOPNOTSUPP;
+    }
+    case kVirtualIfDelete:
+    case kGatewayAddress: return baldur_wifi_awdl() ? 0 : EOPNOTSUPP;
     default: return EOPNOTSUPP;
     }
 }
@@ -959,7 +969,13 @@ int getRequest(Request &rq, Answer &out)
         w[2] = gKeyed ? 0x10 : 0;
         return copyOut(rq, w, 16);
     case kPowerSave: return answerValue(rq, __atomic_load_n(&gPowerSaveMode, __ATOMIC_ACQUIRE));
-    case kCardCaps: sheng_wifi_caps_fill(out.raw); return answerBytes(rq, out.raw, 23);   // 27.3 asks for 23 bytes; the rest is zero
+    case kCardCaps:                                             // 27.3 asks for 23 bytes; the rest is zero
+        sheng_wifi_caps_fill(out.raw);
+        if (baldur_wifi_awdl()) {
+            out.raw[4] |= 0x01;                                 // bit 32: AWDL
+            out.raw[9] &= static_cast<uint8_t>(~0x01);          // bit 72: its successor NAN, which nobody here speaks
+        }
+        return answerBytes(rq, out.raw, 23);
     case kPhyMode:                                              // the core does not say more than the band: 11a or 11g
         w[0] = 1;
         w[1] = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x80 | 0x100 | 0x200;   // auto, a, b, g, n, ac, ax, be
@@ -1182,6 +1198,9 @@ void trafficThread(void *, wait_result_t)
 
 }  // namespace
 
+extern "C" bool baldur_wifi_net_usable(void) { return usable(); }
+extern "C" bool baldur_wifi_net_power(void) { return gPower; }
+extern "C" void baldur_wifi_net_country(char code[3]) { country(code); }
 extern "C" uint32_t baldur_wifi_net_sent(void) { return __atomic_load_n(&gTxFrames, __ATOMIC_RELAXED); }
 
 // The framework opened the interface's request channel (BaldurWifiEther.cpp).
@@ -1224,6 +1243,7 @@ extern "C" void baldur_wifi_net_ready(const uint8_t mac[6])
         started = true;
         thread_deallocate(thread);
     }
+    baldur_wifi_awdl_radio();
     NLOG("the radio is there%s, power %s%s", before == RadioFailed ? " after all" : "", gPower ? "on" : "off",
          gAttached ? "" : "; en0 is not this driver's: scans only");
     if (!gAttached) return;
@@ -1241,4 +1261,5 @@ extern "C" void baldur_wifi_net_failed(void)
     postLink(false);
     postDriverAvailable(false);
     postEvent(kEvPowerChanged);
+    baldur_wifi_awdl_failed();
 }

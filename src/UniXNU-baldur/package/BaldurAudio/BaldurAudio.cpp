@@ -36,6 +36,7 @@
 #include "BaldurAudioBoard.h"
 #include "BaldurAudioFilter.h"
 #include "BaldurAudioReach.h"
+#include "BaldurSensors/BaldurSensors.h"
 #include "ShengAudioAbi.h"
 extern "C" {
 #include "QcomGlink.h"
@@ -144,8 +145,9 @@ void wake()
     IOLockWakeup(gWaitLock, &gWoken, true);
     IOLockUnlock(gWaitLock);
 }
-void nap(uint32_t ms)                                               // or until a request comes
+void nap(uint32_t ms)                                               // or until a request comes; shorter while the sensors talk to the DSP
 {
+    ms = baldur_sensors_pace(ms);
     AbsoluteTime until;
     clock_interval_to_deadline(ms, kMillisecondScale, &until);
     IOLockLock(gWaitLock);
@@ -282,6 +284,7 @@ void serviceGlink()
         if (volatile uint8_t *rx = item(BA_ITEM_GLINK_RX, &size)) qcom_glink_set_rx(g, rx, size);
     }
     (void)qcom_glink_poll(g);
+    baldur_sensors_service(a->slave);                               // the accelerometer shares this link
     QcomGlinkChannel *c = a->channel;
     if (g->version_agreed && !a->agreed) {
         a->agreed = true;
@@ -443,6 +446,7 @@ bool openLink()
     a->glinkAt = now();
     if (a->intents) a->channel = qcom_glink_channel(&a->glink, "adsp_apps", kIntentBytes, kIntents, a->intents, &client, nullptr, 0);
     if (!a->channel) return adspFailed(StGlink, -12);
+    baldur_sensors_link(&a->glink, wake);                           // before the first poll: the DSP opens its channels at once
     native_adsp_stats[0] = StGlink;
     if (!waitUntil(60000, 1, [] {return a->channel->up || (a->slave & kFatal);}) || !a->channel->up) return adspFailed(StChannel, -60);
     native_adsp_stats[0] = StChannel;

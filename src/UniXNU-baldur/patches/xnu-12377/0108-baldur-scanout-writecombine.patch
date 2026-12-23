@@ -1,4 +1,5 @@
-# From minghangfeng-maker/y700g5-macos 0010: the ABL splash framebuffer (0xfc800000..0xff300000) is mapped write-combine.
+# From minghangfeng-maker/y700g5-macos 0010: the ABL splash framebuffer (0xfc800000..0xff300000) is mapped write-combine, so are the two
+# picture buffers this port adds in low memory XNU does not own.
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
@@ -7,11 +8,11 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  }
  #endif /* XNU_MONITOR */
 +
-+/* TB323FU ABL/UEFI splash framebuffer aperture (0xfc800000..0xff300000). */
++/* TB323FU ABL/UEFI splash framebuffer (0xfc800000..0xff300000) and the two more picture buffers of package/BaldurGopDisplay/PanelScan.cpp. */
 +static inline bool
 +baldur_scanout_pa(pmap_paddr_t pa)
 +{
-+	return pa >= 0xfc800000ULL && pa < 0xff300000ULL;
++	return (pa >= 0xfc800000ULL && pa < 0xff300000ULL) || (pa >= 0xba000000ULL && pa < 0xbe000000ULL);
 +}
 +#define BALDUR_SCANOUT_MEM_ATTR (ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB) | ARM_PTE_SH(SH_OUTER_MEMORY))
  

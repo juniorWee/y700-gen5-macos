@@ -25,7 +25,19 @@ say "booting $(basename "$I") $(shasum -a 256 "$I" | cut -c1-16)"
 fastboot boot "$I" 2>&1 | tail -2
 [ "${PIPESTATUS[0]}" = 0 ] || { say "fastboot boot failed"; exit 3; }
 sleep 60
-for i in $(seq 1 $((MINUTES * 20))); do booted && break; infastboot && { say "fastboot instead of Android"; fastboot reboot; sleep 20; }; sleep 3; done
+seen=0
+for i in $(seq 1 $((MINUTES * 20))); do
+  booted && break
+  infastboot && { say "fastboot instead of Android"; fastboot reboot; sleep 20; }
+  # Test 26: Android was up but its audio service hung and the system never finished starting; one more restart cured it.
+  if [ "$(timeout 5 adb get-state 2>/dev/null)" = device ]; then seen=$((seen + 1)); fi
+  if [ $seen = 60 ]; then say "Android hangs while starting, restarting it once"
+    D=$L/logs/android-stuck$N; mkdir -p "$D"; chmod 700 "$D"
+    timeout 30 adb shell -n "su -c dmesg" > "$D/dmesg.txt" 2>/dev/null
+    timeout 30 adb shell -n "su -c 'logcat -b main,system -d | grep -i -E \"AHAL|AGM|PAL|health|battery|charger|soccp|glink\" | tail -3000'" > "$D/logcat.txt" 2>/dev/null
+    adb reboot; seen=61; sleep 30; fi
+  sleep 3
+done
 booted || { say "Android is not back after $MINUTES minutes"; exit 4; }
 say "Android is back"; sleep 5
 bash $L/tools/pull-log.sh "$N"

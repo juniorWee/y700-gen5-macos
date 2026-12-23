@@ -162,6 +162,8 @@ static int advertise(QcomGlink *g, QcomGlinkChannel *c, unsigned index)
     return rc;
 }
 
+enum {OpenLeft = 3};        /* open_sent: closed by us, and it stays so */
+
 static void reset_channel(QcomGlinkChannel *c)
 {
     c->open_acked = c->remote_open = c->up = c->intent_asked = 0;
@@ -300,6 +302,8 @@ static int receive_one(QcomGlink *g)
             g->unknown_opens++;
             for (unsigned b = 0; b < QCOM_GLINK_NAME; ++b) g->last_unknown[b] = name[b];
             note_unknown(g, name);
+        } else if (c->open_sent == OpenLeft) {
+            /* We said goodbye; the next system answers when it starts the link anew. */
         } else {
             if (c->remote_open && c->up && c->client.state) c->client.state(c->context, c, 0);
             if (c->remote_open) reset_channel(c);
@@ -317,9 +321,10 @@ static int receive_one(QcomGlink *g)
     case QCOM_GLINK_CLOSE:
         if (command(g, QCOM_GLINK_CLOSE_ACK, param1, 0)) return 0;
         if ((c = by_rcid(g, param1))) {
-            const int was = c->up;
+            const int was = c->up, left = c->open_sent == OpenLeft;
             if (c->open_sent == 1 && command(g, QCOM_GLINK_CLOSE, c->lcid, 0)) return 0;
             reset_channel(c);
+            if (left) c->open_sent = OpenLeft;
             if (was && c->client.state) c->client.state(c->context, c, 0);
         }
         break;
@@ -397,6 +402,26 @@ static int receive_one(QcomGlink *g)
     g->rx_messages++;
     return 1;
 }
+
+int qcom_glink_close(QcomGlink *g, QcomGlinkChannel *c)
+{
+    if (!c->used || c->open_sent == OpenLeft) return QcomGlinkOk;
+    if (c->open_sent == 1) {
+        const int rc = command(g, QCOM_GLINK_CLOSE, c->lcid, 0);
+        if (rc) return rc;
+    }
+    const int was = c->up;
+    c->open_sent = OpenLeft;
+    c->up = 0;
+    if (was && c->client.state) c->client.state(c->context, c, 0);
+    if (g->kick_pending) {
+        g->kick_pending = 0;
+        if (g->kick) g->kick(g->kick_context);
+    }
+    return QcomGlinkOk;
+}
+
+int qcom_glink_closed(const QcomGlinkChannel *c) { return c->open_sent == OpenLeft && !c->remote_open; }
 
 int qcom_glink_poll(QcomGlink *g)
 {

@@ -5,8 +5,9 @@
 // as in UniXNU-iceland's IcelandCpuFreqProbe.cpp, which runs them on the same SoC; checked against this tablet's own tree.
 // Cluster 0 takes the standard LEVEL_SET message; cluster 1 (cpu6-7, its own power processor) accepts that message without following it
 // (m3-log17), so it gets its level through the fast channel the firmware describes, as Linux does. A cluster is raised only while its
-// temperature sensors answer, and gives levels back from 80 C.
-// Boot argument baldur-cpu: 0 off, 1 only read, otherwise the ceiling in percent of the top level (default 82).
+// temperature sensors answer, gives levels back from 90 C (the chip's own limit is 105 C) and stays lower while the battery, which is what
+// the hand on the back feels, is warm. With the panel off both clusters go to a third of the top.
+// Boot argument baldur-cpu: 0 off, 1 only read, otherwise the ceiling in percent of the top level (default 100).
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
@@ -16,6 +17,8 @@
 
 extern "C" void baldur_cpufreq_start(void);
 extern "C" int32_t iceland_soc_max_temp_deci(void);   // read by the GPU's clock policy
+extern "C" int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
+extern "C" void baldur_cpu_rest(bool on);              // the panel is off (true) or on
 extern "C" processor_t cpu_to_processor(int cpu);
 extern "C" processor_t thread_bind(processor_t processor);
 
@@ -25,11 +28,13 @@ constexpr uint32_t kTx = 0x100;                          // request area in the 
 constexpr uint32_t kDoorbell = 0x104;                    // mailbox channel 0, command word
 constexpr uint64_t kSensorBase[2] = {0x0c22a000, 0x0c22c000};   // tsens1: cpu0-5, tsens3: cpu6-7
 constexpr uint32_t kSensors[2] = {12, 4};
-constexpr int kNoTemp = -1000, kHot = 800, kCool = 720, kVeryHot = 880, kEmergency = 950;   // 0.1 C
+constexpr int kNoTemp = -1000, kHot = 900, kCool = 830, kCold = 740, kVeryHot = 970, kEmergency = 1030;   // 0.1 C
+constexpr int kWarmBattery = 420, kHotBattery = 445;
 
 volatile uint32_t *gShared, *gMailbox, *gSensor[2];
-uint32_t gToken = 1, gPercent = 82;
+uint32_t gToken = 1, gPercent = 100;
 volatile uint32_t gMeasured, gMeasuring;   // MHz of cpu6
+volatile uint32_t gRest;
 struct Fast {
     volatile uint32_t *level, *bell;
     uint32_t set, keep;
@@ -180,6 +185,7 @@ void worker(void *, wait_result_t)
 
     uint32_t top[2] = {}, ceiling[2] = {}, now[2] = {}, topKHz[2] = {};
     int lastTemp[2] = {kNoTemp, kNoTemp};
+    uint64_t deadline = 0;
     for (uint32_t d = 0; d < 2; ++d) {
         uint32_t a[8];
         const int before = levelOf(d);
@@ -199,8 +205,16 @@ void worker(void *, wait_result_t)
         (void)thread_terminate(current_thread());
         return;
     }
-    uint32_t failures = 0, moves = 0;
+    uint32_t failures = 0, moves = 0, battery = 100;   // battery: percent of the top level its temperature allows
+    bool rested = false;
     for (unsigned tick = 0;; ++tick) {
+        if (tick % 8 == 0 && iceland_battery_temp_deci) {
+            const int t = iceland_battery_temp_deci();
+            if (t >= kHotBattery) battery = 55;
+            else if (t >= kWarmBattery) battery = battery < 78 && t >= kHotBattery - 10 ? battery : 78;
+            else if (t < kWarmBattery - 10) battery = 100;
+        }
+        const bool rest = __atomic_load_n(&gRest, __ATOMIC_ACQUIRE);
         for (unsigned d = 0; d < 2; ++d) {
             if (!top[d]) continue;
             const int t = hottest(d);
@@ -210,8 +224,12 @@ void worker(void *, wait_result_t)
             else if (t >= kEmergency) want = 1;
             else if (t >= kVeryHot) want = now[d] > low + 3 ? now[d] - 3 : low;
             else if (t >= kHot) want = t > lastTemp[d] && now[d] > low ? now[d] - 1 : now[d];
-            else if (t < kCool || tick < 4) want = tick < 4 ? ceiling[d] : now[d] + (tick % 4 == 0);
+            else if (t < kCool || tick < 4) want = tick < 4 ? ceiling[d] : now[d] + (t < kCold ? 4 : 1);   // a short peak must not be felt for long
+            const uint32_t warm = top[d] * battery / 100;
+            if (rested && !rest && t != kNoTemp && t < kHot) want = ceiling[d];   // the panel is on again: at once
             if (want > ceiling[d]) want = ceiling[d];
+            if (want > warm && want > low) want = warm > low ? warm : low;
+            if (rest && want > low) want = low;
             lastTemp[d] = t;
             if (want == now[d]) continue;
             if (setLevel(d, want)) {
@@ -221,6 +239,7 @@ void worker(void *, wait_result_t)
                 IOLog("BALDUR Cpu: cluster %u refused level %u\n", d, want);
             }
         }
+        rested = rest;
         if (failures > 20) {
             IOLog("BALDUR Cpu: stopped after %u refusals\n", failures);
             (void)thread_terminate(current_thread());
@@ -237,7 +256,8 @@ void worker(void *, wait_result_t)
                   top[0], levelOf(1), top[1], now[1], lastTemp[0] / 10, lastTemp[0] % 10, lastTemp[1] / 10, lastTemp[1] % 10, cpu, mhz,
                   __atomic_load_n(&gMeasured, __ATOMIC_RELAXED), moves);
         }
-        IOSleep(250);
+        clock_interval_to_deadline(250, NSEC_PER_MSEC, &deadline);
+        if (assert_wait_deadline(event_t(&gRest), THREAD_UNINT, deadline) == THREAD_WAITING) (void)thread_block(THREAD_CONTINUE_NULL);
     }
 }
 
@@ -247,6 +267,12 @@ int32_t iceland_soc_max_temp_deci(void)
 {
     const int a = hottest(0), b = hottest(1);
     return a > b ? a : b;
+}
+
+void baldur_cpu_rest(bool on)
+{
+    __atomic_store_n(&gRest, on ? 1u : 0u, __ATOMIC_RELEASE);
+    (void)thread_wakeup(event_t(&gRest));
 }
 
 void baldur_cpufreq_start(void)

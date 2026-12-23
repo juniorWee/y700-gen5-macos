@@ -1103,6 +1103,11 @@ struct BtHciShim {
         evLen = 9u;
       }
       break;
+    case 0xfe6eu:  // Broadcom BD_VSC_SCO_BUFFER_SIZE_CONTROL, sub-command in params[0], once per start. It wants that byte back and a
+      ev[2] = 13u;  // payload ("SubOpcode Incorrect" without); the form that Y700-5th-Gen-macOS found accepted on this tablet. SCO
+      ev[7] = plen >= 1u ? params[0] : 0x00u;  // buffers are not ours to size, so nothing is lost by agreeing.
+      evLen = 16u;
+      break;
     default:
       ev[6] = 0x01u;  // Unknown HCI Command
       ev[2] = 4u;

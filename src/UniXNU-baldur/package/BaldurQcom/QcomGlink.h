@@ -86,6 +86,10 @@ QcomGlinkChannel *qcom_glink_channel(QcomGlink *g, const char *name, uint32_t in
                                      const QcomGlinkClient *client, void *context, int open_now);
 /* Sends VERSION (once) and any channel OPEN that is due, then handles every complete message in the receive FIFO. Returns the number of
  * messages handled or QcomGlinkCorrupt. Rings the remote when anything was written. */
+/* Says goodbye: our side of the channel closes, the remote answers and closes its own. Poll until qcom_glink_closed(). */
+int qcom_glink_close(QcomGlink *g, QcomGlinkChannel *c);
+int qcom_glink_closed(const QcomGlinkChannel *c);
+
 int qcom_glink_poll(QcomGlink *g);
 /* Queues one message on an open channel (single chunk, up to the remote intent size). */
 int qcom_glink_send(QcomGlink *g, QcomGlinkChannel *channel, const void *data, uint32_t length);

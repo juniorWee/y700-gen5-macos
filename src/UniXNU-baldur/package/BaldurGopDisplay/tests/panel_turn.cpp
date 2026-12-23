@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 #include "../PanelTurn.h"
 using namespace baldur_turn;
@@ -59,6 +60,33 @@ int main()
         for (int i = 0; i < 20; ++i) for (uint32_t b = 0; b < bands(plain); ++b) band(plain, b);
         printf("  one frame, one thread, this Mac: enlarged %.2f ms, as before %.2f ms\n", std::chrono::duration<double, std::milli>(large - start).count() / 20,
                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - large).count() / 20);
+    }
+    {   // turned over: the same picture turned the other way
+        const uint32_t pw = 1904, ph = 3040;
+        std::vector<uint32_t> picture(size_t(pw) * ph), store(size_t(pw) * ph * 3 + 16);
+        for (size_t i = 0; i < picture.size(); ++i) picture[i] = uint32_t(i * 2654435761u);
+        uint32_t *one = reinterpret_cast<uint32_t *>((uintptr_t(store.data()) + 63) & ~uintptr_t(63)), *two = one + size_t(pw) * ph, *three = two + size_t(pw) * ph;
+        for (uint32_t turn : {90u, 270u}) {
+            const Job job = {reinterpret_cast<uint8_t *>(picture.data()), ph * 4, reinterpret_cast<uint8_t *>(turn == 90 ? one : two), pw * 4, ph, pw, turn, false};
+            for (uint32_t b = 0; b < bands(job); ++b) band(job, b);
+        }
+        over(reinterpret_cast<uint8_t *>(one), reinterpret_cast<uint8_t *>(three), uint64_t(pw) * ph * 4);
+        if (memcmp(two, three, size_t(pw) * ph * 4)) return puts("over"), 1;
+        auto spun = [&](float done) {
+            const Spin s = spinAt(reinterpret_cast<uint8_t *>(one), reinterpret_cast<uint8_t *>(three), pw * 4, int32_t(pw), int32_t(ph), done);
+            for (uint32_t b = 0; b < spinBands(s); ++b) spinBand(s, b);
+        };
+        spun(0);
+        if (memcmp(one, three, size_t(pw) * ph * 4)) return puts("spin 0"), 1;
+        spun(1);
+        if (memcmp(two, three, size_t(pw) * ph * 4)) return puts("spin 1"), 1;
+        double worst = 0;
+        for (int i = 0; i <= 50; ++i) {
+            const auto start = std::chrono::steady_clock::now();
+            spun(float(i) / 50);
+            worst = std::fmax(worst, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        }
+        printf("  turning over: slowest picture %.1f ms with one thread on this Mac\n", worst);
     }
     puts("all passed");
 }

@@ -49,7 +49,7 @@ The start function returns at once. The log is flushed to storage before each st
 | SW_CTRL (gpio18) | configured here | only read, it is Wi-Fi's | docs/baldur-wifi.md |
 
 From the Gen 4: the chip's wake byte 0xfd is answered with 0xfc at any time, also while the firmware loads and while TME-L is awaited;
-peripheral-side bytes are taken out of the stream for good; 0xfce2, 0xfc4d, 0xfd1b, 0xfd21, 0xfe07, 0xfe64 are answered with status 01 and two bytes more.
+peripheral-side bytes are taken out of the stream for good; 0xfce2, 0xfc4d, 0xfd1b, 0xfd21, 0xfe07, 0xfe64 are answered with status 01 and two bytes more; 0xfe6e with status 00, its first byte and 16 bytes in all.
 
 ## What the image needs
 

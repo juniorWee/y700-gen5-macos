@@ -23,6 +23,7 @@ void baldur_lab_start(void);
 uint64_t native_ufs_export_blocks(void) __attribute__((weak_import));
 int native_ufs_export_write(uint64_t rel, uint32_t blocks, const void *src) __attribute__((weak_import));
 int native_ufs_log_sync(void) __attribute__((weak_import));
+const volatile void *baldur_scan_picture(void) __attribute__((weak_import));
 void boot_log_flush_now(void) __attribute__((weak_import));
 int reboot_kernel(int howto, char *message);
 }
@@ -123,7 +124,8 @@ void shotThread(void *, wait_result_t)
     uint32_t slot = 0;
     for (uint32_t taken = 0;;) {
         const uint32_t now = seconds();
-        const uint64_t hash = take(panel, width, height, video.v_rowBytes, picture);
+        const volatile void *latest = baldur_scan_picture ? baldur_scan_picture() : nullptr;      // the display changes between buffers
+        const uint64_t hash = take(latest ? static_cast<volatile const uint64_t *>(latest) : panel, width, height, video.v_rowBytes, picture);
         IOLockLock(gWriteLock);
         if (hash == before) {
             gHead->entry[slot].last = now;

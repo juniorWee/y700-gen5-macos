@@ -45,6 +45,18 @@ exercise() {
         launchctl asuser "$uid" sudo -H -u "$user" open -a "$app"
         sleep 20
     done
+    # Dark and lit again, upside down and back: the kernel's log and its pictures say whether that worked.
+    launchctl asuser "$uid" sudo -H -u "$user" open -a TextEdit
+    sleep 5
+    launchctl asuser "$uid" sudo -H -u "$user" notifyutil -p org.baldur.osk.toggle      # the on-screen keyboard, for the pictures
+    sleep 35
+    for change in "BaldurIdleDark yes" "BaldurIdleDark no" "BaldurTurn 270" "BaldurTurn 90"; do
+        launchctl asuser "$uid" sudo -H -u "$user" /Applications/Y700.app/Contents/MacOS/Y700 --tell $change
+        sleep 20
+    done
+    for app in "System Settings" TextEdit Safari Chess; do   # nothing of the test may stay for the next start
+        pkill -x "$app"
+    done
 }
 
 collect() {

@@ -115,7 +115,7 @@ void coreLog(int level, const char *line)
     uint32_t hash = 2166136261u ^ static_cast<uint32_t>(level);
     for (const char *c = text; *c; ++c) hash = (hash ^ static_cast<uint8_t>(*c)) * 16777619u;
     static uint32_t recent[8];
-    static unsigned at, second, inSecond, warnings, requests, infos;
+    static unsigned at, second, inSecond, warnings, requests, infos, awdl;
     for (const uint32_t known : recent)
         if (known == hash) {
             ++gRepeated;
@@ -127,9 +127,9 @@ void coreLog(int level, const char *line)
         second = now;
         inSecond = 0;
     }
-    const bool warning = level <= 4, ours = contains(text, "wifi-net:");
+    const bool warning = level <= 4, ours = contains(text, "wifi-net:"), airdrop = contains(text, "awdl:");
     const unsigned scale = gVerbose ? 4 : 1;                    // the whole log holds 512 KiB, for every driver
-    unsigned &count = warning ? warnings : ours ? requests : infos;
+    unsigned &count = warning ? warnings : ours ? requests : airdrop ? awdl : infos;
     if (inSecond >= 40 || count >= (warning ? 500u : ours ? 800u : 400u) * scale) {
         ++gDropped;
         return;

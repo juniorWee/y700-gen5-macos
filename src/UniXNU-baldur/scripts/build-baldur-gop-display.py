@@ -1224,6 +1224,37 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         if text.count(before) != 1:
             raise SystemExit(f'NativeLegacyDisplay.cpp landscape patch anchor changed ({text.count(before)}): ' + before.split('\n')[0])
         text = text.replace(before, after, 1)
+
+    # The rate macOS is told is the panel's own (PanelScan.cpp), not the boot argument.
+    argument = 'unsigned hz=60;PE_parse_boot_argn("vsync",&hz,sizeof(hz));if(!hz || hz>240)hz=60;'
+    if text.count(argument) != 2:
+        raise SystemExit(f'NativeLegacyDisplay.cpp refresh rate anchor changed ({text.count(argument)})')
+    text = text.replace(argument, 'unsigned hz=native_legacy_refresh_hz();if(!hz || hz>240)hz=60;')
+    # An EDID's own timing ends at 655 MHz; 3040 x 1904 needs that at 106 Hz. Above it the base block says 60 Hz and a DisplayID timing block
+    # (type VII) the real rate. From UniXNU-iceland ed9dc17, package/dp/NativeLegacyDisplay.cpp.
+    edid_patches = (
+        ('        uint64_t clock=(uint64_t)(width+hBlank)*(height+vBlank)*hz/10000;if(clock>0xffff)clock=0xffff;\n',
+         '        uint64_t clock=(uint64_t)(width+hBlank)*(height+vBlank)*hz/10000;\n'
+         '        const bool fast=clock>0xffff;\n'
+         '        if(fast)clock=(uint64_t)(width+hBlank)*(height+vBlank)*60/10000;\n'
+         '        if(clock>0xffff)clock=0xffff;\n'),
+        ('        x[0]=0x70;x[1]=0x20;x[2]=19;x[3]=0;x[4]=0;   // DisplayID 2.0 section: 19 bytes of data blocks\n',
+         '        const unsigned payload=fast?19+23:19;\n'
+         '        x[0]=0x70;x[1]=0x20;x[2]=(uint8_t)payload;x[3]=0;x[4]=0;   // DisplayID 2.0 section\n'),
+        ('        unsigned sum=0;for(unsigned i=1;i<24;++i)sum+=x[i];x[24]=(uint8_t)(0x100-(sum&0xff));\n',
+         '        if(fast) {\n'
+         '            uint8_t *t=x+24;auto two=[](uint8_t *p,uint32_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);};\n'
+         '            const uint32_t kHz=(uint32_t)((uint64_t)(width+hBlank)*(height+vBlank)*hz/1000)-1;\n'
+         '            t[0]=0x22;t[1]=0;t[2]=20;t[3]=(uint8_t)kHz;t[4]=(uint8_t)(kHz>>8);t[5]=(uint8_t)(kHz>>16);t[6]=0x80;   // preferred\n'
+         '            two(t+7,width-1);two(t+9,hBlank-1);two(t+11,hFront-1);two(t+13,hSync-1);\n'
+         '            two(t+15,height-1);two(t+17,vBlank-1);two(t+19,(vFront-1)|0x8000u);two(t+21,vSync-1);\n'
+         '        }\n'
+         '        unsigned sum=0;for(unsigned i=1;i<5+payload;++i)sum+=x[i];x[5+payload]=(uint8_t)(0x100-(sum&0xff));\n'),
+    )
+    for before, after in edid_patches:
+        if text.count(before) != 1:
+            raise SystemExit(f'NativeLegacyDisplay.cpp EDID patch anchor changed ({text.count(before)}): ' + before.strip())
+        text = text.replace(before, after, 1)
     return text
 
 
@@ -1270,7 +1301,7 @@ def main():
     gen_display = output / DISPLAY_SOURCE
     gen_display.write_text(transform_display(gop_dir / DISPLAY_SOURCE))
 
-    includes = [output, gop_dir, device / 'package/BaldurGopDisplay', tree / '.cache/xnu-work/osfmk',
+    includes = [output, gop_dir, device / 'package/BaldurGopDisplay', device / 'package/BaldurQcom', tree / '.cache/xnu-work/osfmk',
                 tree / '.cache/xnu-work/libkern']
     objects = []
     for path, extra_flags in ((gen_display, ['-DNATIVE_LEGACY_MACOS=1']),):
@@ -1353,7 +1384,8 @@ def main():
     # GopDisplaySupport.cpp owns the fallback fence/trace stubs.
     stage_flags = []
     for source in (device / 'package/BaldurGopDisplay/GopDisplayStart.cpp', device / 'package/BaldurGopDisplay/GopDisplaySupport.cpp',
-                   device / 'package/BaldurGopDisplay/PanelTurn.cpp', output / 'GopDisplayTraits.cpp'):
+                   device / 'package/BaldurGopDisplay/PanelTurn.cpp', device / 'package/BaldurGopDisplay/PanelScan.cpp',
+                   output / 'GopDisplayTraits.cpp'):
         obj = output / (source.stem + '.o')
         command = build_compile_cmd(cpp_record, source, obj, includes, stage_flags)
         command = ['--target=arm64e-apple-ios27.0' if v.startswith('--target=') else v for v in command]

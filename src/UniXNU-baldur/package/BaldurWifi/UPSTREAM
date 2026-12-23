@@ -1,4 +1,4 @@
-Wi-Fi driver of the TB323FU (baldur, SM8850P, WCN7860 "Peach") for macOS 27.3. Only level 1 (look) has run on the tablet so far.
+Wi-Fi driver of the TB323FU (baldur, SM8850P, WCN7860 "Peach") for macOS 27.3. Wi-Fi (level 2) works on the tablet; awdl0 has not run there.
 
 zhangxucheng018/UniXNU-iceland ed9dc17c91cf (BSD-2-Clause-Patent)
     package/wifi/IcelandWifiRuntime.cpp, *Power.inc, *Pcie.inc, *Dma.inc, *Net.cpp, IcelandPciePhyTable.h -> BaldurWifi.cpp, BaldurWifiPcie.cpp,
@@ -6,14 +6,18 @@ zhangxucheng018/UniXNU-iceland ed9dc17c91cf (BSD-2-Clause-Patent)
     package/power/IcelandWcnPower.cpp -> BaldurWcnPower.cpp (exported names kept)
     patches/xnu-12377/iceland-wifi-dma-normal-nc.patch -> kernel-patches/0114-baldur-wifi-dma-normal-nc.patch
 UniXNU/UniXNU-sheng 358df514adf2 (BSD-2-Clause-Patent)
-    package/WifiNet.cpp (macOS branch) -> BaldurWifiNet.cpp; package/ShengEthernet.cpp without AWDL -> BaldurWifiEther.cpp
-    package/WifiScan.h, WifiScanResult.h, WifiScanPolicy.h unchanged
+    package/WifiNet.cpp (macOS branch) -> BaldurWifiNet.cpp; package/ShengEthernet.cpp -> BaldurWifiEther.cpp (en0), BaldurWifiAwdlEther.cpp
+    (awdl0); package/WifiAwdl.cpp -> BaldurWifiAwdl.cpp
+    package/WifiScan.h, WifiScanResult.h, WifiScanPolicy.h, WifiAwdlIoucRing.h unchanged; WifiAwdlCore.h: the chip's name; WifiLink.h: constants
+    that our older nw_abi.h lacks
+    scripts/check-wifi-awdl-host.py (its harness) -> tests/awdl_requests_host.cpp
     scripts/build-ath12k-wifi.py, build-wifi-userspace.py -> parts of scripts/build-baldur-wifi.py
 UniXNU Ath12kWifi 1846d2db2bc0 (not copied: compiled from a checkout)
     Linux v7.0.14 ath12k (BSD-3-Clause-Clear), but mac80211, cfg80211, MHI and QRTR are GPL-2.0; the module's own files carry no licence
     notice. A kernel with this archive in it is for private use; it must not be passed on without settling that.
     wpa_supplicant 2.12 (BSD) for user space
-ath12k/0001 to 0006: the WCN7860 patches of the wuji port (K1ym/UniXNU-wuji and its authors, named in each file); 0007 to 0010 written here
+ath12k/0001 to 0006: the WCN7860 patches of the wuji port (K1ym/UniXNU-wuji and its authors, named in each file); 0007 to 0011 written here
+core/0001: after UniXNU/Ath12kWifi 40fce605bbf0 (rpone), rewritten for our commit; core/0002 written here
 joonhoekim/tb323fu-linux 26d6c9172850: facts about this tablet (rails, order, firmware names); no code copied
 
 Different here
@@ -24,6 +28,9 @@ Different here
     MSI: PARF's interrupt mask bits 23-30 are set; the rings are polled until an interrupt has delivered a vector.
     ath12k: an index from the firmware or a ring is range checked before use (0010); no scan of its own for the country (0009).
     en0 exists before the radio does; if it cannot be made, the plain one of BaldurMacos27Services takes its place.
-    Left out: AWDL, the file with a network name and key for unattended tests (wifi-aj, join.txt), and every line that logged addresses.
+    awdl0: only with baldur-awdl=1. The state's lock is taken with a time limit, because a thread the core parks may hold it; the core is never
+    entered while the radio is absent, off or dead, and is told the current wish when it returns; the link, neighbours and events follow. Only root
+    may change something over the ioctl; frames of other devices go to privileged clients only. Nothing of a peer is logged.
+    Left out: the file with a network name and key for unattended tests (wifi-aj, join.txt), and every line that logged addresses.
 
 Licence of the files in this folder: BSD-2-Clause-Patent, see LICENSE; the patches in ath12k/ have the licence of the file they change.

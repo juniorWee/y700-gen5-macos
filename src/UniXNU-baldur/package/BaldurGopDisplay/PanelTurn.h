@@ -4,7 +4,7 @@
 // WindowServer rotation macOS 27.3's Assistive Control reads touches 90 degrees off (legion-y700-gen4-macos docs/PITFALLS.md 15).
 // turn = 90:  picture (x, y) -> panel (y, picture width - 1 - x), the panel's lower left corner is the picture's upper left one.
 // turn = 270: picture (x, y) -> panel (picture height - 1 - y, x).
-// large: macOS gets three quarters of the panel's pixels each way (2280 x 1428), and every 3 x 3 of them become 4 x 4 on the panel, through
+// large (baldur-large=1, off by default): macOS gets three quarters of the panel's pixels each way (2280 x 1428), and every 3 x 3 of them become 4 x 4 on the panel, through
 // Catmull-Rom's cubic: between two pixels plain blending made text visibly soft.
 // macOS's buttons are made for a mouse: at the panel's own size they are 2.7 mm high here, a finger needs all that can be had.
 #pragma once
@@ -192,6 +192,83 @@ inline void largeBand(const Job &j, uint32_t index)
             } else {
                 volatile uint32_t *to = (volatile uint32_t *)out;
                 for (uint32_t c = 0; c < kTile; ++c) to[c] = ((const uint32_t *)line)[c];
+            }
+        }
+    }
+}
+
+// The whole panel turned over (180 degrees): the last pixel first. bytes: a multiple of 64, both on 64-byte lines.
+inline void over(const uint8_t *from, uint8_t *to, uint64_t bytes)
+{
+    const volatile Pixels4 *in = reinterpret_cast<const volatile Pixels4 *>(from + bytes);
+    volatile Pixels4 *out = reinterpret_cast<volatile Pixels4 *>(to);
+    for (uint64_t n = bytes / 64; n; --n) {
+        in -= 4;
+        const Pixels4 a = in[0], b = in[1], c = in[2], d = in[3];
+        out[0] = __builtin_shufflevector(d, d, 3, 2, 1, 0);
+        out[1] = __builtin_shufflevector(c, c, 3, 2, 1, 0);
+        out[2] = __builtin_shufflevector(b, b, 3, 2, 1, 0);
+        out[3] = __builtin_shufflevector(a, a, 3, 2, 1, 0);
+        out += 4;
+    }
+}
+
+// One picture of the way from upright to upside down: the panel's old picture turned about its middle, black around it.
+struct Spin {
+    const uint8_t *from;        // in ordinary memory: this reads it in every direction
+    uint8_t *to;
+    uint64_t stride;            // of both
+    int32_t width, height;
+    int32_t acrossX, acrossY;   // 65536ths: how the place in the old picture moves with one pixel to the right; down is (-acrossY, acrossX)
+};
+constexpr int32_t kSpinRows = 32;
+inline uint32_t spinBands(const Spin &s) { return uint32_t(s.height + kSpinRows - 1) / kSpinRows; }
+
+// done: 0..1 of the time. Slow, fast, slow, and a quarter smaller half way, so that more of the picture stays on the panel.
+inline Spin spinAt(const uint8_t *from, uint8_t *to, uint64_t stride, int32_t width, int32_t height, float done)
+{
+    constexpr float pi = 3.14159265f;
+    done = done < 0 ? 0 : done > 1 ? 1 : done;
+    const float angle = pi * done * done * (3 - 2 * done), near = angle > pi / 2 ? pi - angle : angle;
+    const float sine = 16 * angle * (pi - angle) / (5 * pi * pi - 4 * angle * (pi - angle));               // Bhaskara: within 0.2 %
+    const float cosine = (pi * pi - 4 * near * near) / (pi * pi + near * near) * (angle > pi / 2 ? -1 : 1);
+    const float grown = 65536 / (1 - 0.25f * sine);
+    return {from, to, stride, width, height, int32_t(cosine * grown), int32_t(sine * grown)};
+}
+
+inline void spinBand(const Spin &s, uint32_t index)
+{
+    const int32_t y0 = int32_t(index) * kSpinRows, y1 = y0 + kSpinRows < s.height ? y0 + kSpinRows : s.height;
+    const int64_t ax = s.acrossX, ay = s.acrossY, middleX = (int64_t(s.width) << 15), middleY = (int64_t(s.height) << 15);
+    auto place = [&](int32_t x, int32_t y, int64_t &u, int64_t &v) {      // of pixel centres
+        const int64_t dx = 2 * int64_t(x) + 1 - s.width, dy = 2 * int64_t(y) + 1 - s.height;
+        u = middleX + (dx * ax - dy * ay) / 2;
+        v = middleY + (dx * ay + dy * ax) / 2;
+    };
+    const uint64_t w = uint64_t(s.width), h = uint64_t(s.height);
+    auto inside = [&](int64_t u, int64_t v) { return uint64_t(u >> 16) < w && uint64_t(v >> 16) < h; };
+    for (int32_t x0 = 0; x0 < s.width; x0 += int32_t(kTile)) {
+        const int32_t n = s.width - x0 < int32_t(kTile) ? s.width - x0 : int32_t(kTile);
+        int64_t a, b, c, d, e, f, g, i;
+        place(x0, y0, a, b), place(x0 + n - 1, y0, c, d), place(x0, y1 - 1, e, f), place(x0 + n - 1, y1 - 1, g, i);
+        const bool whole = inside(a, b) && inside(c, d) && inside(e, f) && inside(g, i);
+        for (int32_t y = y0; y < y1; ++y) {
+            alignas(64) uint32_t line[kTile] = {};
+            int64_t u, v;
+            place(x0, y, u, v);
+            for (int32_t k = 0; k < n; ++k, u += ax, v += ay)
+                if (whole || inside(u, v)) __builtin_memcpy(&line[k], s.from + uint64_t(v >> 16) * s.stride + uint64_t(u >> 16) * 4, 4);
+            uint8_t *out = s.to + uint64_t(y) * s.stride + uint64_t(x0) * 4;
+            if (n == int32_t(kTile) && !((uintptr_t)out & 15)) {
+                volatile Pixels4 *at = (volatile Pixels4 *)out;
+                for (uint32_t k = 0; k < 4; ++k) {
+                    Pixels4 four;
+                    __builtin_memcpy(&four, line + k * 4, 16);
+                    at[k] = four;
+                }
+            } else {
+                volatile uint32_t *at = (volatile uint32_t *)out;
+                for (int32_t k = 0; k < n; ++k) at[k] = line[k];
             }
         }
     }

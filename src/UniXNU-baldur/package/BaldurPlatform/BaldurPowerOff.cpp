@@ -216,6 +216,8 @@ extern "C" void baldur_platform_shutdown_begin(int halt)
     enter(FileSystems);
 }
 
+bool baldur_platform_leaving(void) { return get(gStage) >= FileSystems; }
+
 void baldur_platform_poweroff(uint32_t level)
 {
     gLevel = level;

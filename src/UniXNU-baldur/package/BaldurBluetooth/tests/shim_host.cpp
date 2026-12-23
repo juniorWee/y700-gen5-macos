@@ -1299,6 +1299,20 @@ static void testVendorCommandsWithPayload()
       for (unsigned i = 0; i + 7 < toHost.size(); ++i) assert(toHost[7 + i] == (i < plen ? 0x51 + i : 0));
       assert(shim.lastVscOp == opcode && shim.lastVscStatus == 1 && shim.lastVscEvLen == toHost.size());
     }
+  // The SCO buffer command: success, the sub-command back, 16 bytes in all.
+  for (const unsigned plen : {0u, 1u, 3u}) {
+    BtHciShim shim;
+    shim.resetController();
+    Fifo txIn;
+    std::vector<uint8_t> cmd = {0x01, 0x6e, 0xfe, uint8_t(plen)};
+    for (unsigned i = 0; i < plen; ++i) cmd.push_back(uint8_t(0x51 + i));
+    txIn.push(cmd.data(), cmd.size());
+    std::vector<std::vector<uint8_t>> toCtrl;
+    std::vector<uint8_t> toHost, wanted = {0x04, 0x0e, 0x0d, 0x01, 0x6e, 0xfe, 0x00, uint8_t(plen ? 0x51 : 0)};
+    wanted.resize(16);
+    drainAllTx(shim, txIn, toCtrl, toHost);
+    assert(toCtrl.empty() && toHost == wanted && shim.lastVscStatus == 0 && shim.lastVscEvLen == 16);
+  }
 }
 
 // The controller never answers a command of the shim's own: after three seconds the client gets its answer, and what follows goes on.

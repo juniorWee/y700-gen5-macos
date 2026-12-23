@@ -536,11 +536,7 @@ extern "C" uint32_t native_legacy_surface_planes(OSObject *surface)
     return (uint32_t)surfaceField(surface, BALDUR_GOP_SURFACE_PLANES, BALDUR_GOP_SURFACE_PLANES_WIDTH);
 }
 
-extern "C" __attribute__((weak)) bool baldur_backlight_power(bool on)
-{
-    (void)on;
-    return false;
-}
+extern "C" bool baldur_backlight_power(bool on);     // package/BaldurPlatform/BaldurScreen.cpp
 
 namespace {
 volatile uintptr_t gBootScanoutVa = 0;
