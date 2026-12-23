@@ -399,7 +399,9 @@ static BOOL sound(const BaldurCameraFrame *f, size_t size, mach_vm_size_t mapped
         os_log_error(gLog, "the kernel's camera service is another version: %#x, %u", result, info.abi);
         return;
     }
-    static NSString *const names[kBaldurCameraCount] = {@"Front Camera", @"Rear Camera"};
+    // A service has no user: this is the language of the whole system (tune.sh copies the owner's there when none is set).
+    const bool chinese = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
+    NSString *const names[kBaldurCameraCount] = {chinese ? @"前置摄像头" : @"Front Camera", chinese ? @"后置摄像头" : @"Rear Camera"};
     static NSString *const devices[kBaldurCameraCount] = {@"6D0C5A10-7B43-4E0B-9A51-0B5E1A7D0001", @"6D0C5A10-7B43-4E0B-9A51-0B5E1A7D0002"};
     static NSString *const streams[kBaldurCameraCount] = {@"6D0C5A10-7B43-4E0B-9A51-0B5E1A7D0101", @"6D0C5A10-7B43-4E0B-9A51-0B5E1A7D0102"};
     for (uint32_t i = 0; i < kBaldurCameraCount; ++i) {

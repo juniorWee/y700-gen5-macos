@@ -4,7 +4,8 @@
 // Boot arguments: baldur-drivers=<s>: seconds after macOS's start when the first one starts (default 45; 0: none starts).
 // baldur-drivers-late=<s>: the ones from Bluetooth on not before that time, so a test of the rest comes first.
 // baldur-drivers-gap=<s>: at most this long from one to the next (default: the table's times, meant for tests). For daily use
-// baldur-drivers=8 baldur-drivers-gap=3, without baldur-drivers-late: Bluetooth is up before bluetoothd asks for it (17 s), sound after 30 s.
+// baldur-drivers=8 baldur-drivers-gap=2, without baldur-drivers-late: the network is there about when the desktop is (10 s), Bluetooth before
+// bluetoothd asks for it (17 s), sound after 20 s.
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -27,10 +28,10 @@ struct Driver {
 
 const Driver kDrivers[] = {
     {"idle", baldur_idle_start, {"baldur-cpuidle", "baldur-gpuidle", "baldur-sleep"}, 2, false},
+    {"wifi", baldur_wifi_start, {"baldur-wifi"}, 15, true},   // 3 s from here to an address, and the desktop shows "connecting" until then
     {"backlight", baldur_backlight_start, {"baldur-backlight"}, 4, false},
     {"platform", baldur_platform_start, {"baldur-platform", "baldur-poweroff", "baldur-battery", "baldur-buttons", "baldur-syscfg", "baldur-thermal", "acm"}, 6, false},
     {"bluetooth", baldur_bluetooth_start, {"baldur-bt"}, 10, true},   // the first of these: bluetoothd waits for it
-    {"wifi", baldur_wifi_start, {"baldur-wifi"}, 15, true},        // early too: joining the network takes 4 s more
     {"usb", baldur_usb_start, {"baldur-usb"}, 10, true},
     {"sensors", baldur_sensors_start, {"baldur-sensors"}, 3, true},   // waits for audio, which starts the DSP
     {"audio", baldur_audio_start, {"baldur-audio", "baldur-adsp"}, 10, true},

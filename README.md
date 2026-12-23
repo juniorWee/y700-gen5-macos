@@ -32,7 +32,7 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 | Colours | Verified | White is set to D65 from the factory calibration that the tablet carries, or from the vendor's typical values; it can be switched off in the Y700 menu. The menu app installs a colour profile with the panel's real primaries (about P3), and macOS converts sRGB pictures to it |
 | Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves |
 | Automatic rotation | Verified | The accelerometer turns the picture over when the tablet is held the other way round, with a short animation. The Y700 menu in the menu bar locks it |
-| Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm. A restart after a hang is written and armed, but not tried yet |
+| Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm. When it hangs it is restarted: with a hang made on purpose, noticed after 1.4 s and running again 22 ms later, with the desktop and all programs still there |
 | Touch | Verified | Published as a native ten-finger touch screen |
 | On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English, opens in text fields or from a button. It stays at the bottom and moves a covered window up. Drag its handle to change the height; it can also float as a small keyboard and be resized at the corners. Each key gives a short vibration. It stays away while a USB keyboard is attached |
 | Speakers | Verified | Both amplifiers. For safety 16 to 20 dB below Android's level. The vendor's measured correction for these speakers, when you give the build your own tablet's file |
@@ -43,7 +43,7 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 | Date and time | Verified | From the PMIC's counter and Android's stored offset; nothing is written |
 | Screen brightness | Verified | macOS's own brightness control, up to the panel's 600 nits |
 | Processor clocks and temperature | Verified | Full clocks, taken back above 93 C and when the battery gets warm |
-| Wi-Fi (WCN7860) | Verified | Joins networks from macOS's own menu and by itself after a start; 573 Mbit/s link rate seen, about 12 s from the driver's start to an address. One kind of 5 GHz access point is a [known problem](#known-problems) |
+| Wi-Fi (WCN7860) | Verified | Joins networks from macOS's own menu and by itself after a start; 573 Mbit/s link rate seen, an address about 3 s after the radio's start. Access points that announce a power limit now work too |
 | USB host | Partly | On the connector at the short edge: a hub, keyboards and an Ethernet adapter are recognized; not each of them was used |
 | Bluetooth (WCN7860) | Partly | macOS's own bluetoothd runs on it and finds nearby devices; pairing is not tested yet |
 | AirDrop | Partly | Its services and the `awdl0` interface run; no file has been sent yet |
@@ -63,7 +63,6 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 
 ### Known problems
 
-- With some 5 GHz access points the tablet joins, gets no address and drops the link after 12 seconds, up to four times before it takes another one. The cause is known (a power limit written for the whole radio instead of for the link, found by the linux-perpetua project on the same chip). The fix is in this repository and still has to prove itself on the tablet.
 - After two macOS sessions Android stopped on its boot screen; one more restart cured it. The processor that looks after battery and USB-C keeps running through a restart and no longer answered. macOS now closes its connection to it before restarting. Android came up normally after the first session with that change, which is one test and no proof.
 - A few apps may open by themselves after login.
 - The first start of an app is slow, because its graphics shaders are compiled then. Later starts take them from a cache, now also in sandboxed apps and System Settings pages.
@@ -75,8 +74,7 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 3. AirDrop and Bluetooth pairing with real devices.
 4. Cameras in macOS's apps, with colour and exposure done properly.
 5. Idle states of the processor, then real sleep.
-6. The test of the GPU's recovery after a hang.
-7. Starting macOS without a computer.
+6. Starting macOS without a computer.
 
 ## Risks and limits
 
@@ -121,6 +119,7 @@ Every driver has a boot argument where 0 is off and 1 only looks at the hardware
 - C code in an arm64e kernel needs `-mkernel`. Without it function pointers are signed differently, and the first call from C++ panics. `tools/check-pac.py` finds such objects.
 - The NativeMetal plug-in gives Metal no device unless a file named `NativeAdrenoMetal.publish` lies beside its bundle. WindowServer then aborts after 30 seconds without saying why.
 - The DSP's router (QRTR) stops after ten packets until it gets a RESUME_TX that names the receiving port, not the sender's. The copy of the router code found in several ports names the wrong one.
+- ath12k writes the power limit that an access point announces for the whole radio. After that the WCN7860 hears nothing: joined, no address, link lost with reason 4. Give the limit to the link (`package/BaldurWifi/ath12k/0012`, found by the linux-perpetua project).
 - An address handed to the display controller looks "not taken" while any other flush of the same path is pending. Do not conclude from one look that it has stopped listening.
 - Compare boot UUIDs, not times: without a clock driver every boot starts at the same time.
 

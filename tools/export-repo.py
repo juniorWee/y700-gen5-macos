@@ -72,7 +72,7 @@ def board(out: Path):
          'baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-min=5 iceland-gpu-dcvs-max=18 baldur-clock=2 baldur-backlight=2 baldur-battery=2 '
          'baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=adid,akd,corebrightnessd,apsd,identityservicesd,'
          'imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,bluetoothd,BlueTool,AppleIDSettings,accountsd,appleaccountd,cdpd '
-         'baldur-wifi=2 baldur-awdl=1 awdl=1 baldur-audio=2 baldur-sensors=2 baldur-dp=2 baldur-haptics=2 baldur-charge=2 baldur-sd=1 baldur-light=1 baldur-video=2 baldur-mic=2 baldur-gpurecover=2 baldur-drivers=8 baldur-drivers-gap=3 baldur-shots=0"')
+         'baldur-wifi=2 baldur-awdl=1 awdl=1 baldur-audio=2 baldur-sensors=2 baldur-dp=2 baldur-haptics=2 baldur-charge=2 baldur-sd=1 baldur-light=1 baldur-video=2 baldur-mic=2 baldur-gpurecover=2 baldur-drivers=8 baldur-drivers-gap=2 baldur-camera=2 baldur-shots=0"')
 
 
 def upstream_patch(repo: Path, target: Path, base: str, leave_out=()):

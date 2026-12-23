@@ -1,4 +1,4 @@
-Wi-Fi driver of the TB323FU (baldur, SM8850P, WCN7860 "Peach") for macOS 27.3. Wi-Fi (level 2) works on the tablet; awdl0 has not run there.
+Wi-Fi driver of the TB323FU (baldur, SM8850P, WCN7860 "Peach") for macOS 27.3. Wi-Fi (level 2) works on the tablet, awdl0 runs there.
 
 zhangxucheng018/UniXNU-iceland ed9dc17c91cf (BSD-2-Clause-Patent)
     package/wifi/IcelandWifiRuntime.cpp, *Power.inc, *Pcie.inc, *Dma.inc, *Net.cpp, IcelandPciePhyTable.h -> BaldurWifi.cpp, BaldurWifiPcie.cpp,
@@ -17,6 +17,8 @@ UniXNU Ath12kWifi 1846d2db2bc0 (not copied: compiled from a checkout)
     notice. A kernel with this archive in it is for private use; it must not be passed on without settling that.
     wpa_supplicant 2.12 (BSD) for user space
 ath12k/0001 to 0006: the WCN7860 patches of the wuji port (K1ym/UniXNU-wuji and its authors, named in each file); 0007 to 0011 written here
+ath12k/0012: denialwm/linux-perpetua fbe54f7eb454 (Evgenii / smwbev) and bdd5ad4afa25, a log line added; ath12k/0013: yzddmr6/linux-sm8750-erhai
+    658c139dd9f3 as in denialwm/linux-perpetua 08756f3a003e, without the part for boards without DBS (both BSD-3-Clause-Clear, as ath12k)
 core/0001: after UniXNU/Ath12kWifi 40fce605bbf0 (rpone), rewritten for our commit; core/0002 written here
 joonhoekim/tb323fu-linux 26d6c9172850: facts about this tablet (rails, order, firmware names); no code copied
 

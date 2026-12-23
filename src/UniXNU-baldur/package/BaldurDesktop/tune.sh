@@ -44,6 +44,11 @@ case $(/usr/bin/readlink /etc/localtime) in
     *US/Pacific) /bin/ln -sfh /var/db/timezone/zoneinfo/Asia/Shanghai /etc/localtime ;;
 esac
 as() { /usr/bin/sudo -H -u "$user" "$@"; }
+# Setup Assistant, which was skipped, gives the whole system the owner's language: services and the login window take it from here.
+if ! /usr/bin/defaults read /Library/Preferences/.GlobalPreferences AppleLanguages >/dev/null 2>&1; then
+    language=$(as /usr/bin/defaults read -g AppleLanguages 2>/dev/null | /usr/bin/sed -n 's/^ *"\{0,1\}\([A-Za-z][A-Za-z0-9-]*\)"\{0,1\},\{0,1\}$/\1/p' | /usr/bin/head -1)
+    [ -n "$language" ] && /usr/bin/defaults write /Library/Preferences/.GlobalPreferences AppleLanguages -array "$language"
+fi
 # No apps from the last session at login: a test ends in a sudden restart, so what the test had opened came back at every start. Asked for in
 # macOS's own restart window ("reopen windows"), it still works, because that sets TALLogoutSavesState.
 if [ ! -e "$apps" ]; then

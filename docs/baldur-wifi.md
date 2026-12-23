@@ -32,6 +32,9 @@ Country) for the whole radio, and the WCN7860 hears nothing after that. `ath12k/
 denialwm/linux-perpetua pull request 252, which describes exactly this on a OnePlus 15. `ath12k/0013` takes away the firmware's leave to put both radios
 into the 5 GHz band on its own (that project's pull request 264, first in yzddmr6/linux-sm8750-erhai), as Android does here with `enable_sbs=0`.
 
+Verified in test 39 (`baldur-wifi-mhz=5240`): joined 2.8 s after the driver's start, limit 20 dBm asked for by the access point, first packets 0.1 s later, address
+at the first request, no loss of the link in 5 minutes. Test 40 joined it again without that argument.
+
 Whatever the cause: an access point that has not sent a single packet 5 s after the join is left for another one of the same network, and is not chosen
 again for 10 minutes.
 
