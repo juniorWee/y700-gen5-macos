@@ -2,7 +2,9 @@
 // Starts the board's other drivers one after another once the desktop had time to come up. Each one is announced in the log on UFS first, so
 // when the machine stops the log names the driver. A driver whose switches are all 0 or absent is not touched.
 // Boot arguments: baldur-drivers=<s>: seconds after macOS's start when the first one starts (default 45; 0: none starts).
-// baldur-drivers-late=<s>: the ones from USB on (not proven on the tablet yet) not before that time, so a test of the rest comes first.
+// baldur-drivers-late=<s>: the ones from Bluetooth on not before that time, so a test of the rest comes first.
+// baldur-drivers-gap=<s>: at most this long from one to the next (default: the table's times, meant for tests). For daily use
+// baldur-drivers=8 baldur-drivers-gap=3, without baldur-drivers-late: Bluetooth is up before bluetoothd asks for it (17 s), sound after 30 s.
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -27,15 +29,19 @@ const Driver kDrivers[] = {
     {"idle", baldur_idle_start, {"baldur-cpuidle", "baldur-gpuidle", "baldur-sleep"}, 2, false},
     {"backlight", baldur_backlight_start, {"baldur-backlight"}, 4, false},
     {"platform", baldur_platform_start, {"baldur-platform", "baldur-poweroff", "baldur-battery", "baldur-buttons", "baldur-syscfg", "baldur-thermal", "acm"}, 6, false},
+    {"bluetooth", baldur_bluetooth_start, {"baldur-bt"}, 10, true},   // the first of these: bluetoothd waits for it
+    {"wifi", baldur_wifi_start, {"baldur-wifi"}, 15, true},        // early too: joining the network takes 4 s more
     {"usb", baldur_usb_start, {"baldur-usb"}, 10, true},
-    {"bluetooth", baldur_bluetooth_start, {"baldur-bt"}, 10, true},
-    {"wifi", baldur_wifi_start, {"baldur-wifi"}, 15, true},
     {"sensors", baldur_sensors_start, {"baldur-sensors"}, 3, true},   // waits for audio, which starts the DSP
     {"audio", baldur_audio_start, {"baldur-audio", "baldur-adsp"}, 10, true},
+    {"haptics", baldur_haptics_start, {"baldur-haptics"}, 3, true},   // after audio: both take the same wrapper's clocks
     {"dp", baldur_dp_start, {"baldur-dp"}, 5, true},
+    {"camera", baldur_camera_start, {"baldur-camera"}, 5, true},
+    {"sd", baldur_sd_start, {"baldur-sd"}, 10, true},
+    {"video", baldur_video_start, {"baldur-video"}, 5, true},
 };
 
-uint32_t gBegin = 45, gLate;
+uint32_t gBegin = 45, gLate, gGap = 60;
 uint64_t gStart;
 
 unsigned seconds()
@@ -70,7 +76,7 @@ void startThread(void *, wait_result_t)
         while (driver.late && seconds() < gLate) IOSleep(500);
         note("starting", driver.name, wanted);
         driver.start();
-        IOSleep(driver.seconds * 1000);
+        IOSleep((driver.seconds < gGap ? driver.seconds : gGap) * 1000);
         note("alive after", driver.name, wanted);
     }
     note("done with", "all of them", 0);
@@ -96,8 +102,13 @@ void baldur_drivers_start(void)
     }
     (void)PE_parse_boot_argn("baldur-drivers", &gBegin, sizeof gBegin);
     if (!gBegin) return;
+    baldur_charge_early();
     baldur_dp_early();   // with baldur-dp=2 only: an unplugged second display, there before the window server looks for displays
+    baldur_platform_early();
+    baldur_bluetooth_early();
     (void)PE_parse_boot_argn("baldur-drivers-late", &gLate, sizeof gLate);
+    (void)PE_parse_boot_argn("baldur-drivers-gap", &gGap, sizeof gGap);
+    if (!gGap) gGap = 1;
     thread_t thread = nullptr;
     if (kernel_thread_start(startThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

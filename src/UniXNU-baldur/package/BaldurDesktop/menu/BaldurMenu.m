@@ -149,11 +149,33 @@ static NSPanel *keyboardButton(void (^pressed)(void)) {
 
 // The kernel drivers of this board listen at the backlight's service (package/BaldurBacklight).
 static BOOL tellKernel(NSString *name, id value) {
+    if ([name isEqual:@"BaldurClick"] || [name isEqual:@"BaldurHapticStrength"]) {     // package/BaldurHaptics has a service of its own
+        const io_service_t motors = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("BaldurHaptics"));
+        const kern_return_t result = motors ? IORegistryEntrySetCFProperties(motors, (__bridge CFDictionaryRef)@{name: value}) : KERN_FAILURE;
+        if (motors) IOObjectRelease(motors);
+        return result == KERN_SUCCESS;
+    }
     static io_service_t service;
     if (!service) service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleARMBacklight"));
     if (!service) service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("BaldurBacklight"));
     const kern_return_t result = service ? IORegistryEntrySetCFProperties(service, (__bridge CFDictionaryRef)@{name: value}) : KERN_FAILURE;
     if (result) NSLog(@"BaldurMenu: %@ -> %x (service %d)", name, result, service != 0);
+    return result == KERN_SUCCESS;
+}
+
+// The battery's service (package/BaldurPlatform). Its charge limit is macOS's own setting; "rest at this charge" is ours.
+static NSDictionary *battery(void) {
+    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
+    CFMutableDictionaryRef found = NULL;
+    if (service) (void)IORegistryEntryCreateCFProperties(service, &found, kCFAllocatorDefault, 0);
+    if (service) IOObjectRelease(service);
+    return CFBridgingRelease(found);
+}
+static BOOL tellBattery(NSString *name, id value) {
+    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
+    const kern_return_t result = service ? IORegistryEntrySetCFProperties(service, (__bridge CFDictionaryRef)@{name: value}) : KERN_FAILURE;
+    if (service) IOObjectRelease(service);
+    if (result) NSLog(@"BaldurMenu: %@ -> %x", name, result);
     return result == KERN_SUCCESS;
 }
 
@@ -170,10 +192,11 @@ static BOOL somethingPlays(void) {
 @property(strong) NSStatusItem *item;
 @property(strong) NSMenu *angles;
 @property(strong) NSMenuItem *automatic, *floating, *apple, *bySensor, *white;
-@property(strong) NSMenu *sounds;
+@property(strong) NSMenu *sounds, *clicks;
+@property(strong) NSMenuItem *charge, *chargeState, *rest;
 @property(strong) NSMenu *minutes;
 @property(strong) NSTimer *watch;
-@property BOOL dark, told;
+@property BOOL dark, told, clicksTold;
 @property(strong) NSPanel *button;
 @end
 
@@ -222,6 +245,7 @@ static BOOL somethingPlays(void) {
     (void)timer;
     const double idle = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType);
     const NSInteger minutes = self.darkAfter;
+    if (!self.clicksTold) self.clicksTold = tellKernel(@"BaldurHapticStrength", @(self.click));
     if (!self.told) {
         [self sensor:nil];
         if (self.told && !self.whiteIsD65) tellKernel(@"BaldurWhiteD65", @NO);
@@ -255,12 +279,41 @@ static BOOL somethingPlays(void) {
     [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:@"Sound"];
     tellKernel(@"BaldurSound", @(sender.tag));
 }
+- (void)restBattery:(id)sender { (void)sender; tellBattery(@"BaldurHoldCharge", @(self.rest.state != NSControlStateValueOn)); }
+- (void)chargeLimit:(id)sender {
+    (void)sender;
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Battery-Settings.extension"]];
+}
+- (void)showCharge {
+    NSDictionary *b = battery();
+    self.charge.hidden = !b[@"BaldurChargeLimit"];                              // the kernel has no charge limit (baldur-charge)
+    if (self.charge.hidden) return;
+    const int limit = [b[@"BaldurChargeLimit"] intValue], percent = [b[@"CurrentCapacity"] intValue];
+    const double watts = [b[@"PowerTelemetryData"][@"BatteryPower"] doubleValue] / 1000;
+    NSString *doing = [b[@"BaldurChargeState"] isEqual:@"holding"] ? say(@"on the cable, the battery rests", @"外接供电，电池不充不放") :
+        [b[@"IsCharging"] boolValue] ? say(@"charging", @"充电中") : [b[@"ExternalConnected"] boolValue] ? say(@"on the cable", @"外接供电") : say(@"on the battery", @"电池供电");
+    NSString *line = [NSString stringWithFormat:@"%d %%, %@, %+.1f W", percent, doing, watts];
+    self.chargeState.title = limit ? [line stringByAppendingFormat:say(@", limit %d %%", @"，上限 %d %%"), limit] : line;
+    self.rest.state = [b[@"BaldurHoldCharge"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+}
+// The motors behind the on-screen keyboard's keys: 0 off, 1 light, 2 medium, 3 strong.
+- (NSInteger)click {
+    NSNumber *kept = [NSUserDefaults.standardUserDefaults objectForKey:@"Click"];
+    return [kept isKindOfClass:NSNumber.class] && kept.integerValue >= 0 && kept.integerValue <= 3 ? kept.integerValue : 2;
+}
+- (void)chooseClick:(NSMenuItem *)sender {
+    [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:@"Click"];
+    self.clicksTold = tellKernel(@"BaldurHapticStrength", @(sender.tag));
+    tellKernel(@"BaldurClick", @1);      // to feel it
+}
 - (void)pair:(id)sender { (void)sender; [self run:@"baldur-bt-pair" args:@[]]; }
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     (void)menu;
+    [self showCharge];
     self.automatic.state = self.keyboardIsAutomatic ? NSControlStateValueOn : NSControlStateValueOff;
     self.apple.state = self.keyboardIsApple ? NSControlStateValueOn : NSControlStateValueOff;
     for (NSMenuItem *entry in self.sounds.itemArray) entry.state = entry.tag == self.sound ? NSControlStateValueOn : NSControlStateValueOff;
+    for (NSMenuItem *entry in self.clicks.itemArray) entry.state = entry.tag == self.click ? NSControlStateValueOn : NSControlStateValueOff;
     self.white.state = self.whiteIsD65 ? NSControlStateValueOn : NSControlStateValueOff;
     self.bySensor.state = self.turnsBySensor ? NSControlStateValueOff : NSControlStateValueOn;
     for (NSMenuItem *entry in self.minutes.itemArray) entry.state = entry.tag == self.darkAfter ? NSControlStateValueOn : NSControlStateValueOff;
@@ -308,6 +361,13 @@ static BOOL somethingPlays(void) {
         entry.target = self;
     }
     [menu addItemWithTitle:say(@"Sound Effect", @"音效") action:nil keyEquivalent:@""].submenu = self.sounds;
+    NSMenu *charge = [NSMenu new];
+    self.chargeState = [charge addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    self.rest = [charge addItemWithTitle:say(@"Rest the Battery at This Charge", @"旁路供电（电池停在当前电量）") action:@selector(restBattery:) keyEquivalent:@""];
+    self.rest.target = self;
+    [charge addItemWithTitle:say(@"Charge Limit…", @"充电上限…") action:@selector(chargeLimit:) keyEquivalent:@""].target = self;
+    self.charge = [menu addItemWithTitle:say(@"Battery", @"电池") action:nil keyEquivalent:@""];
+    self.charge.submenu = charge;
     [menu addItemWithTitle:say(@"Show or Hide Keyboard", @"显示/隐藏屏幕键盘") action:@selector(keyboard:) keyEquivalent:@""].target = self;
     self.automatic = [menu addItemWithTitle:say(@"Keyboard Opens in Text Fields", @"点输入框时自动弹出键盘") action:@selector(automatic:) keyEquivalent:@""];
     self.automatic.target = self;
@@ -315,6 +375,14 @@ static BOOL somethingPlays(void) {
     self.apple.target = self;
     self.floating = [menu addItemWithTitle:say(@"Keyboard Button on the Screen", @"屏幕上的键盘按钮") action:@selector(floating:) keyEquivalent:@""];
     self.floating.target = self;
+    self.clicks = [NSMenu new];
+    NSArray<NSString *> *strengths = @[say(@"Off", @"关闭"), say(@"Light", @"轻"), say(@"Medium", @"中"), say(@"Strong", @"强")];
+    for (NSInteger i = 0; i < 4; ++i) {
+        NSMenuItem *entry = [self.clicks addItemWithTitle:strengths[i] action:@selector(chooseClick:) keyEquivalent:@""];
+        entry.tag = i;
+        entry.target = self;
+    }
+    [menu addItemWithTitle:say(@"Keyboard Vibration", @"键盘振动") action:nil keyEquivalent:@""].submenu = self.clicks;
     [menu addItemWithTitle:say(@"Pair Bluetooth Keyboard/Mouse", @"配对蓝牙键盘/鼠标") action:@selector(pair:) keyEquivalent:@""].target = self;
     self.item.menu = menu;
     [self showButton];
@@ -352,6 +420,8 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 4 && !strcmp(argv[1], "--tell"))                 // for tests: Y700 --tell BaldurIdleDark yes, --tell BaldurTurn 270
             return !tellKernel(@(argv[2]), !strcmp(argv[3], "yes") ? @YES : !strcmp(argv[3], "no") ? @NO : (id)@(atoi(argv[3])));
+        if (argc == 4 && !strcmp(argv[1], "--battery"))              // for tests: --battery BaldurHoldCharge yes, --battery BaldurChargeLimit 80
+            return !tellBattery(@(argv[2]), !strcmp(argv[3], "yes") ? @YES : !strcmp(argv[3], "no") ? @NO : (id)@(atoi(argv[3])));
         NSApplication *app = NSApplication.sharedApplication;
         stillWallpaper();
         if (!hardwareGpu()) return 0;

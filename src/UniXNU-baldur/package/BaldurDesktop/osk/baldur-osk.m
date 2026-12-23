@@ -33,6 +33,7 @@
 #import "BaldurKeys.h"
 #include "BaldurOskFocus.h"
 #include "BaldurOskPolicy.h"
+#include "BaldurRoom.h"
 #include "HardwareGpu.h"
 
 #define APP_ID "org.baldur.osk"
@@ -40,6 +41,7 @@
 #define TOGGLE_NOTIFY APP_ID ".toggle"
 #define SHOW_NOTIFY APP_ID ".show"
 #define HIDE_NOTIFY APP_ID ".hide"
+#define ROOM_NOTIFY APP_ID ".room-test"
 #define UA_DOMAIN CFSTR("com.apple.universalaccess")
 #define UA_CHANGED CFSTR("UniversalAccessDomainAssistiveControlSettingsDidChangeNotification")
 
@@ -129,10 +131,12 @@ static bool readAutoShowPref(void) { return readPref(CFSTR("AutoShow"), true); }
 static bool readApplePref(void) { return gUa.ready && readPref(CFSTR("AppleKeyboard"), false); }
 
 static bool keyboardShown(void) { return gApple ? gUa.isEnabled() != false : baldurKeysShown(); }      // any thread
+static dispatch_queue_t gLook;              // questions to other programs' windows may take a while
 static void setKeyboard(bool show, const CGPoint *tapped) {     // main thread
     if (gApple) gUa.setEnabled(show, false, true, true);
     else if (show) baldurKeysShow(tapped ? *tapped : CGPointZero, tapped != NULL);
     else baldurKeysHide();
+    if (!show && gLook) dispatch_async(gLook, ^{ @autoreleasepool { baldurRoomBack(note); } });
 }
 
 // macOS keeps the Accessibility Keyboard's switch, and earlier versions of this program left it on: without this both would be on the screen,
@@ -328,7 +332,6 @@ static void uaChangedCallback(CFNotificationCenterRef center, void *observer, CF
 // ---------------------------------------------------------------- the keyboard follows the finger
 
 static AXUIElementRef gSystem;
-static dispatch_queue_t gLook;              // questions to other programs' windows may take a while
 static OskTouch gTouch;
 static bool gOnKeyboard;                    // this touch began on the keyboard
 static unsigned gTap;                       // the newest one; looks for an older one are dropped
@@ -370,9 +373,16 @@ static id attribute(AXUIElementRef element, CFStringRef name) {
     return AXUIElementCopyAttributeValue(element, name, &value) == kAXErrorSuccess ? CFBridgingRelease(value) : nil;
 }
 
+// The boxes for a code that was sent to another device (AuthKit's AKPinFieldView and the like): one view that takes the keys itself and shows
+// each digit's box as a piece of static text.
+static bool codeBox(AXUIElementRef element) {
+    NSString *kind = attribute(element, kAXSubroleAttribute);
+    return [kind isKindOfClass:NSString.class] && [kind isEqualToString:@"AXPasscodeBox"];
+}
 static bool takesText(AXUIElementRef element) {
     NSString *role = attribute(element, kAXRoleAttribute);
     if (![role isKindOfClass:NSString.class]) return false;
+    if ([role isEqualToString:(id)kAXStaticTextRole] || [role isEqualToString:(id)kAXGroupRole]) return codeBox(element);
     if ([role isEqualToString:(id)kAXTextFieldRole] || [role isEqualToString:(id)kAXComboBoxRole]) {
         id enabled = attribute(element, kAXEnabledAttribute);
         return !enabled || [enabled boolValue];
@@ -383,6 +393,16 @@ static bool takesText(AXUIElementRef element) {
     pid_t pid = 0;      // a terminal's text cannot be set, but it takes typing
     AXUIElementGetPid(element, &pid);
     return [[NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier isEqualToString:@"com.apple.Terminal"];
+}
+
+static AXError focusOf(pid_t pid, CFTypeRef *found) {
+    if (pid <= 0) return kAXErrorInvalidUIElement;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return kAXErrorFailure;
+    AXUIElementSetMessagingTimeout(app, 0.6f);
+    const AXError error = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute, found);
+    CFRelease(app);
+    return error;
 }
 
 // Was the tap on this field, or next to it? A magnifying glass that opens into a search field is; a field that takes the focus by itself
@@ -396,17 +416,46 @@ static bool touched(AXUIElementRef element, CGPoint p) {
         AXValueGetValue(at, kAXValueTypeCGPoint, &o) && AXValueGetValue(size, kAXValueTypeCGSize, &s);
     if (at) CFRelease(at);
     if (size) CFRelease(size);
-    return !known || CGRectContainsPoint(CGRectInset((CGRect){o, s}, -16, -16), p);
+    // The focus is in one box of the row, the finger may have been on any of them.
+    const double aside = codeBox(element) ? 12 * fmax(s.width, 20) : 16;
+    return !known || CGRectContainsPoint(CGRectInset((CGRect){o, s}, -aside, -16), p);
 }
 
-static AXError focusOf(pid_t pid, CFTypeRef *found) {
-    if (pid <= 0) return kAXErrorInvalidUIElement;
-    AXUIElementRef app = AXUIElementCreateApplication(pid);
-    if (!app) return kAXErrorFailure;
-    AXUIElementSetMessagingTimeout(app, 0.6f);
-    const AXError error = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute, found);
-    CFRelease(app);
-    return error;
+// Some programs name only the scrolling area around the field as the one with the focus (the Apple Account pages in Settings, whose view belongs
+// to another process). Then what is under the finger decides, and last the first such field inside that area.
+static AXUIElementRef copyTextIn(AXUIElementRef element, int depth, int *left) {
+    if (--*left < 0) return NULL;
+    if (takesText(element)) return (AXUIElementRef)CFRetain(element);
+    if (depth <= 0) return NULL;
+    NSArray *children = attribute(element, kAXVisibleChildrenAttribute) ?: attribute(element, kAXChildrenAttribute);
+    if (![children isKindOfClass:NSArray.class]) return NULL;
+    for (id child in children) {
+        AXUIElementRef found = copyTextIn((__bridge AXUIElementRef)child, depth - 1, left);
+        if (found) return found;
+    }
+    return NULL;
+}
+static AXUIElementRef copyTextNear(AXUIElementRef focus, CGPoint p, const char **how) {
+    AXUIElementRef under = NULL, found = NULL;
+    if (AXUIElementCopyElementAtPosition(gSystem, (float)p.x, (float)p.y, &under) == kAXErrorSuccess && under) {
+        if (takesText(under)) { *how = "under the finger"; return under; }
+        // Its program may know better than the one that shows it.
+        pid_t pid = 0, shown = 0;
+        AXUIElementGetPid(under, &pid);
+        AXUIElementGetPid(focus, &shown);
+        CFTypeRef own = NULL;
+        if (pid && pid != shown && focusOf(pid, &own) == kAXErrorSuccess && takesText((AXUIElementRef)own)) found = (AXUIElementRef)own, *how = "in the view's own program";
+        else if (own) CFRelease(own);
+        CFRelease(under);
+        if (found) return found;
+    }
+    NSString *role = attribute(focus, kAXRoleAttribute);
+    if (![@[(id)kAXScrollAreaRole, (id)kAXGroupRole] containsObject:role]) return NULL;
+    int left = 60;
+    found = copyTextIn(focus, 5, &left);
+    if (found && ([attribute(found, kAXFocusedAttribute) boolValue] || touched(found, p))) *how = "inside the area";
+    else if (found) { CFRelease(found); found = NULL; }         // it is only there: nobody is typing into it
+    return found;
 }
 
 // The element with the focus. The system-wide question failed for every tap in the first test (-25204), so the program under the finger and
@@ -430,7 +479,31 @@ static AXError focused(CGPoint p, CFTypeRef *found, int errors[4], int *asked) {
     return errors[0];
 }
 
-static void look(unsigned tap, CGPoint p, bool last) {      // on gLook
+// Main thread; the keyboard is on the screen. field: what is typed into; finger: CGPointZero without one.
+static void makeRoom(AXUIElementRef field, CGPoint finger) {
+    if (gApple || !gLook || !field || !baldurKeysShown() || !baldurKeysWide()) return;
+    double top = 0;
+    const CGRect keyboard = baldurKeysFrame(&top);
+    if (keyboard.origin.y < top + 40) return;       // it is at the top already
+    CFRetain(field);
+    dispatch_async(gLook, ^{ @autoreleasepool {
+        if (baldurKeysShown())
+            baldurRoomMake(field, finger, keyboard, top, note, ^{ dispatch_async(dispatch_get_main_queue(), ^{ baldurKeysToTop(); }); });
+        CFRelease(field);
+    } });
+}
+static void makeRoomForFocus(void) {        // the keyboard was opened by hand
+    if (gApple || !gLook) return;
+    const pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    dispatch_async(gLook, ^{ @autoreleasepool {
+        CFTypeRef found = NULL;
+        if (focusOf(front, &found) != kAXErrorSuccess) return;
+        if (!takesText((AXUIElementRef)found)) { CFRelease(found); return; }
+        dispatch_async(dispatch_get_main_queue(), ^{ makeRoom((AXUIElementRef)found, CGPointZero); CFRelease(found); });
+    } });
+}
+
+static void look(unsigned tap, CGPoint p, bool first, bool last) {      // on gLook
     if (tap != __atomic_load_n(&gTap, __ATOMIC_RELAXED)) return;
     CFTypeRef found = NULL;
     int errors[4] = {1, 1, 1, 1}, asked = 0;
@@ -444,20 +517,39 @@ static void look(unsigned tap, CGPoint p, bool last) {      // on gLook
     AXUIElementRef element = (AXUIElementRef)found;
     OskFocus f = {.last = last, .shown = keyboardShown(), .ours = gOurs};
     f.text = element ? takesText(element) : secret;
+    const char *how = "it has the focus";
+    if (element && !f.text) {
+        AXUIElementRef near = copyTextNear(element, p, &how);
+        if (near) {
+            CFRelease(element);
+            element = near;
+            f.text = true;
+        }
+    }
     f.inside = f.text && (!element || touched(element, p));
     const OskAnswer answer = osk_focus(f);
     if (last || answer != OskKeep) {
         NSString *role = element ? attribute(element, kAXRoleAttribute) : nil;
-        note("tap %u: %s way=%d (%d %d %d %d) secret=%d text=%d inside=%d shown=%d -> %s", tap,
-             role.UTF8String ?: "no focus", asked, errors[0], errors[1], errors[2], errors[3], secret, f.text, f.inside, f.shown,
+        note("tap %u: %s (%s) way=%d (%d %d %d %d) secret=%d text=%d inside=%d shown=%d -> %s", tap,
+             role.UTF8String ?: "no focus", how, asked, errors[0], errors[1], errors[2], errors[3], secret, f.text, f.inside, f.shown,
              answer == OskShow ? "SHOW" : answer == OskHide ? "HIDE" : "keep");
     }
-    if (element) CFRelease(element);
-    if (answer == OskKeep) return;
+    const bool other = answer == OskKeep && f.shown && f.text && f.inside && !first;     // another field, with the keyboard already there
+    const bool code = f.text && f.inside && element && codeBox(element);
+    if (answer == OskKeep && !other) {
+        if (element) CFRelease(element);
+        return;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (tap != gTap) return;        // the user has gone on
-        gOurs = answer == OskShow;
-        setKeyboard(answer == OskShow, &p);
+        if (tap == gTap) {              // else the user has gone on
+            if (!other) {
+                gOurs = answer == OskShow;
+                setKeyboard(answer == OskShow, &p);
+                if (code && !gApple) baldurKeysDigits();
+            }
+            if (answer != OskHide) makeRoom(element, p);
+        }
+        if (element) CFRelease(element);
     });
 }
 
@@ -499,7 +591,7 @@ static void touchReport(void *context, IOReturn result, void *sender, IOHIDRepor
             const int after[] = {40, 120, 400, 1200};   // ms: the program must have moved the focus first; most have after the first
             for (int i = 0; i < 4; ++i) {
                 const bool last = i == 3;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, after[i] * (int64_t)NSEC_PER_MSEC), gLook, ^{ @autoreleasepool { look(tap, p, last); } });
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, after[i] * (int64_t)NSEC_PER_MSEC), gLook, ^{ @autoreleasepool { look(tap, p, i == 0, last); } });
             }
             break;
         }
@@ -548,6 +640,7 @@ static void byHand(bool show) {         // it stays that way until the user or a
     __atomic_add_fetch(&gTap, 1, __ATOMIC_RELAXED);
     gOurs = false;
     setKeyboard(show, NULL);
+    if (show) makeRoomForFocus();
     note("by hand -> %s", show ? "SHOW" : "HIDE");
 }
 
@@ -621,12 +714,25 @@ int main(int argc, char **argv) {
         [NSApplication sharedApplication];
         NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
         gApple = readApplePref();
-        baldurKeysPrepare(note, ^{ gOurs = false; });
+        baldurKeysPrepare(note, ^{
+            gOurs = false;
+            if (gLook) dispatch_async(gLook, ^{ @autoreleasepool { baldurRoomBack(note); } });
+        }, ^{       // a window that had moved for it gets its place back, and moves again if it still has to
+            if (gLook) dispatch_async(gLook, ^{ @autoreleasepool { baldurRoomBack(note); } });
+            makeRoomForFocus();
+        });
         note("keyboard=%s", gApple ? "apple" : "own");
         putAppleAway("start");
         onNotify(TOGGLE_NOTIFY, ^{ byHand(!keyboardShown()); });
         onNotify(SHOW_NOTIFY, ^{ byHand(true); });
         onNotify(HIDE_NOTIFY, ^{ byHand(false); });
+        onNotify(ROOM_NOTIFY, ^{        // for a test: notifyutil -p org.baldur.osk.room-test
+            if (gApple || !gLook || !baldurKeysShown()) return;
+            double top = 0;
+            const CGRect keyboard = baldurKeysFrame(&top);
+            const pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+            dispatch_async(gLook, ^{ @autoreleasepool { baldurRoomTest(front, keyboard, top, note); } });
+        });
         onNotify(PREFS_NOTIFY, ^{
             const bool apple = readApplePref(), shown = keyboardShown();
             if (apple == gApple) return;

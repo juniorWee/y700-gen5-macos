@@ -1,0 +1,24 @@
+From: yzddmr6 <46088090+yzddmr6@users.noreply.github.com>
+Subject: [PATCH] work_interval: release the interval's thread group at disposal
+
+SPDX-License-Identifier: APSL-2.0
+
+Every work interval holds a reference on its thread group (created with +1, or the home group retained; "holds +1 ref on group"). The
+open XNU never drops it: every program that draws leaves its group behind. Unchanged from onepluspad-2pro-macos f28ed30f.
+
+---
+diff --git a/osfmk/kern/work_interval.c b/osfmk/kern/work_interval.c
+--- a/osfmk/kern/work_interval.c
++++ b/osfmk/kern/work_interval.c
+@@ -349,6 +349,11 @@ work_interval_deallocate(struct work_interval *work_in
+ 	if (work_interval_telemetry_data_enabled(work_interval)) {
+ 		recount_work_interval_deinit(&work_interval->wi_recount);
+ 	}
++#if CONFIG_THREAD_GROUPS
++	if (work_interval->wi_group != NULL) {
++		thread_group_release(work_interval->wi_group);
++	}
++#endif
+ 	kfree_type(struct work_interval, work_interval);
+ }
+ 

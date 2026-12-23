@@ -31,6 +31,8 @@ extern "C" {
 #define WAR_OP_MEM_MAP_DONE 0x02001001u
 #define WAR_OP_WRITE 0x0400100Au                /* DATA_CMD_WR_SH_MEM_EP_DATA_BUFFER_V2 (pandora spk14: V1 is refused) */
 #define WAR_OP_WRITE_DONE 0x05001004u
+#define WAR_OP_READ 0x0400100Bu                 /* DATA_CMD_RD_SH_MEM_EP_DATA_BUFFER_V2: an empty buffer for the capture stream */
+#define WAR_OP_READ_DONE 0x05001005u
 #define WAR_OP_PRM_REQUEST 0x0100100Fu
 #define WAR_OP_PRM_RELEASE 0x01001010u
 #define WAR_OP_PRM_REQUEST_DONE 0x02001002u
@@ -38,9 +40,12 @@ extern "C" {
 
 #define WAR_SG_PLAY 0x4001u
 #define WAR_SG_SPEAKER 0x4005u
+#define WAR_SG_CAPTURE 0x4003u                  /* iceland's numbers for the microphones (sheng has 0x4e03, 0x4e07) */
+#define WAR_SG_MIC 0x4007u
 
 /* LPASS clock ids of the PRM (AudioReach lpass_clk_id / Linux q6prm.h) and hardware votes. */
 #define WAR_CLK_PRI_MI2S_IBIT 0x100u
+#define WAR_CLK_TX_CORE_MCLK 0x30cu              /* 19.2 MHz: the LPASS TX and VA macros */
 #define WAR_CLK_ATTR_COUPLE_NO 1u                /* DT canoe_snd qcom,mi2s-clk-attribute <1 ...> */
 #define WAR_HW_MACRO 1u
 #define WAR_HW_DCODEC 2u
@@ -72,6 +77,12 @@ uint32_t baldur_audio_ar_config_playback_shmem(uint8_t *out, uint32_t capacity, 
 uint32_t baldur_audio_ar_graph_command(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t opcode, uint32_t sg);
 uint32_t baldur_audio_ar_map(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint64_t address, uint32_t bytes);
 uint32_t baldur_audio_ar_write(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint64_t address, uint32_t handle, uint32_t bytes);
+/* The capture direction: the codec DMA end point (LPAIF RXTX, TX3) and the stream behind it. */
+uint32_t baldur_audio_ar_open_mic_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token);
+uint32_t baldur_audio_ar_config_mic_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const WarFormat *f, uint32_t channel_mask);
+uint32_t baldur_audio_ar_open_capture_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token);
+uint32_t baldur_audio_ar_config_capture_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const WarFormat *f);
+uint32_t baldur_audio_ar_read(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint64_t address, uint32_t handle, uint32_t bytes);
 uint32_t baldur_audio_ar_prm_clock(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t clock_id, uint32_t hz, uint32_t attribute);
 uint32_t baldur_audio_ar_prm_vote(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t block, int enable);
 
@@ -79,9 +90,10 @@ typedef struct {
     uint32_t opcode, token, src_port, dst_port;
     uint32_t result_opcode, status;  /* basic result: the command and its status (0 success); framework state: 1 ready; PRM: status */
     uint32_t handle;                 /* WAR_OP_MEM_MAP_DONE */
-    uint64_t address;                /* write done: the buffer */
+    uint64_t address;                /* write or read done: the buffer */
+    uint32_t bytes;                  /* read done: how much of it is filled, from its beginning */
 } WarAnswer;
-enum {WarUnknown = 0, WarBasicResult = 1, WarMapped = 2, WarWriteDone = 3, WarFrameworkState = 5, WarPrmDone = 6, WarBad = -1};
+enum {WarUnknown = 0, WarBasicResult = 1, WarMapped = 2, WarWriteDone = 3, WarReadDone = 4, WarFrameworkState = 5, WarPrmDone = 6, WarBad = -1};
 int baldur_audio_ar_parse(const uint8_t *in, uint32_t length, WarAnswer *a);
 
 #ifdef __cplusplus

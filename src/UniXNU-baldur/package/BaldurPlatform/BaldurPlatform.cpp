@@ -28,14 +28,33 @@ Function gFunctions[] = {
     {"baldur-thermal", 2, baldur_platform_thermal, 0},
     {"acm", 3, baldur_platform_acm, 0},
 };
-uint32_t gStarted;
+uint32_t gStarted, gSysCfgDone;
 
 void startThread(void *, wait_result_t)
 {
     BP_LOG("start: poweroff=%u syscfg=%u battery=%u buttons=%u thermal=%u acm=%u", gFunctions[0].level, gFunctions[1].level,
            gFunctions[2].level, gFunctions[3].level, gFunctions[4].level, gFunctions[5].level);
     for (const Function &f : gFunctions)
-        if (f.level) f.start(f.level);
+        if (f.level && (f.start != baldur_platform_syscfg || !__atomic_exchange_n(&gSysCfgDone, 1u, __ATOMIC_ACQ_REL))) f.start(f.level);
+    (void)thread_terminate(current_thread());
+}
+
+uint32_t wanted(const Function &f)
+{
+    uint32_t level = 0;
+    if (f.start != baldur_platform_acm) (void)PE_parse_boot_argn("baldur-platform", &level, sizeof level);
+    if (level > 2) level = 2;
+    (void)PE_parse_boot_argn(f.name, &level, sizeof level);
+    return level > f.most ? f.most : level;
+}
+
+void earlyThread(void *, wait_result_t)
+{
+    for (const Function &f : gFunctions) {
+        if (f.start != baldur_platform_syscfg) continue;
+        const uint32_t level = wanted(f);
+        if (level && !__atomic_exchange_n(&gSysCfgDone, 1u, __ATOMIC_ACQ_REL)) f.start(level);
+    }
     (void)thread_terminate(current_thread());
 }
 
@@ -68,14 +87,15 @@ bool baldur_platform_late_classes(const char *const *names, unsigned count, void
 
 extern "C" void baldur_platform_start(void)
 {
-    uint32_t common = 0, any = 0;
-    (void)PE_parse_boot_argn("baldur-platform", &common, sizeof common);
-    for (Function &f : gFunctions) {
-        uint32_t level = f.start == baldur_platform_acm ? 0 : common > 2 ? 2 : common;
-        (void)PE_parse_boot_argn(f.name, &level, sizeof level);
-        f.level = level > f.most ? f.most : level;
-        any |= f.level;
-    }
+    uint32_t any = 0;
+    for (Function &f : gFunctions) any |= f.level = wanted(f);
     if (!any || __atomic_exchange_n(&gStarted, 1u, __ATOMIC_ACQ_REL)) return;
     (void)baldur_platform_thread(startThread, "baldur-platform");
+}
+
+// The other functions wait for their turn among the board's drivers. This one touches no hardware, and until it is there every process that
+// asks MobileGestalt for factory data (a Mac's accent colour is one, so every app) waits 5 s.
+extern "C" void baldur_platform_early(void)
+{
+    (void)baldur_platform_thread(earlyThread, "baldur-platform-early");
 }

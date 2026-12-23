@@ -12,6 +12,20 @@
 //   iceland-gpu-dcvs=1        Enable GMU CX busy counter 16 ms DCVS loop.
 //   iceland-gpu-pool=<MiB>    Contiguous write-combine BO pool size (default 1024 MiB).
 //   iceland-gpu-delay=<s>     Optional startup delay in seconds.
+//
+// baldur, all off unless the argument says otherwise (see BaldurGpuPower.h and BaldurGpuRecover.h):
+//   baldur-gpupower=<0..4>    0/absent nothing at all; 1 measure only (busy share, idle gaps, time per clock, how
+//                             long GX is really off: one line a minute); 2 IFPC while the panel is dark; 3 IFPC
+//                             while it is lit too, held under load, when a wake was too slow, or while a finger is
+//                             on the glass; 4 and the GMU stopped on a dark panel (CX, the SMMU and the zap kept).
+//   baldur-gpupower-wake=<us> A measured wake above this keeps the vote while the panel is lit (default 1500).
+//   baldur-gpupower-busy=<%>  At or above this busy share the vote is held (default 25).
+//   baldur-gpupower-quiet=<ms> Quiet time before the vote is given back (default 200).
+//   baldur-gpupower-dark=<ms> Dark and quiet this long before the GMU is stopped (default 2000, level 4 only).
+//   baldur-gpurecover=<0..3>  0/absent nothing; 1 write the registers down only; 2 and the warm reset; 3 and a GMU
+//                             restart when the warm reset does not take.
+//   baldur-gpuhang=<s>        Once, this many seconds after the GPU is up: a kernel submission that waits for ever
+//                             on a word nobody writes, to see the recovery work (needs baldur-gpurecover>=1).
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
@@ -74,10 +88,15 @@ volatile uint64_t native_adreno_fence_phys = 0;
 #include "NativeAdrenoSubmit.h"
 #include "NativeAdrenoUserClient.h"
 #include "NativeAdrenoMemory.h"
+#include "BaldurGpuPower.h"
+#include "BaldurGpuRecover.h"
 
 extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdrenoRing *, const NativeAdrenoRingClock *,
     const NativeAdrenoTimer *, const NativeAdrenoAbiDeviceInfo *, uint32_t, uint32_t);
 extern "C" IOService *native_adreno_published_service();
+extern "C" void native_adreno_set_restart(NativeAdrenoRestart restart, void *cookie);
+// baldur: NativeAdrenoSubmit calls this before it writes a single word of the ring (the build script's patch).
+extern "C" {extern void (*native_adreno_board_wake)(void);}
 extern "C" uint32_t native_adreno_publish_stats(uint32_t *closed);
 extern "C" {
 struct NativeAdrenoMetalDiag {
@@ -93,7 +112,7 @@ struct NativeAdrenoMetalDiag {
 extern struct NativeAdrenoMetalDiag native_adreno_metal_diag;
 extern volatile uint32_t native_adreno_mount_fail[4];
 extern volatile uint32_t native_adreno_table_switches[8];
-extern volatile uint32_t native_adreno_cp_aperture[4];
+extern volatile uint32_t native_adreno_cp_aperture[4], native_adreno_cp_check[6];
 }
 
 namespace {
@@ -144,12 +163,12 @@ void delayUs(void *, unsigned us) { IODelay(us); }
 void barrier(void *) { __asm__ volatile("dsb sy" ::: "memory"); }
 
 struct ScmRes { int64_t a0; uint64_t a1; unsigned resumes; };
-ScmRes scmCall(uint64_t fn, uint64_t arginfo, uint64_t p0, uint64_t p1 = 0, uint64_t p2 = 0) {
+ScmRes scmCall(uint64_t fn, uint64_t arginfo, uint64_t p0, uint64_t p1 = 0, uint64_t p2 = 0, uint64_t p3 = 0) {
     uint64_t first = fn, a6 = 0;
     unsigned resume = 0, busy = 0;
     while (resume < 10000) {
         register uint64_t x0 asm("x0") = first, x1 asm("x1") = arginfo, x2 asm("x2") = p0, x3 asm("x3") = p1;
-        register uint64_t x4 asm("x4") = p2, x5 asm("x5") = 0, x6 asm("x6") = a6, x7 asm("x7") = 0;
+        register uint64_t x4 asm("x4") = p2, x5 asm("x5") = p3, x6 asm("x6") = a6, x7 asm("x7") = 0;
         asm volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
                      :: "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
         if (x0 == 1) { first = 1; a6 = x6; ++resume; continue; }
@@ -160,6 +179,22 @@ ScmRes scmCall(uint64_t fn, uint64_t arginfo, uint64_t p0, uint64_t p1 = 0, uint
 }
 constexpr uint64_t kScmGpuInitRegs = 0x42000000u | (0x28u << 8) | 0x01u;
 constexpr uint64_t kGpuInitRegsArg = (1u << 0) | (1u << 3);
+
+// baldur: the secure world lets the GPU's command processor write its own page table register (Linux: qcom_scm_set_gpu_smmu_aperture for
+// context bank 0). Then a switch from one program's address space to another's happens in the ring; without it the processors write the register
+// each time and have to wait for an idle GPU. NativeAdrenoPublish.cpp tests one switch and goes back to the slow way if it did not arrive.
+// native_adreno_cp_aperture: [0] is the call there (0x80000000 | its error), [1] what the call said (0: done). baldur-gpu-aperture=0: not asked.
+void openCpAperture() {
+    unsigned on = 1;
+    (void)PE_parse_boot_argn("baldur-gpu-aperture", &on, sizeof on);
+    native_adreno_cp_aperture[1] = 0xffffffffu;
+    if (!on) return;
+    constexpr uint32_t kIsAvailable = 0x42000601u, kAperture = 0x42000c1bu;
+    const ScmRes there = scmCall(kIsAvailable, 1, 0x02000c1bu);
+    native_adreno_cp_aperture[0] = there.a0 ? 0x80000000u | uint32_t(there.a0) : uint32_t(there.a1);
+    if (there.a0 || !there.a1) return;
+    native_adreno_cp_aperture[1] = uint32_t(scmCall(kAperture, 4, 0xffff0000u, 0xffffffffu, 0xffffffffu, 0xffffffffu).a0);
+}
 
 constexpr unsigned kGmuBank = 1, kGmuAsid = 1, kGmuSlot = 2, kGmuSid = 5;
 constexpr uint64_t kSmmuWindow = 0x40000;
@@ -189,10 +224,10 @@ struct Mode6 {
     unsigned step;
     unsigned sent;
     ihf_tables t;
-    AdrenoHfiStatus hs[5];
-    uint32_t fw_error[5];
-    size_t reply_words[5];
-    int oob_ok;
+    AdrenoHfiStatus hs[6];
+    uint32_t fw_error[6];
+    size_t reply_words[6];
+    int oob_ok, ifpc_armed;
     uint32_t oob_info, pwr_before, pwr_after, rpmh, gx_gdscr, gx_cfg, rbbm, rbbm_gfx, gbif_halt;
     unsigned oob_polls, gx_polls;
 };
@@ -310,6 +345,150 @@ void aperture(unsigned pipe) { gpuWr(A840_CP_APERTURE_CNTL_HOST, A840_APERTURE_P
 void pipeWr(unsigned pipe, uint32_t reg, uint32_t value) { aperture(pipe); gpuWr(reg, value); }
 uint32_t pipeRd(unsigned pipe, uint32_t reg) { aperture(pipe); return gpuRd(reg); }
 
+// ---------------------------------------------------------------------------------------------------------------
+// baldur: idle power (BaldurGpuPower.h). The GMU keeps GX powered only while this driver holds the out-of-band
+// vote; give it back and the GMU collapses GX between frames (IFPC). Then a GX register is not there to be read:
+// every path that touches one either takes the vote back first (thread context, powerHold / GxAccess below) or
+// asks the GMU to hold the power for a moment (the interrupt handler, bgp_irq_gate). Off unless baldur-gpupower
+// says otherwise; the first step that does not work gives the vote back for good and turns the feature off.
+int bgpGmuRd(void *, uint32_t dword, uint32_t *out) { return grd(nullptr, IGM_WIN_GMU, IGM_GMU(dword), out); }
+int bgpGmuWr(void *, uint32_t dword, uint32_t value) { return gwr(nullptr, IGM_WIN_GMU, IGM_GMU(dword), value); }
+int bgpRsccRd(void *, uint32_t dword, uint32_t *out) { return grd(nullptr, IGM_WIN_RSCC, dword * 4, out); }
+void bgpDelay(void *, unsigned us) { IODelay(us); }
+uint64_t bgpNow(void *) { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000; }
+const bgp_io gPowerIo{nullptr, bgpGmuRd, bgpGmuWr, bgpRsccRd, bgpDelay, bgpNow};
+extern const bgp_ops gPowerOps;      // what the slumber needs from the rest of the driver, filled in below
+bgp_state gPower;
+bgr_state gRecover;                  // the recovery's own counters and limits (BaldurGpuRecover.h)
+IOLock *gPowerLock;
+thread_t gPowerOwner;
+unsigned gPowerDepth;
+volatile uint32_t gPowerOn;          // the level in force; 0 while nothing of this runs
+volatile uint32_t gPowerHeld = 1;    // the vote, for the paths that must not take the lock
+volatile uint32_t gPowerLit = 1;     // the panel, as iceland_gpu_sleep tells us
+volatile uint32_t gPowerQuiesced;    // a restart is running: the clock thread and the live loop stay out
+volatile uint32_t gPowerInHfi;       // the clock thread is inside an HFI exchange
+volatile uint32_t gPowerLogged;      // the one line a failure is worth
+
+bool powerMaySleep() {
+    return ml_get_interrupts_enabled() && !ml_at_interrupt_context() && get_preemption_level() == 0;
+}
+void powerLock() {
+    if (!gPowerLock) return;
+    if (gPowerOwner == current_thread()) { ++gPowerDepth; return; }
+    IOLockLock(gPowerLock);
+    gPowerOwner = current_thread();
+    gPowerDepth = 1;
+}
+void powerUnlock() {
+    if (!gPowerLock || gPowerOwner != current_thread()) return;
+    if (--gPowerDepth) return;
+    gPowerOwner = nullptr;
+    IOLockUnlock(gPowerLock);
+}
+void powerFail(const char *what) {
+    gPower.phase = BGP_PHASE_LOST;
+    (void)bgp_oob_take(&gPowerIo, &gPower);     // whatever happened, try to end up with GX on and the vote held
+    (void)bgp_fence_open(&gPowerIo);
+    __atomic_store_n(&gPowerHeld, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gPowerOn, 0u, __ATOMIC_RELEASE);
+    if (!__atomic_exchange_n(&gPowerLogged, 1u, __ATOMIC_ACQ_REL))
+        IOLog("BALDUR GpuPower: %s failed (phase=%u reason=%d step=%u wake=%uus): the vote stays, idle power off for "
+              "this boot\n", what, unsigned(gPower.phase), gPower.lost_reason, gPower.fail_step, gPower.s.wake_us_max);
+}
+// A thread that is about to read or write a GX register. Nested, and safe to call from a path that already holds
+// the lock (the recovery's own steps go through the ring, which comes back through here).
+// may_wake: this caller is allowed to bring the GPU back from a slumber, which restarts the GMU and the core and
+// programs the ring again. Only the submission path and the recovery may, because only they are under the lock
+// that keeps every other ring user out; a register access on its own (GxAccess) never wakes.
+bool powerHold(bool may_wake = false) {
+    if (!__atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE)) return true;
+    if (!powerMaySleep()) return __atomic_load_n(&gPowerHeld, __ATOMIC_ACQUIRE) != 0u;
+    powerLock();
+    if (gPower.phase == BGP_PHASE_DOWN) {
+        // Not this caller's job to wake it. The holder count is still raised so that the caller's powerRelease
+        // takes away what it put there and nobody else's hold is lost.
+        if (!may_wake) { ++gPower.holders; powerUnlock(); return false; }
+        if (bgp_wake(&gPowerIo, &gPower, &gPowerOps))
+            IOLog("BALDUR GpuPower: the GPU did not come back from its slumber (step %u)\n", gPower.s.wake_step);
+    }
+    const bool ok = bgp_hold(&gPowerIo, &gPower) == 0;
+    __atomic_store_n(&gPowerHeld, gPower.held ? 1u : 0u, __ATOMIC_RELEASE);
+    if (!ok) powerFail("the vote");
+    powerUnlock();
+    return ok;
+}
+void powerRelease() {
+    if (!gPowerLock) return;
+    powerLock();
+    bgp_release(&gPowerIo, &gPower);
+    powerUnlock();
+}
+// Scoped for one or more GX accesses from a thread: the vote is held for as long as this object lives, so the
+// clock thread cannot give it away in the middle of the access. In an interrupt nothing is taken here, because
+// the handler has already asked the GMU to hold the power and opened the AHB fence (gpuIrq below).
+struct GxAccess {
+    bool took;
+    GxAccess() : took(false) {
+        if (__atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE) && powerMaySleep()) {
+            took = true;
+            (void)powerHold();
+        }
+    }
+    ~GxAccess() { if (took) powerRelease(); }
+    GxAccess(const GxAccess &) = delete;
+    GxAccess &operator=(const GxAccess &) = delete;
+};
+// NativeAdrenoRing::writeWptr asks after every write to the write pointer whether the GMU's AHB fence swallowed
+// it. It retries without a pause of its own, so the pause is here; and the first drop takes the vote back, which
+// opens the fence for good until the next idle tick gives it away again (MiaM1ku's OOB fallback, earlier).
+int powerFenceStatus(void *, int clear, uint32_t *status) {
+    uint32_t value = 0;
+    if (!status) return -1;
+    *status = 0;
+    if (!__atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE)) return 0;   // the fence is open all the time: nothing to ask
+    if (bgp_fence_status(&gPowerIo, clear, &value)) { *status = 0; return 0; }
+    *status = value;
+    if (value & BGP_FENCE_DROPPED) {
+        ++gPower.s.fence_dropped;
+        if (powerMaySleep()) {
+            IODelay(10);
+            powerLock();
+            if (!gPower.held && gPower.phase == BGP_PHASE_FREE) {
+                if (bgp_oob_take(&gPowerIo, &gPower)) powerFail("the vote after a dropped write");
+                else { (void)bgp_fence_open(&gPowerIo); __atomic_store_n(&gPowerHeld, 1u, __ATOMIC_RELEASE); }
+            }
+            powerUnlock();
+        } else {
+            ++gPower.s.fence_gave_up;
+        }
+    }
+    ++gPower.s.fence_waits;
+    return 0;
+}
+constexpr unsigned IHF_MSG_FEATURE_CTRL = 11;   // a6xx_hfi_send_feature_ctrl, armed before CORE_FW_START
+// The level asked for, read once. 0 (nothing at all) unless the argument is there and in range.
+unsigned powerWantedLevel() {
+    static int parsed;
+    static unsigned level;
+    if (!parsed) {
+        unsigned value = 0;
+        parsed = 1;
+        if (PE_parse_boot_argn("baldur-gpupower", &value, sizeof value) && value <= BGP_SLUMBER) level = value;
+    }
+    return level;
+}
+unsigned recoverWantedMode() {
+    static int parsed;
+    static unsigned mode;
+    if (!parsed) {
+        unsigned value = 0;
+        parsed = 1;
+        if (PE_parse_boot_argn("baldur-gpurecover", &value, sizeof value) && value <= BGR_RECOVER_GMU) mode = value;
+    }
+    return mode;
+}
+
 void mode4(const ig_io &io, ig_result &r, unsigned have) {
     Mode4 &m = gM4;
     ig_gmu_clocks_on(&io, &r, &m.clocks);
@@ -353,6 +532,12 @@ void mode4(const ig_io &io, ig_result &r, unsigned have) {
     }
 }
 
+// baldur: the GMU's five payload views stay mapped and are kept here, so a slumber wake or a recovery can run
+// igm_cold_start again on exactly the same memory without asking the context for new payloads.
+Window gGmuViews[5];
+igm_memory gGmuMemory[5];
+bool gGmuMemoryReady;
+
 void mode5(ig_result &r) {
     Mode5 &m = gM5;
     const Mode4 &p = gM4;
@@ -372,14 +557,15 @@ void mode5(ig_result &r) {
     if (m.ctx_status) return;
     m.payload_status = NativeAdrenoGmuContextPayloads(m.payloads);
     if (m.payload_status) return;
-    igm_memory memory[5] = {};
-    static Window views[5];
+    igm_memory *memory = gGmuMemory;
+    Window *views = gGmuViews;
     for (unsigned i = 0; i < 5; ++i) {
         views[i] = {m.payloads[i].physical, m.payloads[i].bytes, nullptr, 0};
         if (!mapOne(views[i], kIOMapWriteCombineCache)) return;
         ++m.payload_maps;
         memory[i] = {reinterpret_cast<volatile uint32_t *>(views[i].va), uint32_t(m.payloads[i].bytes), uint32_t(m.payloads[i].iova)};
     }
+    gGmuMemoryReady = true;
     igm_io io = {nullptr, grd, gwr, barrier, delayUs};
     igm_config config = {iceland_gmu_firmware, size_t(iceland_gmu_firmware_size), memory[0], memory[1], memory[2], memory[3], memory[4],
                          hfiInit, nullptr};
@@ -404,6 +590,13 @@ void mode6() {
     if (!exchange(0, IHF_MSG_TABLE, m.t.perf, IHF_PERF_WORDS)) return;
     m.step = 3;
     if (!exchange(1, IHF_MSG_BW_TABLE, m.t.bw, IHF_BW_WORDS)) return;
+    // baldur: IFPC has to be armed here, before the core firmware starts; a GMU that refuses it simply never
+    // collapses GX, and baldur-gpupower then stays at its measuring level (powerStart checks this).
+    if (powerWantedLevel() >= BGP_IFPC_DARK) {
+        static const uint32_t feature[3] = {9u, 1u, 0x1680u};   // HFI_FEATURE_IFPC, on, hysteresis 0x1680
+        m.ifpc_armed = exchange(5, IHF_MSG_FEATURE_CTRL, feature, 3) ? 1 : 0;
+        IOLog("BALDUR GpuPower: HFI FEATURE_CTRL(IFPC) %s\n", m.ifpc_armed ? "armed" : "REFUSED");
+    }
     m.step = 4;
     static const uint32_t handle = 0;
     if (!exchange(2, IHF_MSG_CORE_FW_START, &handle, 1)) return;
@@ -701,6 +894,10 @@ bool zapLoad() {
 static int gDcvsWait;
 static volatile uint32_t gDcvsIdleSleep = 0;
 int ringWrite(void *, uint32_t reg, uint32_t value) {
+    // baldur: a write to a GX register needs GX. In a thread the vote is taken first (so a submission wakes the
+    // GPU); in an interrupt the caller has opened the AHB fence and writeWptr checks whether the write was
+    // swallowed (powerFenceStatus).
+    GxAccess gx;
     int rc = gwr(nullptr, IGM_WIN_GPU, reg * 4, value);
     if (__atomic_load_n(&gDcvsIdleSleep, __ATOMIC_ACQUIRE) &&
         ml_get_interrupts_enabled() && !ml_at_interrupt_context() && get_preemption_level() == 0) {
@@ -710,7 +907,17 @@ int ringWrite(void *, uint32_t reg, uint32_t value) {
     }
     return rc;
 }
-int ringRead(void *, uint32_t reg, uint32_t *value) { return grd(nullptr, IGM_WIN_GPU, reg * 4, value); }
+int ringRead(void *, uint32_t reg, uint32_t *value) {
+    // baldur: the read pointer is in memory as well (CP_RB_RPTR_ADDR, written by the CP), so the ring can be
+    // looked at without waking the GPU; every other GX register needs the vote.
+    if (reg == 0x806u && __atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&gPowerHeld, __ATOMIC_ACQUIRE) && gGpuCpu[2]) {
+        *value = gGpuCpu[2][0];
+        return 0;
+    }
+    GxAccess gx;
+    return grd(nullptr, IGM_WIN_GPU, reg * 4, value);
+}
 int ringBarrier(void *) { __asm__ volatile("dsb sy" ::: "memory"); return 0; }
 int ringPublish(void *, const volatile uint32_t *, size_t) { __asm__ volatile("dsb sy" ::: "memory"); return 0; }
 int ringAcquire(void *, volatile uint32_t *, size_t) { __asm__ volatile("dsb sy" ::: "memory"); return 0; }
@@ -725,14 +932,31 @@ int ringIdle(void *) {
     }
     return 0;
 }
-const NativeAdrenoRingIo gRingIo{nullptr, ringWrite, ringRead, ringBarrier, nullptr, nullptr};
+const NativeAdrenoRingIo gRingIo{nullptr, ringWrite, ringRead, ringBarrier, nullptr, powerFenceStatus};
 const NativeAdrenoRingCache gRingCache{nullptr, ringPublish, ringAcquire};
 const NativeAdrenoRingClock gClock{nullptr, ringNow, ringIdle};
-int timerRead(void *, uint32_t reg, uint32_t *value) { return grd(nullptr, IGM_WIN_GPU, reg * 4, value); }
+int timerRead(void *, uint32_t reg, uint32_t *value) { GxAccess gx; return grd(nullptr, IGM_WIN_GPU, reg * 4, value); }
 const NativeAdrenoTimeIo gTimerIo{nullptr, timerRead};
+// baldur: with IFPC the CP's always-on counter is behind the AHB fence. The GMU's counter runs off the same
+// 19.2 MHz XO and is in CX, which stays on, so the timer reads that one instead (NativeAdrenoTimeGmu). Its
+// offsets are already byte offsets into the GMU window.
+int timerGmuRead(void *, uint32_t offset, uint32_t *value) { return grd(nullptr, IGM_WIN_GMU, offset, value); }
+const NativeAdrenoTimeIo gTimerGmuIo{nullptr, timerGmuRead};
+
+volatile uint32_t gIrqFenced;        // interrupts that came while GX was down and the fence would not open
 
 void gpuIrq(void *) {
     NativeAdrenoIrqResult r{};
+    // baldur: with the vote given back the GPU's registers are behind the GMU's AHB fence. Ask the GMU to hold the
+    // power (KEEPALIVE) and give the fence 100 us; if it stays shut, leave without reading a single GX register
+    // rather than decoding rubbish, as hakios_iceland_gpu.c's gpu_irq does.
+    const bool power = __atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE) != 0u;
+    if (power && !bgp_irq_gate(&gPowerIo, &gPower)) {
+        gIrqFenced = gIrqFenced + 1;
+        gIrqCount = gIrqCount + 1;
+        thread_wakeup(event_t(&gIrqCount));
+        return;
+    }
     const bool handled = gIrq.handle(&r) == kIOReturnSuccess;
     gIrqSeen = gIrqSeen | r.status;
     gIrqEmpty = handled && r.status ? 0 : gIrqEmpty + 1;
@@ -765,6 +989,7 @@ void gpuIrq(void *) {
         gwr(nullptr, IGM_WIN_GPU, A840_RBBM_INT_0_MASK * 4, 0);
     }
     gIrqCount = gIrqCount + 1;
+    if (power) bgp_irq_release(&gPowerIo, &gPower);
     if (handled && r.status) native_adreno_gpu_interrupt(r.status);
     thread_wakeup(event_t(&gIrqCount));
 }
@@ -869,7 +1094,194 @@ int clientRound(IOService *service) {
     return matched;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// baldur: what the two state machines need from the rest of the driver. Everything below runs in a thread, never
+// in an interrupt, and every wait is bounded.
+//
+// The CP's power-up register list: on an IFPC exit the SQE writes these registers back itself, and without the
+// list the core comes back with none of hw_init's settings. The register numbers are facts about this GPU, taken
+// from MiaM1ku_Y700-5th-Gen-macOS BaldurGpuProbe.cpp coreFillPwrupList (BSD-2-Clause-Patent, this tablet) and
+// matching hakios_iceland_gpu.c eld_pwrup; the values are whatever hw_init has just written.
 static uint32_t gDcvsLevel, gDcvsChanges;
+static const uint16_t kIfpcPairRegs[] = {
+    0x440, 0x5ec, 0xae02, 0xae03, 0xae05, 0xae08, 0xae09, 0xae0a, 0xae0b, 0xae0f, 0x500, 0x58f,
+    0xae6c, 0xae73, 0xae74, 0xae76, 0xae12, 0xae13, 0x8b6
+};
+static const uint16_t kPwrPairRegs[] = {
+    0xae6b, 0xae6d, 0xe01, 0xe10, 0xe12, 0xf01, 0xf02, 0xe04, 0xf08, 0xf09, 0xf0a, 0xf0b,
+    0xf06, 0xf07, 0xf04, 0xf05, 0xe16, 0xe06, 0xe07, 0xe08, 0xe09, 0xe11, 0x8f00, 0xae10,
+    0xae11, 0xb604, 0xb600, 0xb602
+};
+static const uint16_t kExtTripRegs[] = {
+    0x8600, 0x8700, 0x8702, 0x9e0a, 0x9e50, 0x9f20, 0x9e22, 0x9e23, 0x9e64, 0x9e0d, 0x8e07,
+    0x8e06, 0x8e08, 0x8f00, 0x8e01, 0x8f01, 0x8e04, 0x8f02, 0xa600, 0xa639, 0xa63a, 0xa63b,
+    0xa63c, 0x9741, 0x8b4, 0x8b8, 0x84e, 0x8af, 0x8e09, 0x8e0a, 0x8e50
+};
+static const uint8_t kExtTripPipes[] = {
+    6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 2, 2, 2, 2, 6, 2, 6, 2, 6, 6, 6, 6, 6, 6, 0xfe, 0xfe,
+    0xe, 0xe, 2, 2, 2
+};
+static uint32_t gPwrupWords, gPwrupIfpc, gPwrupPwr, gPwrupExt;
+// Fill it in with the GPU in the state hw_init left it. The vote must be held. Called again after every restart,
+// because hw_init has just written the registers afresh.
+static void powerFillPwrup() {
+    volatile uint32_t *p = gGpuCpu[3];
+    const uint32_t words = uint32_t(gM8.buf[3].bytes / 4u);
+    uint32_t n = 4, ifpc = 0, pwr = 0, ext = 0;
+    if (!p || words < 512) return;
+    for (unsigned i = 0; i < sizeof kIfpcPairRegs / sizeof kIfpcPairRegs[0] && n + 2 < words; ++i, ++ifpc) {
+        p[n++] = kIfpcPairRegs[i];
+        p[n++] = gpuRd(kIfpcPairRegs[i]);
+    }
+    for (unsigned i = 0; i < ICELAND_A840_PROTECT_COUNT && n + 2 < words; ++i, ++ifpc) {
+        p[n++] = A840_CP_PROTECT_GLOBAL(i);
+        p[n++] = gpuRd(A840_CP_PROTECT_GLOBAL(i));
+    }
+    for (unsigned i = 0; i < sizeof kPwrPairRegs / sizeof kPwrPairRegs[0] && n + 2 < words; ++i, ++pwr) {
+        p[n++] = kPwrPairRegs[i];
+        p[n++] = gpuRd(kPwrPairRegs[i]);
+    }
+    for (unsigned i = 0; i < 20u && n + 2 < words; ++i, ++pwr) {       // TPL1_BICUBIC_WEIGHTS_TABLE_0..19
+        p[n++] = 0xb606u + i;
+        p[n++] = gpuRd(0xb606u + i);
+    }
+    for (unsigned pipe = A840_PIPE_BR; pipe <= A840_PIPE_DDE_BV; ++pipe) {
+        if (pipe == A840_PIPE_LPAC) continue;
+        aperture(pipe);
+        for (unsigned i = 0; i < sizeof kExtTripRegs / sizeof kExtTripRegs[0] && n + 3 < words; ++i) {
+            if (!(kExtTripPipes[i] & (1u << pipe))) continue;
+            p[n++] = pipe << 12;
+            p[n++] = kExtTripRegs[i];
+            p[n++] = gpuRd(kExtTripRegs[i]);
+            ++ext;
+        }
+    }
+    aperture(A840_PIPE_NONE);
+    p[0] = 0; p[1] = 0; p[2] = 0;                                      // gpu_req, cpu_req, turn
+    p[3] = ifpc | pwr << 8 | ext << 16;
+    __asm__ volatile("dsb sy" ::: "memory");
+    gPwrupWords = n; gPwrupIfpc = ifpc; gPwrupPwr = pwr; gPwrupExt = ext;
+}
+
+// CP_ME_INIT by hand, as package NativeAdrenoCpInit does it, because that class refuses a second run and a restart
+// needs the same words again. Unfenced: the replayed submissions keep their own fence numbers.
+static bool coreCpInitAgain() {
+    uint32_t words[10] = {};
+    if (AdrenoPM4Type7(0x17, 1, &words[0]) != AdrenoPM4Success ||       // CP_THREAD_CONTROL
+        AdrenoPM4Type7(0x48, 7, &words[2]) != AdrenoPM4Success)         // CP_ME_INIT
+        return false;
+    words[1] = 1u << 27;                                               // concurrent binning disabled
+    words[3] = NativeAdrenoCpInit::meInitMask();
+    words[4] = 0x00000003;
+    words[5] = 0x20000000;
+    words[6] = 0x00000002;
+    words[7] = uint32_t(gM8.buf[3].iova);
+    words[8] = uint32_t(gM8.buf[3].iova >> 32);
+    words[9] = 1u << 31;
+    if (gRing.submitUnfenced(words, 10)) return false;
+    return gRing.idle(&gClock, 200000) == kIOReturnSuccess;
+}
+static bool coreSecureAgain() {
+    uint32_t words[2] = {};
+    if (!gM9.ran || gM9.stage != 9) return true;                       // no zap shader was loaded: nothing to leave
+    if (AdrenoPM4Type7(kPm4SetSecureMode, 1, &words[0]) != AdrenoPM4Success) return false;
+    if (gRing.submitUnfenced(words, 2)) return false;
+    return gRing.idle(&gClock, 200000) == kIOReturnSuccess;
+}
+// Clock gating, the memory protection and the interrupt masks, as run10 set them the first time.
+static void corePostAgain() {
+    pipeWr(A840_PIPE_BR, A840_RB_GC_GMEM_PROTECT, A840_GMEM_PROTECT);
+    aperture(A840_PIPE_NONE);
+    gwr(nullptr, IGM_WIN_GMU, IGM_GMU(0x23b09u), 0u);
+    gwr(nullptr, IGM_WIN_GMU, IGM_GMU(0x23b0au), 0x110111u);
+    gwr(nullptr, IGM_WIN_GMU, IGM_GMU(0x23b0bu), 0x55555u);
+    gpuWr(0x0009au, 1u);
+    gpuWr(0x0009bu, 1u);
+    gpuWr(0x0009cu, 1u);
+    for (unsigned p = 0; p < 1000u; ++p) {
+        if (gpuRd(0x0009fu) & 1u) { gpuWr(0x0009au, 0u); break; }
+        IODelay(1);
+    }
+    gpuWr(A840_RBBM_INT_CLEAR_CMD, 0xffffffffu);
+    gIrqMaskActive = ICELAND_A8XX_INT_MASK;
+    gIrqConsecSame = 0;
+    gIrqLastStatus = 0;
+    gpuWr(A840_RBBM_INT_0_MASK, gIrqMaskActive);
+    if (powerWantedLevel() >= BGP_IFPC_DARK && gM6.ifpc_armed) powerFillPwrup();
+}
+
+// --- the slumber's five jobs ---------------------------------------------------------------------------------
+static int powerHfiPrepareSlumber(void *) {
+    const uint32_t words[3] = {0, 0, 0};
+    return exchange(2, BGP_HFI_PREPARE_SLUMBER, words, 3) ? 0 : 1;
+}
+static int powerHfiStop(void *) {
+    // A cold start builds the queue table again from nothing (AdrenoHfiInitializeStopped), which is what
+    // a6xx_hfi_stop's zeroed indices are for; there is nothing left to do here.
+    return 0;
+}
+static int powerGmuStart(void *) {
+    igm_io io = {nullptr, grd, gwr, barrier, delayUs};
+    static igm_result result;
+    if (!gGmuMemoryReady) return 1;
+    // The cold start refuses a GMU that still says its HFI is up; after a CM3 reset that bit means nothing, and
+    // the real guard is CM3_SYSRESET, which the way down set.
+    gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_HFI_CTRL_STATUS), 0);
+    igm_config config = {iceland_gmu_firmware, size_t(iceland_gmu_firmware_size), gGmuMemory[0], gGmuMemory[1],
+                         gGmuMemory[2], gGmuMemory[3], gGmuMemory[4], hfiInit, nullptr};
+    igm_cold_start(&io, &config, &result);
+    gM5.gmu = result;
+    return result.status == IGM_OK ? 0 : 1;
+}
+static int powerHfiStart(void *) {
+    static const uint32_t handle = 0;
+    uint32_t level = gDcvsLevel ? gDcvsLevel : gM6.t.perf_index;
+    uint32_t vote[3];
+    if (!exchange(0, IHF_MSG_TABLE, gM6.t.perf, IHF_PERF_WORDS)) return 2;
+    if (!exchange(1, IHF_MSG_BW_TABLE, gM6.t.bw, IHF_BW_WORDS)) return 3;
+    if (gM6.ifpc_armed) {
+        static const uint32_t feature[3] = {9u, 1u, 0x1680u};
+        if (!exchange(5, IHF_MSG_FEATURE_CTRL, feature, 3)) gM6.ifpc_armed = 0;
+    }
+    if (!exchange(2, IHF_MSG_CORE_FW_START, &handle, 1)) return 4;
+    if (!exchange(3, IHF_MSG_START, nullptr, 0)) return 5;
+    gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_GMU2HOST_INTR_CLR), 0xffffffffu);
+    gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_GMU2HOST_INTR_MASK), ~IGM_CM3_FAULT);
+    if (level >= IHF_GPU_LEVELS) level = gM6.t.perf_index;
+    vote[0] = 1; vote[1] = level; vote[2] = gM6.t.bw_index;
+    if (!exchange(4, IHF_MSG_GX_BW_PERF_VOTE, vote, 3)) return 6;
+    // The busy counter lives in CX, but its select and enable are written again anyway: after a CM3 reset the
+    // GMU's own copy of them is gone.
+    {
+        uint32_t sel = 0;
+        gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_AO_GPU_CX_BUSY_MASK), 0xff000000u);
+        if (!grd(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_POWER_COUNTER_SELECT_XO0), &sel))
+            gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_POWER_COUNTER_SELECT_XO0), (sel & ~0xffu) | (1u << 5));
+        gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_POWER_COUNTER_ENABLE), 1);
+    }
+    gM6.step = 9;
+    gM6.pwr_after = 0;
+    return 0;
+}
+// The core after the GMU came back: every hw_init register, the ring as new, the CP, secure mode, the rest.
+static int powerCoreInit(void *) {
+    const uint32_t completed = gRing.completedFence();
+    mode7();
+    if (gM7.io_errors) return 1;
+    gpuWr64(A840_CP_SQE_INSTR_BASE, gM8.buf[0].iova);
+    gpuWr64(A840_CP_AQE_INSTR_BASE_0, gM8.buf[11].iova);
+    gpuWr64(A840_CP_RB_RPTR_ADDR_BV, gM8.buf[2].iova + 8);
+    if (gRing.restart(completed)) return 2;
+    gpuWr(A840_CP_SQE_CNTL, 1);
+    IOSleep(20);
+    if (!coreCpInitAgain()) return 3;
+    if (!coreSecureAgain()) return 4;
+    corePostAgain();
+    return 0;
+}
+const bgp_ops gPowerOps{nullptr, powerHfiPrepareSlumber, powerHfiStop, powerGmuStart, powerHfiStart,
+                               powerCoreInit};
+
 static volatile uint32_t gGpuLiveMHz = 0;
 static volatile uint32_t gGpuLiveMaxMHz = 1200;
 static volatile uint32_t gGpuLiveBusyPct = 0;
@@ -897,7 +1309,17 @@ static bool gpuDcvsVoteRaw(uint32_t level, uint32_t bw) {
     const uint32_t most = level < IHF_GPU_LEVELS ? kBwMax[level] : 3u;
     if (bw > most) bw = most;
     uint32_t vote[3] = {1, level, bw};
-    bool ok = exchange(4, IHF_MSG_GX_BW_PERF_VOTE, vote, 3);
+    bool ok;
+    // baldur: no HFI message while a restart runs or while the GMU is stopped: there is nobody to answer, and
+    // the exchange would poll until its own timeout for nothing.
+    if (__atomic_load_n(&gPowerQuiesced, __ATOMIC_ACQUIRE) || gPower.phase == BGP_PHASE_DOWN) return false;
+    __atomic_store_n(&gPowerInHfi, 1u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&gPowerQuiesced, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&gPowerInHfi, 0u, __ATOMIC_RELEASE);
+        return false;
+    }
+    ok = exchange(4, IHF_MSG_GX_BW_PERF_VOTE, vote, 3);
+    __atomic_store_n(&gPowerInHfi, 0u, __ATOMIC_RELEASE);
     if (ok) __atomic_store_n(&gGpuLiveBwLvl, bw, __ATOMIC_RELEASE);
     return ok;
 }
@@ -931,6 +1353,60 @@ static uint32_t gpuRowAtMost(uint32_t mhz, uint32_t top) {
     while (l < top && ihf_gpu_levels[l + 1].khz <= mhz * 1000u) ++l;
     return l;
 }
+// baldur: one tick of the idle policy. The clock thread calls it with what it has just measured; the sleep park
+// (a dark panel) calls it too, because that is exactly when IFPC and the slumber are wanted. Thread context only.
+static uint32_t gPowerLastSubmitted;
+static uint64_t gPowerLastLogT;
+static void powerTickOnce(uint64_t t, uint64_t ns, uint64_t busyNs, uint32_t level, bool pending, bool lit,
+                          bool input) {
+    bgp_sample sample{};
+    const uint32_t submitted = gRing.lastSubmitted();
+    uint64_t nowNs = 0, logNs = 0;
+    if (!__atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE) || __atomic_load_n(&gPowerQuiesced, __ATOMIC_ACQUIRE)) return;
+    absolutetime_to_nanoseconds(t, &nowNs);
+    sample.now_us = nowNs / 1000ull;
+    sample.window_ns = ns;
+    sample.busy_ns = busyNs;
+    sample.level = level;
+    sample.pending = pending ? 1 : 0;
+    sample.submitted = submitted != gPowerLastSubmitted ? 1 : 0;
+    sample.lit = lit ? 1 : 0;
+    sample.input = input ? 1 : 0;
+    gPowerLastSubmitted = submitted;
+    if (gPower.phase != BGP_PHASE_DOWN)
+        (void)grd(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_PWR_CLK_STATUS), &sample.pwr_clk);
+    __atomic_store_n(&gPowerInHfi, 1u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&gPowerQuiesced, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&gPowerInHfi, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+    powerLock();
+    (void)bgp_tick(&gPowerIo, &gPower, &gPowerOps, &sample);
+    __atomic_store_n(&gPowerHeld, gPower.held ? 1u : 0u, __ATOMIC_RELEASE);
+    if (gPower.phase == BGP_PHASE_LOST) powerFail("the idle policy");
+    powerUnlock();
+    __atomic_store_n(&gPowerInHfi, 0u, __ATOMIC_RELEASE);
+    if (!gPowerLastLogT) gPowerLastLogT = t;
+    absolutetime_to_nanoseconds(t - gPowerLastLogT, &logNs);
+    if (logNs < 60ull * NSEC_PER_SEC) return;
+    gPowerLastLogT = t;
+    {
+        const bgp_stats &st = gPower.s;
+        const uint64_t win = st.window_ns ? st.window_ns : 1;
+        IOLog("BALDUR GpuPower: %llus busy=%llu%% gx-off=%u/%u gaps=%u/%u/%u/%u/%u/%u longest=%llums ifpc=%u/%u "
+              "wake=%u/%uus(max/last) slumber=%u(f%u,s%u) fence=%u/%u irq-fenced=%u phase=%u\n",
+              (unsigned long long)(win / 1000000000ull), (unsigned long long)(st.busy_ns * 100ull / win),
+              st.gx_off_samples, st.gx_samples, st.gaps[0], st.gaps[1], st.gaps[2], st.gaps[3], st.gaps[4],
+              st.gaps[5], (unsigned long long)(st.longest_gap_ns / 1000000ull), st.ifpc_allows, st.ifpc_holds,
+              st.wake_us_max, st.wake_us_last, st.slumbers, st.slumber_fails, st.slumber_step, st.fence_dropped,
+              st.fence_waits, unsigned(gIrqFenced), unsigned(gPower.phase));
+        IOLog("BALDUR GpuPower: time per level (ms) L1=%llu L5=%llu L9=%llu L13=%llu L16=%llu L18=%llu\n",
+              (unsigned long long)(st.level_ns[1] / 1000000ull), (unsigned long long)(st.level_ns[5] / 1000000ull),
+              (unsigned long long)(st.level_ns[9] / 1000000ull), (unsigned long long)(st.level_ns[13] / 1000000ull),
+              (unsigned long long)(st.level_ns[16] / 1000000ull), (unsigned long long)(st.level_ns[18] / 1000000ull));
+    }
+}
+
 static void gpuDcvsThread(void *, wait_result_t) {
     uint32_t topMax = gTableTop, arg = 0, minLevel = 1;
     if (PE_parse_boot_argn("iceland-gpu-dcvs-max", &arg, sizeof arg) && arg >= 1 && arg <= topMax) topMax = arg;
@@ -1012,6 +1488,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
             IOLog("[iceland-gpu] sleep park L%u(%uMHz) bw=%u (ok=%u)\n",
                   cur, ihf_gpu_levels[cur].khz / 1000u, sleepBw, ok ? 1u : 0u);
             __atomic_store_n(&gGpuSleepParked, 1u, __ATOMIC_RELEASE);
+            uint64_t parkBusy = gpuDcvsBusyTicks(), parkT = mach_absolute_time();
             while (__atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE) != 0u) {
                 uint64_t sleepDl = 0;
                 clock_interval_to_deadline(200, NSEC_PER_MSEC, &sleepDl);
@@ -1019,6 +1496,22 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 (void)assert_wait_deadline(event_t(&gDcvsWait), THREAD_UNINT, sleepDl);
                 thread_block(THREAD_CONTINUE_NULL);
                 __atomic_store_n(&gDcvsIdleSleep, 0u, __ATOMIC_RELEASE);
+                // baldur: the panel is dark, which is the whole point of levels 2 and 4; the policy keeps ticking
+                // here, where the old code only slept.
+                if (__atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE)) {
+                    const uint64_t nowBusy = gPower.phase == BGP_PHASE_DOWN ? parkBusy : gpuDcvsBusyTicks();
+                    const uint64_t nowT = mach_absolute_time();
+                    uint64_t parkNs = 0;
+                    absolutetime_to_nanoseconds(nowT - parkT, &parkNs);
+                    if (parkNs) {
+                        const uint64_t delta = (nowBusy - parkBusy) * 625ull / 12ull;
+                        powerTickOnce(nowT, parkNs, delta < parkNs ? delta : parkNs, cur,
+                                      int32_t(gRing.lastSubmitted() - gRing.completedFence()) > 0, false,
+                                      mach_absolute_time() < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
+                    }
+                    parkBusy = nowBusy;
+                    parkT = nowT;
+                }
             }
             __atomic_store_n(&gGpuSleepParked, 0u, __ATOMIC_RELEASE);
             // Immediately restore snappy UI floor + BW9 on system wake before display lights up.
@@ -1190,9 +1683,66 @@ static void gpuDcvsThread(void *, wait_result_t) {
                       lastBattT / 10, (lastBattT < 0 ? -lastBattT : lastBattT) % 10);
             }
         }
+        if (__atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE))
+            powerTickOnce(t, ns, busyNs, cur, pending, __atomic_load_n(&gPowerLit, __ATOMIC_ACQUIRE) != 0u, inputActive);
         isIdleFloor = (!active && cur == minLevel && !uiActive && t >= wakeUntil);
     }
 }
+void powerHangTest(void *argument, wait_result_t);
+// What NativeAdrenoSubmit::submit calls before it writes the ring: take the GX vote back, and bring the GPU out
+// of a slumber if it is in one. Its caller holds the lock that keeps every other ring user out.
+void powerBoardWake() {
+    (void)powerHold(true);
+    powerRelease();
+}
+IOReturn baldurGpuRestartHook(void *cookie, NativeAdrenoRing *ring, uint32_t completed);
+// baldur: start the idle policy and the recovery, once the GPU is up and published. Both are off unless their
+// boot argument says otherwise, and the idle policy refuses to run at all when the GMU would not arm IFPC.
+static void powerStart() {
+    bgp_policy policy = bgp_policy_default;
+    unsigned value = 0;
+    policy.level = powerWantedLevel();
+    if (PE_parse_boot_argn("baldur-gpupower-wake", &value, sizeof value) && value <= 100000u) policy.max_wake_us = value;
+    value = 0;
+    if (PE_parse_boot_argn("baldur-gpupower-busy", &value, sizeof value) && value <= 100u) policy.pause_busy_pct = value;
+    value = 0;
+    if (PE_parse_boot_argn("baldur-gpupower-quiet", &value, sizeof value) && value <= 60000u) policy.resume_ms = value;
+    value = 0;
+    if (PE_parse_boot_argn("baldur-gpupower-dark", &value, sizeof value) && value <= 600000u) policy.slumber_ms = value;
+    if (policy.level >= BGP_IFPC_DARK && !gM6.ifpc_armed) {
+        IOLog("BALDUR GpuPower: the GMU did not arm IFPC: measuring only\n");
+        policy.level = BGP_MEASURE;
+    }
+    gPowerLock = IOLockAlloc();
+    bgp_init(&gPower, &policy, bgpNow(nullptr));
+    if (!gPowerLock || !policy.level) {
+        if (policy.level) IOLog("BALDUR GpuPower: no lock: off\n");
+        return;
+    }
+    if (policy.level >= BGP_IFPC_DARK) powerFillPwrup();
+    __atomic_store_n(&gPowerHeld, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gPowerOn, policy.level, __ATOMIC_RELEASE);
+    native_adreno_board_wake = policy.level >= BGP_IFPC_DARK ? powerBoardWake : nullptr;
+    IOLog("BALDUR GpuPower: level %u (wake<=%uus busy>=%u%% quiet=%ums dark=%ums), pwrup list %u words "
+          "(ifpc=%u pwr=%u ext=%u)\n", policy.level, policy.max_wake_us, policy.pause_busy_pct, policy.resume_ms,
+          policy.slumber_ms, gPwrupWords, gPwrupIfpc, gPwrupPwr, gPwrupExt);
+}
+static void recoverStart() {
+    unsigned hang = 0;
+    gRecover.mode = recoverWantedMode();
+    if (!gRecover.mode) return;
+    native_adreno_set_restart(baldurGpuRestartHook, nullptr);
+    IOLog("BALDUR GpuRecover: level %u (%s), at most %u restarts a minute and %u this boot\n", gRecover.mode,
+          gRecover.mode == BGR_RECOVER_DUMP ? "the registers written down, no reset" :
+          gRecover.mode == BGR_RECOVER_WARM ? "warm reset" : "warm reset, then the GMU", bgr_limits_default.per_minute,
+          bgr_limits_default.per_boot);
+    if (PE_parse_boot_argn("baldur-gpuhang", &hang, sizeof hang) && hang >= 1 && hang <= 600) {
+        thread_t thread = nullptr;
+        if (kernel_thread_start(powerHangTest, reinterpret_cast<void *>(uintptr_t(hang)), &thread) == KERN_SUCCESS)
+            thread_deallocate(thread);
+    }
+}
+
 static void gpuDcvsStart() {
     // baldur: on by default, because this thread is also what lowers the clock when the GPU gets hot.
     unsigned on = 1;
@@ -1200,6 +1750,268 @@ static void gpuDcvsStart() {
     if (on != 1) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(gpuDcvsThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// baldur: recovery (BaldurGpuRecover.h). NativeAdrenoPublish's hang thread notices a ring that stops moving, and
+// without a restart hook it only counts the hang: the desktop stays frozen until the tablet is rebooted. The hook
+// below writes the registers down and puts the core back the way another driver has already done it on this GPU
+// (hakios_iceland_gpu.c restart_core / core_again). It runs on the hang thread with that file's lock held, so it
+// calls nothing that takes it; the ring, the CP and the GMU are reached directly.
+bgr_dump gRecoverDump;
+uint32_t gRecoverMaskSaved;
+enum : uint32_t {A840_RBBM_SW_RESET_CMD = 0x00073, A840_GBIF_HALT_ACK = 0x03c46};
+
+static int recoverQuiesce(void *, int on) {
+    if (on == 2) {
+        // The GPU is lost. The clock thread goes back to work, because it is also what lowers the clock when the
+        // chip gets hot; the GPU's own interrupts stay masked.
+        __atomic_store_n(&gPowerQuiesced, 0u, __ATOMIC_RELEASE);
+        thread_wakeup(event_t(&gDcvsWait));
+        return 0;
+    }
+    if (on) {
+        __atomic_store_n(&gPowerQuiesced, 1u, __ATOMIC_RELEASE);
+        for (unsigned w = 0; w < 100u && __atomic_load_n(&gPowerInHfi, __ATOMIC_ACQUIRE); ++w) IODelay(100);
+        if (__atomic_load_n(&gPowerInHfi, __ATOMIC_ACQUIRE)) return 1;   // the clock thread is stuck in the GMU
+        gRecoverMaskSaved = gIrqMaskActive;
+        gIrqMaskActive = 0;
+        gwr(nullptr, IGM_WIN_GPU, A840_RBBM_INT_0_MASK * 4, 0);
+    } else {
+        // The core is new, so it gets the whole mask back, not the one a fatal-bit storm had worn down.
+        gIrqMaskActive = ICELAND_A8XX_INT_MASK;
+        gwr(nullptr, IGM_WIN_GPU, A840_RBBM_INT_0_MASK * 4, gIrqMaskActive);
+        __atomic_store_n(&gPowerQuiesced, 0u, __ATOMIC_RELEASE);
+        thread_wakeup(event_t(&gDcvsWait));
+    }
+    return 0;
+}
+static int recoverGxHold(void *) {
+    uint32_t pwr = 0;
+    if (!powerHold()) return 1;
+    if (grd(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_PWR_CLK_STATUS), &pwr)) return 1;
+    return (pwr & 3u) ? 1 : 0;            // GX is not on: nothing of the core can be reached
+}
+// a8xx_recover's halt: the SQE stopped, then the bus drained, GX side first.
+static int recoverHalt(void *) {
+    uint32_t ack = 0;
+    unsigned poll;
+    gpuWr(A840_CP_SQE_CNTL, 3);
+    gpuWr(A840_RBBM_GBIF_HALT, 1);
+    for (poll = 0; poll < 1000 && !(ack & 1u); ++poll) { ack = gpuRd(A840_RBBM_GBIF_HALT_ACK); if (!(ack & 1u)) IODelay(10); }
+    if (!(ack & 1u)) return 1;
+    ack = 0;
+    gpuWr(A840_GBIF_HALT, 1u);   // the clients first
+    for (poll = 0; poll < 1000 && !(ack & 1u); ++poll) { ack = gpuRd(A840_GBIF_HALT_ACK); if (!(ack & 1u)) IODelay(10); }
+    if (!(ack & 1u)) return 2;
+    ack = 0;
+    gpuWr(A840_GBIF_HALT, 2u);   // the arbiter alone, as the reference driver's core_halt and Linux both write it
+    for (poll = 0; poll < 1000 && !(ack & 2u); ++poll) { ack = gpuRd(A840_GBIF_HALT_ACK); if (!(ack & 2u)) IODelay(10); }
+    if (!(ack & 2u)) return 3;
+    gpuWr(A840_GBIF_HALT, 0);
+    return 0;
+}
+static int recoverSwReset(void *) {
+    gpuWr(A840_RBBM_SW_RESET_CMD, 1);
+    (void)gpuRd(A840_RBBM_SW_RESET_CMD);      // the write is posted; the read back makes sure it landed
+    IODelay(110);
+    gpuWr(A840_RBBM_SW_RESET_CMD, 0);
+    (void)gpuRd(A840_RBBM_SW_RESET_CMD);
+    IODelay(1);
+    return 0;
+}
+static int recoverHwInit(void *) {
+    mode7();
+    gpuWr64(A840_CP_SQE_INSTR_BASE, gM8.buf[0].iova);
+    gpuWr64(A840_CP_AQE_INSTR_BASE_0, gM8.buf[11].iova);
+    gpuWr64(A840_CP_RB_RPTR_ADDR_BV, gM8.buf[2].iova + 8);
+    return gM7.io_errors ? 1 : 0;
+}
+NativeAdrenoRing *gRecoverRing;
+static int recoverRingRestart(void *, uint32_t completed) {
+    NativeAdrenoRing *ring = gRecoverRing ? gRecoverRing : &gRing;
+    return ring->restart(completed) ? 1 : 0;
+}
+static int recoverCpInit(void *) {
+    gpuWr(A840_CP_SQE_CNTL, 1);
+    IOSleep(20);
+    return coreCpInitAgain() ? 0 : 1;
+}
+static int recoverSecure(void *) { return coreSecureAgain() ? 0 : 1; }
+static int recoverPost(void *) { corePostAgain(); return 0; }
+// The deeper way back, only with baldur-gpurecover=3: the GMU stopped the short way and started again, then the
+// core's own bring-up. Nothing of this has been run on the tablet; the warm reset above has, on another one.
+static int recoverGmuRestart(void *) {
+    (void)bgp_wr(&gPowerIo, BGP_GMU_PWR_COL_KEEPALIVE, 0);
+    (void)bgp_wr(&gPowerIo, BGP_GMU_HOST2GMU_INTR_SET, BGP_OOB_GPU_CLEAR);
+    gPower.held = 0;
+    __atomic_store_n(&gPowerHeld, 0u, __ATOMIC_RELEASE);
+    (void)bgp_wr(&gPowerIo, BGP_GMU_AO_HOST_INTERRUPT_MASK, 0xffffffffu);
+    (void)bgp_wr(&gPowerIo, BGP_GMU_GMU2HOST_INTR_MASK, 0xffffffffu);
+    (void)bgp_wr(&gPowerIo, BGP_GMU_CX_FALNEXT_INTF, 1);
+    (void)bgp_fence_open(&gPowerIo);
+    (void)bgp_wr(&gPowerIo, BGP_GMU_CM3_SYSRESET, 1);
+    (void)bgp_wr(&gPowerIo, BGP_GMU_RSCC_CONTROL_REQ, 1);
+    {
+        uint32_t status = 0;
+        for (unsigned poll = 0; poll < 1000; ++poll) {
+            if (bgpRsccRd(nullptr, BGP_RSCC_STATUS0, &status) || (status & BGP_RSCC_ASLEEP)) break;
+            IODelay(10);
+        }
+    }
+    (void)bgp_wr(&gPowerIo, BGP_GMU_RSCC_CONTROL_REQ, 0);
+    gPower.phase = BGP_PHASE_DOWN;
+    return bgp_slumber_up(&gPowerIo, &gPower, &gPowerOps) ? 1 : 0;
+}
+static const bgr_ops gRecoverOps{nullptr, recoverQuiesce, recoverGxHold, recoverHalt, recoverSwReset,
+                                 recoverHwInit, recoverRingRestart, recoverCpInit, recoverSecure, recoverPost,
+                                 recoverGmuRestart};
+
+static int recoverGpuRd(void *, uint32_t dword, uint32_t *out) { return grd(nullptr, IGM_WIN_GPU, dword * 4, out); }
+static int recoverGmuRd(void *, uint32_t dword, uint32_t *out) { return grd(nullptr, IGM_WIN_GMU, IGM_GMU(dword), out); }
+static int recoverSmmuRd(void *, uint32_t offset, uint32_t *out) {
+    if (!gSmmu.va) return -1;
+    *out = *reinterpret_cast<volatile uint32_t *>(gSmmu.va + offset);
+    return 0;
+}
+static int recoverSmmuCtxRd(void *, unsigned bank, uint32_t offset, uint32_t *out) {
+    const size_t base = gSmmu.va ? bank0() : 0;
+    if (!base) return -1;
+    *out = *reinterpret_cast<volatile uint32_t *>(gSmmu.va + base + bank * 0x1000 + offset);
+    return 0;
+}
+static void recoverPipe(void *, unsigned pipe) { aperture(pipe); }
+// The ring's own words in the memptrs page: [1] the fence the CP has reached, [3] the BV one (NativeAdrenoRing
+// restart writes exactly these two), and the newest fence handed out.
+static uint32_t recoverFenceWord(void *, unsigned which) {
+    if (!gGpuCpu[2]) return 0;
+    return which == 0 ? gGpuCpu[2][1] : which == 1 ? gGpuCpu[2][3] : gRing.lastSubmitted();
+}
+static const bgr_io gRecoverIo{nullptr, recoverGpuRd, recoverGmuRd, recoverSmmuRd, recoverSmmuCtxRd, recoverPipe,
+                               recoverFenceWord};
+
+static void recoverLogDump(const bgr_dump *d, uint32_t completed) {
+    IOLog("BALDUR GpuRecover: hang #%u fence=%u/%u completed=%u gx=%d rbbm=0x%08x/%08x gfx=0x%08x misc=0x%08x "
+          "int0=0x%08x\n", gRecover.attempts + 1u, d->fence_word, d->submitted, completed, d->gx_on,
+          d->rbbm_status, d->rbbm_status1, d->rbbm_gfx_status, d->rbbm_misc, d->rbbm_int0);
+    IOLog("BALDUR GpuRecover: cp g=0x%08x p=0x%08x fault=0x%08x prot=0x%08x sqe=0x%08x cntl=0x%x rw=%x/%x "
+          "ib1=0x%08x%08x+%u ib2=0x%08x%08x+%u\n", d->cp_global, d->cp_pipe, d->cp_hw_fault, d->cp_protect,
+          d->cp_sqe_status, d->cp_sqe_cntl, d->rptr, d->wptr, d->ib1_hi, d->ib1_lo, d->ib1_size,
+          d->ib2_hi, d->ib2_lo, d->ib2_size);
+    IOLog("BALDUR GpuRecover: gmu pwr=0x%08x rpmh=0x%08x fw=0x%08x hfi=0x%08x ao=0x%08x busy=0x%08x/%08x "
+          "fence=0x%x/0x%x tick=%u..%u\n", d->gmu_pwr_clk, d->gmu_rpmh, d->gmu_fw_init, d->gmu_hfi,
+          d->gmu_ao_status, d->gmu_cx_busy, d->gmu_cx_busy2, d->gmu_fence_ctrl, d->gmu_fence_status,
+          d->gmu_tick0, d->gmu_tick1);
+    IOLog("BALDUR GpuRecover: smmu gfsr=0x%08x fsr=0x%08x far=0x%08x%08x fsynr=0x%08x gmu-fsr=0x%08x\n",
+          d->smmu_gfsr, d->smmu_fsr, d->smmu_far_hi, d->smmu_far_lo, d->smmu_fsynr0, d->smmu_gmu_fsr);
+}
+
+// The hook NativeAdrenoPublish's hang thread calls. Nonzero poisons the submit object: everyone loses the device
+// and WindowServer falls back to software drawing, which is what happens today at every hang.
+IOReturn baldurGpuRestartHook(void *, NativeAdrenoRing *ring, uint32_t completed) {
+    const uint64_t now = bgpNow(nullptr);
+    uint32_t pwr = 0;
+    unsigned step;
+    gRecoverRing = ring;
+    powerLock();
+    (void)powerHold(true);
+    gRecoverDump.gx_on = !grd(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_PWR_CLK_STATUS), &pwr) && !(pwr & 3u);
+    bgr_collect(&gRecoverIo, &gRecoverDump, gRecoverDump.gx_on);
+    recoverLogDump(&gRecoverDump, completed);
+    if (bgr_stalled_not_hung(&gRecoverDump))
+        IOLog("BALDUR GpuRecover: RBBM_MISC_STATUS says the CP is stalled, not hung: restarting anyway, the hang "
+              "thread has waited through two checks\n");
+    if (gRecover.mode < BGR_RECOVER_WARM || !bgr_allowed(&gRecover, &bgr_limits_default, now)) {
+        IOLog("BALDUR GpuRecover: no restart (mode=%u attempts=%u refused=%u given-up=%d): the device is lost\n",
+              gRecover.mode, gRecover.attempts, gRecover.refused, gRecover.given_up);
+        powerRelease();
+        powerUnlock();
+        return kIOReturnNotReady;
+    }
+    step = bgr_restart(&gRecoverOps, &gRecover, completed, now);
+    IOLog("BALDUR GpuRecover: restart %s (step=%u path=%u done=%u failed=%u in %llu us)\n",
+          step ? "FAILED" : "done", step, gRecover.last_path, gRecover.done, gRecover.failed,
+          (unsigned long long)(bgpNow(nullptr) - now));
+    powerRelease();
+    powerUnlock();
+    return step ? kIOReturnDeviceError : kIOReturnSuccess;
+}
+
+// baldur-gpuhang=<s>: once, this many seconds after the GPU is up, a submission whose IB is a CP_WAIT_REG_MEM on
+// a word nobody writes: the CP waits for ever, exactly as an A8xx hang does (hakios_iceland_gpu.c hang_test). It
+// goes through a real user client, so it takes the same lock every other submission does, and the wait at the end
+// shows what an application is told: kIOReturnAborted (0xe00002eb) for work a restart threw away.
+void powerHangTest(void *argument, wait_result_t) {
+    const unsigned seconds = unsigned(uintptr_t(argument));
+    const unsigned restarts_before = gRecover.done;
+    IOService *service = nullptr;
+    IOUserClient *uc = nullptr;
+    IOMemoryDescriptor *desc = nullptr;
+    IOMemoryMap *map = nullptr;
+    NativeAdrenoAbiBoAlloc alloc{4096, 12, 0};
+    NativeAdrenoAbiBoAllocReply ib{}, poll{};
+    NativeAdrenoAbiBoMapReply mr{};
+    NativeAdrenoAbiSubmitReply sr{};
+    NativeAdrenoAbiBoCpuMap cpuIb{};
+    NativeAdrenoAbiBoCpuMapReply crIb{};
+    const uint64_t ibIova = 0x20104000, pollIova = 0x20105000;
+    IOOptionBits options = 0;
+    uint32_t words[7] = {};
+    IOReturn status;
+    IOSleep(seconds * 1000);
+    service = native_adreno_published_service();
+    if (!service || AdrenoPM4Type7(0x3c, 6, &words[0]) != AdrenoPM4Success) return;   // CP_WAIT_REG_MEM
+    if (service->newUserClient(kernel_task, nullptr, kAdrenoPluginOpenType, nullptr, &uc) || !uc) {
+        IOLog("BALDUR GpuRecover: hang test: no client\n");
+        return;
+    }
+    NativeAdrenoAbiBoMap mapIb{0, ibIova, 1, 0, 2, 0}, mapPoll{0, pollIova, 3, 0, 2, 0};
+    if (clientCall(uc, NativeAdrenoMethodBoAlloc, &alloc, &ib) ||
+        clientCall(uc, NativeAdrenoMethodBoAlloc, &alloc, &poll)) goto done;
+    mapIb.handle = ib.handle;
+    mapPoll.handle = poll.handle;
+    if (clientCall(uc, NativeAdrenoMethodBoMap, &mapIb, &mr) ||
+        clientCall(uc, NativeAdrenoMethodBoMap, &mapPoll, &mr)) goto done;
+    cpuIb.handle = ib.handle;
+    if (clientCall(uc, NativeAdrenoMethodBoCpuMap, &cpuIb, &crIb)) goto done;
+    if (uc->clientMemoryForType(crIb.token, &options, &desc) || !desc) goto done;
+    map = desc->createMappingInTask(kernel_task, 0, options);
+    if (!map) goto done;
+    words[1] = 3u | 1u << 4;                 // WRITE_EQ, POLL_MEMORY
+    words[2] = uint32_t(pollIova);
+    words[3] = uint32_t(pollIova >> 32);
+    words[4] = 1;                            // the value nobody ever writes
+    words[5] = 0xffffffffu;
+    words[6] = 16;
+    {
+        volatile uint32_t *iw = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+        for (unsigned i = 0; i < 7; ++i) iw[i] = words[i];
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    {
+        NativeAdrenoAbiSubmit submit{};
+        submit.buffer_count = 1;
+        submit.buffers[0] = {ib.handle, ibIova, sizeof words};
+        if (clientCall(uc, NativeAdrenoMethodSubmit, &submit, &sr)) goto done;
+    }
+    IOLog("BALDUR GpuRecover: hang test armed, fence %u: the CP now waits on a word nobody writes; the hang "
+          "thread should notice within about 1.5 s\n", uint32_t(sr.fence));
+    {
+        NativeAdrenoAbiWaitFence wait{sr.fence, 20ull * NSEC_PER_SEC};
+        status = clientCall(uc, NativeAdrenoMethodWaitFence, &wait, nullptr);
+        IOLog("BALDUR GpuRecover: hang test verdict: wait=0x%x (%s), restarts %u -> %u, ring retired %u: %s\n",
+              unsigned(status),
+              status == kIOReturnAborted ? "the client was told its work was lost" :
+              status == kIOReturnSuccess ? "reported as finished" : "timed out",
+              restarts_before, gRecover.done, gRing.completedFence(),
+              status == kIOReturnAborted && gRecover.done > restarts_before ? "PASS" :
+              gRecover.done > restarts_before ? "restarted, but the client was not told" : "FAIL");
+    }
+done:
+    if (map) map->release();
+    if (desc) desc->release();
+    (void)uc->clientClose();
+    uc->release();
 }
 
 extern "C" {
@@ -1391,7 +2203,10 @@ void run10(unsigned mode) {
     m.step = 5;
     reached("run step", 5);
 
-    m.timer = gTimer.attach(&gTimerIo, NativeAdrenoTimeCp);
+    // baldur: with IFPC the CP's always-on counter sits behind the AHB fence, so the GMU's counter is used; both
+    // run off the same 19.2 MHz XO.
+    const bool gmuTimer = powerWantedLevel() >= BGP_IFPC_DARK && gM6.ifpc_armed;
+    m.timer = gmuTimer ? gTimer.attach(&gTimerGmuIo, NativeAdrenoTimeGmu) : gTimer.attach(&gTimerIo, NativeAdrenoTimeCp);
     if (m.timer) return;
     gTimer.read(&m.ticks0);
     IOSleep(10);
@@ -1420,7 +2235,12 @@ void run10(unsigned mode) {
         ? ((UINT64_C(1) << m.input_bits) - GpuClientVaStart)
         : 0x60000000ull;
 
+    openCpAperture();
     m.publish = native_adreno_publish(vm, &gSubmit, &gRing, &gClock, &gTimer, &gDeviceInfo, m.input_bits, m.output_bits);
+    IOLog("BALDUR Gpu: page tables switched by the %s (call there %#x, said %#x; test %#x, steps %x %x %x %x %x)\n",
+          native_adreno_cp_aperture[3] == 2 ? "GPU itself" : "processors", native_adreno_cp_aperture[0], native_adreno_cp_aperture[1],
+          native_adreno_cp_aperture[2], native_adreno_cp_check[0], native_adreno_cp_check[1], native_adreno_cp_check[2],
+          native_adreno_cp_check[3], native_adreno_cp_check[4]);
     IOService *service = m.publish ? nullptr : native_adreno_published_service();
     if (!service) return;
     m.step = 8;
@@ -1439,7 +2259,11 @@ void run10(unsigned mode) {
     const size_t b = gSmmu.va ? bank0() : 0;
     m.fsr = smmuRd(b ? b + 0x58 : 0);
     m.gfsr = gSmmu.va ? smmuRd(0x48) : 0xdead;
-    if (mode == 11 && m.step >= 8) gpuDcvsStart();
+    if (mode == 11 && m.step >= 8) {
+        powerStart();        // baldur: before the clock thread, which is where the idle policy ticks
+        recoverStart();
+        gpuDcvsStart();
+    }
 }
 
 IOService *gAccelerator;
@@ -1624,7 +2448,8 @@ void gpuThread(void *argument, wait_result_t) {
                     snprintf(line, sizeof line, "[gpu] rep1='%s' rep2='%s'\n", d.report, d.report2);
                     opdPuts(line);
                 }
-                if (sub > ret) {
+                if (sub > ret && gPower.phase != BGP_PHASE_DOWN) {
+                    GxAccess gx;   // baldur: these are GX registers; with IFPC they need the vote taken first
                     const uint32_t rbbm = gpuRd(A840_RBBM_STATUS);
                     const uint32_t int0 = gpuRd(A840_RBBM_INT_0_STATUS);
                     const uint32_t cpg  = gpuRd(A840_CP_INTERRUPT_STATUS_GLOBAL);
@@ -1658,6 +2483,16 @@ extern "C" IOReturn native_gop_handoff_call(uint32_t, task_t, const void *, size
 extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void) {return nullptr;}
 
 extern "C" void iceland_gpu_sleep(bool entering) {
+    // baldur: the idle policy wants to know about the panel even when the clock thread is not ready yet: a dark
+    // panel is what lets IFPC (level 2) and the slumber (level 4) happen at all.
+    __atomic_store_n(&gPowerLit, entering ? 0u : 1u, __ATOMIC_RELEASE);
+    if (!entering && __atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE)) {
+        // The panel is about to light up: take the vote back now rather than in the next tick, so the first frame
+        // does not pay for the wake.
+        (void)powerHold();
+        powerRelease();
+        thread_wakeup(event_t(&gDcvsWait));
+    }
     if (!__atomic_load_n(&gGpuDcvsReady, __ATOMIC_ACQUIRE)) return;
     if (entering) {
         __atomic_store_n(&gGpuInputBoostUntil, 0ULL, __ATOMIC_RELEASE);

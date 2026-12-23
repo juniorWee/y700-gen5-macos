@@ -17,6 +17,7 @@
 #include <string.h>
 #include "BaldurAudio.h"
 #include "BaldurAudioBoard.h"
+#include "BaldurAudioMicHw.h"
 #include "BaldurAudioFirmware.h"
 extern "C" {
 #include "QcomMdt.h"
@@ -208,6 +209,20 @@ public:
         const bool ok = send("LP0", r.address, value);
         BA_LOG("vote LP0 %#x=%#x %s", r.address, value, ok ? "ok" : "FAILED");
         return ok;
+    }
+
+    // A regulator (the microphones' codec): its voltage in millivolts (0: as it is), then on. The mode stays what others asked for.
+    int supply(const char *name, uint32_t millivolts, bool dry)
+    {
+        QcomRpmhResource r = {};
+        if (qcom_cmd_db_find(database_, BA_CMDDB_BYTES, name, &r)) {
+            BA_LOG("vote %s: not in the command database", name);
+            return -2;
+        }
+        if (dry) return 0;
+        const bool ok = (!millivolts || send(name, r.address, millivolts)) && send(name, r.address + 4, 1);
+        BA_LOG("vote %s %#x %u mV, on: %s", name, r.address, millivolts, ok ? "ok" : "FAILED");
+        return ok ? 0 : -5;
     }
 };
 
@@ -495,4 +510,11 @@ extern "C" int baldur_audio_dsp_start(unsigned stop, unsigned slot, volatile uin
     closeFirmware(l);
     IOFree(l, sizeof(Load));
     return rc;
+}
+
+// For the microphones' thread, long after the DSP's start has finished with the command slot.
+extern "C" int baldur_audio_rail(const char *name, uint32_t millivolts, bool dry)
+{
+    Votes votes;
+    return votes.open() ? votes.supply(name, millivolts, dry) : -12;
 }

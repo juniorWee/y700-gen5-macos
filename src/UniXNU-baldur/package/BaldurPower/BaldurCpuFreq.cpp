@@ -6,7 +6,7 @@
 // Cluster 0 takes the standard LEVEL_SET message; cluster 1 (cpu6-7, its own power processor) accepts that message without following it
 // (m3-log17), so it gets its level through the fast channel the firmware describes, as Linux does. A cluster is raised only while its
 // temperature sensors answer, gives levels back from 93 C (the chip's own limit is 105 C, the vendor's last one 115) and stays lower while the battery, which is what
-// the hand on the back feels, is warm. With the panel off both clusters go to a third of the top.
+// the hand on the back feels, is warm. With the panel off both clusters go to a third of the top, in Low Power Mode to about 2.2 GHz.
 // Boot argument baldur-cpu: 0 off, 1 only read, otherwise the ceiling in percent of the top level (default 100).
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -19,6 +19,7 @@ extern "C" void baldur_cpufreq_start(void);
 extern "C" int32_t iceland_soc_max_temp_deci(void);   // read by the GPU's clock policy
 extern "C" int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
 extern "C" void baldur_cpu_rest(bool on);              // the panel is off (true) or on
+extern "C" volatile uint32_t iceland_pm_lpm;           // macOS's Low Power Mode (BaldurPlatform; else the GPU driver's stand-in, 0)
 extern "C" processor_t cpu_to_processor(int cpu);
 extern "C" processor_t thread_bind(processor_t processor);
 
@@ -30,6 +31,7 @@ constexpr uint64_t kSensorBase[2] = {0x0c22a000, 0x0c22c000};   // tsens1: cpu0-
 constexpr uint32_t kSensors[2] = {12, 4};
 constexpr int kNoTemp = -1000, kHot = 930, kCool = 880, kCold = 780, kVeryHot = 1000, kEmergency = 1040;   // 0.1 C
 constexpr int kWarmBattery = 420, kHotBattery = 445;
+constexpr uint32_t kSaving[2] = {62, 52};                // percent of the top level in Low Power Mode, about 2.2 GHz; as UniXNU-iceland
 
 volatile uint32_t *gShared, *gMailbox, *gSensor[2];
 uint32_t gToken = 1, gPercent = 100;
@@ -229,6 +231,7 @@ void worker(void *, wait_result_t)
             if (rested && !rest && t != kNoTemp && t < kHot) want = ceiling[d];   // the panel is on again: at once
             if (want > ceiling[d]) want = ceiling[d];
             if (want > warm && want > low) want = warm > low ? warm : low;
+            if (const uint32_t cap = top[d] * kSaving[d] / 100; __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) && want > cap) want = cap;
             if (rest && want > low) want = low;
             lastTemp[d] = t;
             if (want == now[d]) continue;

@@ -9,6 +9,7 @@
 #define WarBasicResult BaBasicResult
 #define WarMapped BaMapped
 #define WarWriteDone BaWriteDone
+#define WarReadDone BaReadDone
 #define WarFrameworkState BaFrameworkState
 #define WarPrmDone BaPrmDone
 #define WarBad BaBad
@@ -20,6 +21,7 @@
 #undef WarBasicResult
 #undef WarMapped
 #undef WarWriteDone
+#undef WarReadDone
 #undef WarFrameworkState
 #undef WarPrmDone
 #undef WarBad
@@ -60,7 +62,11 @@ int main(void)
         const uint32_t n = seed % 65;
         if (i & 1) {const uint32_t w = 6u << 4 | n << 8; memcpy(p, &w, 4); const uint32_t op[] = {WGPR_OP_BASIC_RESULT, WAR_OP_WRITE_DONE, WAR_OP_MEM_MAP_DONE, WGPR_OP_APM_SPF_STATE, WAR_OP_PRM_REQUEST_DONE}; memcpy(p + 20, &op[(seed >> 8) % 5], 4);}
         BaAnswer a; WarAnswer b;
-        if (baldur_audio_ar_parse(p, n, &a) != wuji_ar_parse(p, n, &b) || memcmp(&a, &b, sizeof a)) {printf("parser differs\n"); bad = 1; break;}
+        /* The original does not know the answer to a read (reach_mic_host.c compares it); everything else is the same. */
+        const int ra = baldur_audio_ar_parse(p, n, &a), rb = wuji_ar_parse(p, n, &b);
+        if (ra == BaReadDone || a.opcode == WAR_OP_READ_DONE) continue;
+        if (ra != rb || a.opcode != b.opcode || a.token != b.token || a.src_port != b.src_port || a.dst_port != b.dst_port || a.result_opcode != b.result_opcode ||
+            a.status != b.status || a.handle != b.handle || a.address != b.address || a.bytes) {printf("parser differs\n"); bad = 1; break;}
     }
     printf(bad ? "FAILED\n" : "ok\n");
     return bad;

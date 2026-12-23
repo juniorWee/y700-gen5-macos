@@ -1183,6 +1183,8 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          'extern "C" uint32_t baldur_panel_large(void);\n'
          'extern "C" void *baldur_panel_canvas(uint64_t);\n'
          'extern "C" bool baldur_panel_turn_copy(volatile void *,uint64_t,uint64_t,const void *,uint64_t,uint64_t,uint32_t,uint32_t,bool);\n'
+         'extern "C" void baldur_panel_turn_ahead(const void *,uint64_t,void *,uint64_t,uint64_t,uint32_t,uint32_t,bool,bool);\n'
+         'extern "C" void baldur_panel_turn_forget(void);\n'
          'class NativeLegacyDisplay : public IOMobileFramebufferLegacy {\n'),
         ('        if(mode<2 || !&native_ufs_dpu_map ||', '        if(panelTurn || mode<2 || !&native_ufs_dpu_map ||'),
         ('               blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||\n'
@@ -1196,6 +1198,17 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '           !panelIs(video,width,height) || video.v_depth!=32 || video.v_rotate ||\n'
          '           !native_legacy_surface_bounds(panelWidth(width,height),panelHeight(width,height),video.v_rowBytes,'),
         ('        if(nativeFull && !gpuBypass && native_legacy_gpu_offer(', '        if(nativeFull && !gpuBypass && !panelTurn && native_legacy_gpu_offer('),
+        # A black picture goes to the boot loader's buffer behind PanelTurn.cpp's back.
+        ('            __asm__ volatile("dsb sy" ::: "memory");\n            shadowValid=false;\n            transferred=true;\n            native_legacy_frame_observed(1,0,0,0,0,0);\n',
+         '            __asm__ volatile("dsb sy" ::: "memory");\n            shadowValid=false;if(panelTurn)baldur_panel_turn_forget();\n            transferred=true;\n            native_legacy_frame_observed(1,0,0,0,0,0);\n'),
+        # baldur-gpu-turn=2: the GPU is told to turn the picture before its fences are read, so the wait below covers that too. 0x228 bit 0:
+        # the swap names the part that has changed (IOMobileFramebufferSwapDirtyRegion).
+        ('        if(fenceTimer && tbGopFenceWaitEnabled() && !gpuWrote(request)){transferred=true;return;}\n',
+         '        if(panelTurn && nativeFull && !half && !gpuBypass && !tbGopConsoleKeep())\n'
+         '            baldur_panel_turn_ahead(request,validatedMachAt(request),memory,sourceBaseOffset,sourceStride,width,height,\n'
+         '                fenceTimer && tbGopFenceWaitEnabled() && __atomic_load_n(&baldur_gpu_draws,__ATOMIC_ACQUIRE),\n'
+         '                (reinterpret_cast<const unsigned char *>(request)[0x228]&1)!=0);\n'
+         '        if(fenceTimer && tbGopFenceWaitEnabled() && !gpuWrote(request)){transferred=true;return;}\n'),
         ('        flush_dcache64((addr64_t)sourcePixels,(unsigned)sourceBytes,false);\n        if(!nativeFull) {\n',
          '        const bool wholeFrame=panelTurn && nativeFull && !half;   // the threads that turn it flush it, each its part\n'
          '        if(!wholeFrame)flush_dcache64((addr64_t)sourcePixels,(unsigned)sourceBytes,false);\n'

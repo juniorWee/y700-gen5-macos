@@ -99,6 +99,7 @@ constexpr unsigned kMaxFailures = 3;      // climbs in a row that ended without 
 constexpr unsigned kDetailedRuns = 3;     // climbs that are logged step by step
 constexpr unsigned kKinds = 96;
 constexpr unsigned kMaxDaemons = 6;
+constexpr unsigned kGoSeconds = 300;      // so long the early half waits for baldur_bluetooth_start
 constexpr unsigned kOpenSeconds = 60;     // so long after the controller is up somebody should have opened the device
 
 struct Daemon {
@@ -152,7 +153,7 @@ struct Driver {
   uint32_t statsPauseS = 10;
 };
 Driver *gD;
-uint32_t gStarted;
+uint32_t gStarted, gGo;
 
 bool detailed() { return gD->runs <= kDetailedRuns; }
 
@@ -472,9 +473,14 @@ bool publishRadio()
   if (node) node->release();
   if (chosen) chosen->release();
 
-  OSDictionary *matching = IOService::nameMatching("bluetooth");
-  IOService *radio = matching ? IOService::copyMatchingService(matching) : nullptr;
-  if (matching) matching->release();
+  IOService *radio = nullptr;
+  for (unsigned waits = 0;; ++waits) {   // before user space the device tree's own service may still be on its way
+    OSDictionary *matching = IOService::nameMatching("bluetooth");
+    radio = matching ? IOService::copyMatchingService(matching) : nullptr;
+    if (matching) matching->release();
+    if (radio || !described || waits == 20) break;
+    IOSleep(100);
+  }
   if (radio) {
     note("a service \"bluetooth\" exists already (%s): described, no second one", radio->getMetaClass()->getClassName());
     (void)describe(radio);
@@ -506,6 +512,8 @@ void publishState(const char *text)
 // ------------------------------------------------------------------------------------------------------------ the daemons
 // bluetoothd and BlueTool read the service's properties once, when they start, and launchd starts bluetoothd long before this driver: what it
 // saw then is the device tree's transport number and no address. So the ones that ran before publishRadio are ended when the controller is up.
+// With baldur_bluetooth_early() none did: the address and the serial device are there before launchd is, and an open waits in the kernel for the
+// controller. Without the device 26C5035r's bluetoothd tries for 15 s, aborts (CBCrash 1201), and does so again after launchd's next start.
 // By SIGKILL: launchd starts bluetoothd again at once after an exit that was not a clean one (its job's KeepAlive), after a clean one only when
 // a client asks for it; and a daemon that never had a controller has nothing to lose.
 constexpr const char *kDaemonName[] = {"BlueTool", "bluetoothd"};   // the helper before the one that calls it
@@ -964,6 +972,16 @@ void bluetoothThread(void *, wait_result_t)
     }
     noteOldDaemons();
   }
+  // Up to here nothing touched the hardware; the rest waits for its turn among the board's drivers.
+  for (unsigned waits = 0; !__atomic_load_n(&gGo, __ATOMIC_ACQUIRE); ++waits) {
+    if (waits >= kGoSeconds * 10) {
+      note("nobody started the controller in %u s: Bluetooth stays off", kGoSeconds);
+      if (d.transport) baldur_bluetooth_tty_boot_result(ENXIO, "", 0);
+      thread_terminate(current_thread());
+      return;
+    }
+    IOSleep(100);
+  }
   if (d.delay) IOSleep(d.delay * 1000);
   if (!mapWindows()) {
     if (d.transport) baldur_bluetooth_tty_boot_result(ENXIO, "", 0);
@@ -978,13 +996,22 @@ void bluetoothThread(void *, wait_result_t)
 
 }  // namespace
 
-extern "C" void baldur_bluetooth_start(void)
+static void startOnce(uint32_t least)
 {
   uint32_t level = 0;
-  if (!PE_parse_boot_argn("baldur-bt", &level, sizeof level) || !level) return;
+  if (!PE_parse_boot_argn("baldur-bt", &level, sizeof level) || level < least) return;
   if (__atomic_exchange_n(&gStarted, 1u, __ATOMIC_ACQ_REL)) return;
   IOLog("BALDUR Bluetooth: start\n");
   thread_t thread = nullptr;
   if (kernel_thread_start(bluetoothThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
   else IOLog("BALDUR Bluetooth: no thread, Bluetooth stays off\n");
+}
+
+// Before user space: what macOS sees of the controller, and its serial device. The controller itself waits for baldur_bluetooth_start.
+extern "C" void baldur_bluetooth_early(void) { startOnce(2); }
+
+extern "C" void baldur_bluetooth_start(void)
+{
+  __atomic_store_n(&gGo, 1u, __ATOMIC_RELEASE);
+  startOnce(1);
 }

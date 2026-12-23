@@ -65,6 +65,11 @@ static std::atomic<uint32_t> turnedTo{0}, turnCalls{0};
 extern "C" bool baldur_screen_lit(void) {return lit;}
 extern "C" void baldur_panel_turn_request(uint32_t turn, bool fromSensor) {CHECK(fromSensor); turnedTo = turn; ++turnCalls;}
 extern "C" void boot_log_flush_now(void) {}
+static std::atomic<int> lightTold{-1};                              // BaldurLight.cpp is tested by light_host.cpp
+static std::atomic<bool> lightOn{false};
+extern "C" uint32_t baldur_light_level(void) {uint32_t v = 0; return PE_parse_boot_argn("baldur-light", &v, 4) ? v : 0;}
+extern "C" void baldur_light_sample(int32_t millilux) {CHECK(baldur_light_level()); lightTold = millilux;}
+extern "C" uint32_t baldur_light_tick(uint64_t, bool on) {CHECK(baldur_light_level()); lightOn = on; return on ? 30 : 500;}
 
 // ---- the link ----
 static uint32_t indices[4];
@@ -95,11 +100,15 @@ struct Dsp {
     unsigned attached = 0, opened = 0, registered = 0, inits = 0, releases = 0, starts = 0, stops = 0, searches = 0, samples = 0;
     uint32_t clientNode = 0, clientPort = 0;
     bool streaming = false, hubOffered = false, loseFirst = true;
-    bool next2 = false;
+    bool next2 = false, light = false;
+    uint32_t lightPort = 0;
+    int luxSent = -1;
     uint64_t nextSample = 0;
     uint8_t message[40];
 } dsp;
 static std::atomic<int> gravityX{-9807}, gravityY{200}, gravityZ{900};
+static std::atomic<int> room{250};                                   // lux
+static std::atomic<unsigned> lightStarts{0}, lightStops{0};
 static std::atomic<unsigned> dspStarts{0}, dspStops{0}, dspSamples{0}, dspAttached{0};
 static std::atomic<bool> filesDone{false};
 
@@ -110,12 +119,14 @@ static void wr32(uint8_t *p, uint32_t v) {memcpy(p, &v, 4);}
 
 // The DSP's router: counts what it has sent to our port, asks for a confirmation with the fifth packet, holds everything after the tenth until
 // a RESUME_TX names that port (Linux net/qrtr; the count of ten was seen from Qualcomm firmware by UniXNU-piano).
-static struct {uint32_t pending, asked, resumed, wrong; std::vector<std::vector<uint8_t>> held;} flow;
+struct PortFlow {uint32_t pending, asked; std::vector<std::vector<uint8_t>> held;};
+static std::map<uint32_t, PortFlow> flows;                          // for each port of ours
 static std::atomic<uint32_t> flowHeld{0}, flowResumed{0}, flowWrong{0};
 static int dspSends(void *, const uint8_t *p, uint32_t n)
 {
     std::vector<uint8_t> v(p, p + n);
     if (rd32(p + 4) == QCOM_QRTR_DATA) {
+        PortFlow &flow = flows[rd32(p + 28)];
         if (flow.pending >= 10) {
             flow.held.push_back(v);
             flowHeld = uint32_t(flow.held.size());
@@ -137,12 +148,13 @@ static void dspResumes(std::vector<uint8_t> v)
         wr32(&v[36], 5); wr32(&v[40], 19);                          // names the sender, from control port to control port
         wr32(&v[12], QCOM_QRTR_PORT_CTRL); wr32(&v[28], QCOM_QRTR_PORT_CTRL);
     }
-    if (rd32(&v[32]) != QCOM_QRTR_RESUME_TX || rd32(&v[36]) != dsp.clientNode || rd32(&v[40]) != dsp.clientPort) {
-        flowWrong = ++flow.wrong;
+    if (rd32(&v[32]) != QCOM_QRTR_RESUME_TX || rd32(&v[36]) != dsp.clientNode || (rd32(&v[40]) != dsp.clientPort && rd32(&v[40]) != dsp.lightPort)) {
+        ++flowWrong;
         return;
     }
-    if (!oldForm) CHECK(rd32(&v[12]) == dsp.clientPort && rd32(&v[24]) == 5 && rd32(&v[28]) == 19);
-    flowResumed = ++flow.resumed;
+    PortFlow &flow = flows[rd32(&v[40])];
+    if (!oldForm) CHECK(rd32(&v[12]) == rd32(&v[40]) && rd32(&v[24]) == 5 && rd32(&v[28]) == 19);
+    ++flowResumed;
     flow.pending = 0;
     std::vector<std::vector<uint8_t>> held;
     held.swap(flow.held);
@@ -334,9 +346,9 @@ static void readEverything()                                        // what the 
     printf("the DSP read %u registry files, %llu bytes, in %u calls\n", files, static_cast<unsigned long long>(bytes), callNumber);
 }
 
-static const SscSuid kAccel = {0x1111222233334444ull, 0x5555666677778888ull};
-static void hubSendsQmi(const uint8_t *q, uint32_t n) {CHECK(!qcom_qrtr_send_data(&dsp.qrtr, 19, dsp.clientNode, dsp.clientPort, q, n));}
-static void hubEvent(const SscSuid &from, uint32_t id, const uint8_t *payload, uint32_t length)
+static const SscSuid kAccel = {0x1111222233334444ull, 0x5555666677778888ull}, kStk = {0x9999aaaabbbbccccull, 0xddddeeeeffff0000ull};
+static void hubSendsQmi(uint32_t to, const uint8_t *q, uint32_t n) {CHECK(!qcom_qrtr_send_data(&dsp.qrtr, 19, dsp.clientNode, to, q, n));}
+static void hubEvent(const SscSuid &from, uint32_t id, const uint8_t *payload, uint32_t length, uint32_t to = 0)
 {
     uint8_t m[512], f[560];
     SpbOut o;
@@ -354,30 +366,38 @@ static void hubEvent(const SscSuid &from, uint32_t id, const uint8_t *payload, u
     const uint8_t head[] = {4, 0, 0, 0x21, 0, uint8_t(n + 5), uint8_t((n + 5) >> 8), 2, uint8_t(n + 2), uint8_t((n + 2) >> 8), uint8_t(n), uint8_t(n >> 8)};
     memcpy(f, head, sizeof head);
     memcpy(f + sizeof head, m, n);
-    hubSendsQmi(f, uint32_t(sizeof head + n));
+    hubSendsQmi(to ? to : dsp.clientPort, f, uint32_t(sizeof head + n));
 }
 static void hubReceives(void *, QcomQrtr *, uint32_t port, uint32_t node, uint32_t from, const uint8_t *data, uint32_t length)
 {
     CHECK(port == 19 && length > 12 && data[0] == 0 && data[3] == 0x20);
     dsp.clientNode = node;
-    dsp.clientPort = from;
+    const bool forLight = from == 0x4e02;
+    CHECK(forLight || from == 0x4e01);
+    (forLight ? dsp.lightPort : dsp.clientPort) = from;
     uint32_t id = 0, field, wire;
     SpbIn in;
     spb_in(&in, data + 12, length - 12);
     while (spb_next(&in, &field, &wire) == 1) if (field == 2) CHECK(!spb_fixed32_value(&in, wire, &id)); else CHECK(!spb_skip(&in, wire));
     const uint8_t good[] = {2, data[1], data[2], 0x20, 0, 7, 0, 2, 4, 0, 0, 0, 0, 0};
-    hubSendsQmi(good, sizeof good);
+    hubSendsQmi(from, good, sizeof good);
     if (id == 512) {
+        CHECK((std::string(reinterpret_cast<const char *>(data), length).find("ambient_light") != std::string::npos) == forLight);
         uint8_t p[64];
         SpbOut o;
         spb_out(&o, p, sizeof p);
-        spb_put_string(&o, 1, "accel");
+        spb_put_string(&o, 1, forLight ? "ambient_light" : "accel");
         const uint32_t mark = spb_open(&o, 2);
-        spb_put_fixed64(&o, 1, kAccel.low);
-        spb_put_fixed64(&o, 2, kAccel.high);
+        spb_put_fixed64(&o, 1, forLight ? kStk.low : kAccel.low);
+        spb_put_fixed64(&o, 2, forLight ? kStk.high : kAccel.high);
         spb_close(&o, mark);
         ++dsp.searches;
-        hubEvent(ssc_suid_lookup, 768, p, spb_done(&o));
+        hubEvent(ssc_suid_lookup, 768, p, spb_done(&o), from);
+    } else if (forLight) {
+        CHECK(id == 514 || id == 10);
+        dsp.light = id == 514;
+        dsp.luxSent = -1;
+        ++(dsp.light ? lightStarts : lightStops);
     } else if (id == 513) {
         dsp.streaming = !dsp.loseFirst;                             // the first stream stays silent once, as seen on another tablet
         dsp.loseFirst = false;
@@ -423,6 +443,16 @@ static void *dspThread(void *)
             hubEvent(kAccel, 1025, p, spb_done(&o));
             ++dspSamples;
         }
+        if (dsp.light && dsp.luxSent != room) {                     // on change
+            dsp.luxSent = room;
+            const float v[2] = {float(dsp.luxSent), 1};
+            uint8_t p[32];
+            SpbOut o;
+            spb_out(&o, p, sizeof p);
+            spb_put_bytes(&o, 1, v, sizeof v);
+            spb_put_varint(&o, 2, 3);
+            hubEvent(kStk, 1025, p, spb_done(&o), dsp.lightPort);
+        }
         usleep(200);
     }
     return nullptr;
@@ -445,6 +475,8 @@ int main(int argc, char **argv)
     CHECK(!pack_load(argv[1]));
     const uint32_t level = uint32_t(atoi(argv[2]));
     if (level) arguments["baldur-sensors"] = level;
+    const bool light = getenv("LIGHT") != nullptr;
+    if (light) arguments["baldur-light"] = 1;
     smmuRegisters[8] = 122;
     smmuRegisters[9] = 81 | 6u << 28;
 
@@ -489,6 +521,11 @@ int main(int argc, char **argv)
     }
     CHECK(soon(15000, [] {return turnedTo == 90u;}));               // left edge up; the lost first stream costs five seconds
     CHECK(dspStarts == 2 && dspStops == 1 && turnCalls == 1);
+    CHECK(light ? lightStarts == 1 && lightTold == 250000 && lightOn : !lightStarts && !dsp.lightPort);
+    for (int i = 0; light && i < 60; ++i) {                         // far more than the ten packets the router lets through without a confirmation
+        room = 300 + i;
+        CHECK(soon(1000, [i] {return lightTold == (300 + i) * 1000;}));
+    }
     gravityX = 9807;
     CHECK(soon(3000, [] {return turnedTo == 270u;}));
     gravityX = 0; gravityZ = 9807;                                  // laid on the table, then picked up as it was
@@ -501,6 +538,7 @@ int main(int argc, char **argv)
     CHECK(turnCalls == 2 && turnedTo == 270);
     lit = false;
     CHECK(soon(3000, [] {return dspStops == 2;}));
+    CHECK(!light || soon(1000, [] {return lightStops == 1 && !lightOn;}));
     usleep(300000);
     const unsigned before = dspSamples;
     gravityX = -9807; gravityY = 0;
@@ -508,6 +546,7 @@ int main(int argc, char **argv)
     CHECK(dspSamples == before && turnCalls == 2);
     lit = true;
     CHECK(soon(3000, [] {return turnedTo == 90u;}));
+    CHECK(!light || (soon(1000, [] {return lightStarts == 2 && lightOn;}) && lightTold == 359000));
     CHECK(soon(4000, [] {pthread_mutex_lock(&logLock); const bool ok = property.find("streaming; x -98") == 0; pthread_mutex_unlock(&logLock); return ok;}));
     printf("property: %s\n", property.c_str());
     CHECK(flowResumed >= 10 && !flowWrong && !flowHeld && logged("BALDUR Sensors: streaming: hub: 20 samples") && !logged("no answer"));

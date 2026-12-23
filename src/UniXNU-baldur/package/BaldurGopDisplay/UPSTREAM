@@ -5,3 +5,5 @@ Local changes: no USB CDC, no Adreno 840 firmware loader or driver, native_exit_
 PanelColor.h and the colour matrix in the display driver: register layout from MiaM1ku/Y700-5th-Gen-macOS, DpuHw.h and DpuPcc.h (BSD-2-Clause); the
 display attributes that make macOS build a colour profile from the panel's primaries were first used by miaoyu114514-coder/Y700-macOS and
 yzddmr6/onepluspad-2pro-macos (facts only).
+PanelTiles.h: the sums of a tile's signature are those of XXH3's long inputs (Yann Collet, https://github.com/Cyan4973/xxHash, BSD-2-Clause),
+written anew with other keys and another ending; the values are not XXH3's.

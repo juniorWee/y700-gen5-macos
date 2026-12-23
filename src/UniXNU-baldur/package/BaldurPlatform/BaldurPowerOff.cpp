@@ -4,7 +4,7 @@
 //
 // XNU's own path stays: launchd ends the processes, reboot_kernel() writes and unmounts the file systems, IOPlatformExpert stops the
 // devices and calls PE_halt_restart. package/BootReset.c installed that hook; this file puts itself in front of it (level 2):
-//   - restart and power off: flash cache and log written (8 s at most), then PSCI. If PSCI answers instead of acting: the other reset,
+//   - restart and power off: flash cache, memory card and log written (12 s at most), then PSCI. If PSCI answers instead of acting: the other reset,
 //     then no more watchdog pings, so that the hypervisor resets the tablet within its 30 s.
 //   - everything else, and everything while a panic is active, goes to BootReset.c unchanged: panic-hold=1 keeps a panic on the screen.
 //   - a thread watches the stages. Each has a limit; past it the thread goes on by itself: processes that do not end -> reboot_kernel(),
@@ -27,6 +27,8 @@ void boot_log_flush_now(void);           // BootLog.c: the log so far, to flash
 void boot_reset_watchdog_stop(void);     // BootReset.c: no more pings, the hypervisor resets the tablet
 }
 
+extern "C" bool baldur_sd_shutdown(void);      // package/BaldurSd, or its stand-in
+
 namespace {
 
 constexpr uint32_t kPsciSystemOff = 0x84000008u, kPsciSystemReset = 0x84000009u;
@@ -36,7 +38,7 @@ enum Stage : uint32_t {Running, Processes, FileSystems, Devices, Final, Stages};
 const char *const kStage[Stages] = {"running", "ending the processes", "writing the file systems", "stopping the devices", "last step"};
 // launchd gives a job that will not end 20 s, twice at most (iceland cuts it off after 10 s); reboot_kernel() alone may take 10 + 26 + 30
 // + 26 s in its own worst case; XNU panics 30 s after the device stage began.
-constexpr uint32_t kProcessesMs = 60000, kFileSystemsMs = 120000, kDevicesMs = 10000, kFinalMs = 15000, kFlushMs = 8000;
+constexpr uint32_t kProcessesMs = 60000, kFileSystemsMs = 120000, kDevicesMs = 10000, kFinalMs = 15000, kFlushMs = 12000;
 
 uint32_t gLevel, gStage, gFlushed;
 uint64_t gStageMs;
@@ -82,6 +84,7 @@ void flushThread(void *, wait_result_t)
 {
     const int written = native_ufs_store_sync();
     BP_LOG("flash cache %s", written == 1 ? "written" : "NOT confirmed as written");
+    if (!baldur_sd_shutdown()) BP_LOG("the memory card did not finish in time");
     boot_log_flush_now();
     set(gFlushed, 1u);
     (void)thread_terminate(current_thread());

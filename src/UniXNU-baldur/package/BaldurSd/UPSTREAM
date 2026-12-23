@@ -1,0 +1,21 @@
+microSD slot driver for the TB323FU (baldur, SM8850P) under macOS 27.3. Written for this tablet; no file is a copy, one (BaldurSdSmmu.h) is an
+adaptation.
+
+SD Association, SD Host Controller and Physical Layer Simplified Specifications
+    registers, descriptor lists, commands, states, the change to 1.8 V, tuning
+torvalds/linux and CodeLinaro's Android kernel: drivers/mmc/host/sdhci-msm.c, sdhci.c, drivers/clk/qcom/gcc-kaanapali.c and gcc-canoe.c,
+drivers/pinctrl/qcom/pinctrl-canoe.c, drivers/interconnect/qcom/canoe.c (GPL-2.0)
+    facts only, no code: Qualcomm's registers behind 0x200, the question about power and its answer, order and values of the delay line,
+    clock and pad addresses, clock table, name of the bus vote
+joonhoekim/tb323fu-linux 26d6c91, issue 26 and patches 0152, 0215, 0224 to 0226
+    facts about this tablet only: a BH201 level shifter sits before the slot, SDR104 holds at 100 MHz without calibration, some cards fail at 202 MHz
+this tablet's own Android module sdhci-msm.ko
+    facts only, no code: High Speed runs at 37.5 MHz, 100 ms start-up time of the level shifter
+UniXNU-baldur, package/BaldurUsb/BaldurUsbSmmu.h and BaldurUsbRails.h (BSD-2-Clause-Patent; there from UniXNU-iceland and UniXNU-sheng)
+    choice of a free SMMU entry and context (adapted), one request to the power firmware at a time
+UniXNU/UniXNU-sheng, package/ShengUfs and SourceStorage.cpp (BSD-2-Clause-Patent)
+    how an IOBlockStorageDevice is compiled against and registered in the 26C5035r kernel
+package/BaldurVideo/BaldurVideo.cpp (see there)
+    the word by which drivers take turns with the request slot
+
+Licence: BSD-2-Clause-Patent, see LICENSE.

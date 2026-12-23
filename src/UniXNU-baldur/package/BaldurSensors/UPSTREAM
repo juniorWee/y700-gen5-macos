@@ -22,3 +22,11 @@ Different here
     Accelerometer only, a client of 200 lines (BaldurSensorsHub.h) in place of SensorsClient, SensorsStream, SensorsGuard and AutoStream.
     Landscape only: 90 or 270 (BaldurSensorsTurn.h). The picture is turned by BaldurGopDisplay, not by WindowServer.
     The files are linked into the kernel, not read from the EFI partition.
+
+Light sensor (BaldurLight.cpp, BaldurLightLogic.h, scripts/baldur_light_abi.py): our own. Facts from
+    J3n5en/UniXNU-babylon, package/BabylonAlsService.cpp and scripts/hid-eventservice-26C5035r.json (BSD-2-Clause-Patent, UniXNU contributors): which
+    properties CoreBrightness of 26C5035r wants on an IOHIDEventService, the event's type, the table's size. It has a colour sensor and derives a
+    class at build time; here Apple's table is copied at run time as in BaldurTouch/BaldurHidDevice.cpp, and no colour is claimed.
+    CoreBrightness of macOS 27.2 by disassembly: "crgb" 0 is a sensor without colour whose level is taken as lux; how sensor and display are paired
+    lenzhang/UniXNU-xiaomipad8pro, mccding, miaoyu114514-coder: "ambient_light" is asked for with request 514 without payload, 513 otherwise
+    Android on this tablet (dumpsys display): the curve of level 3

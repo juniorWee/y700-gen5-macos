@@ -6,6 +6,7 @@
 // The classes have Apple's names, so this file's constructors run late (scripts/build-baldur-platform.py defers them) and only when no
 // class of these names exists.
 #include "BaldurPlatform.h"
+#include <IOKit/IOUserClient.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <libkern/c++/OSArray.h>
@@ -22,6 +23,13 @@ const char kSerial[] = "TB323FU-BATTERY", kName[] = "TB323FU 9000 mAh";   // no 
 void put(OSDictionary *d, const char *key, uint64_t value)
 {
     OSNumber *n = OSNumber::withNumber(value, 32);
+    if (n) (void)d->setObject(key, n);
+    OSSafeReleaseNULL(n);
+}
+
+void putLong(OSDictionary *d, const char *key, int64_t value)
+{
+    OSNumber *n = OSNumber::withNumber((unsigned long long)value, 64);
     if (n) (void)d->setObject(key, n);
     OSSafeReleaseNULL(n);
 }
@@ -96,6 +104,20 @@ class AppleSmartBattery : public IOPMPowerSource {
     }
 
 public:
+    // From Y700.app: rest at the present charge (BaldurHoldCharge), and for tests a limit (BaldurChargeLimit). Root or the user at the screen.
+    IOReturn setProperties(OSObject *properties) override
+    {
+        OSDictionary *d = OSDynamicCast(OSDictionary, properties);
+        OSBoolean *hold = d ? OSDynamicCast(OSBoolean, d->getObject("BaldurHoldCharge")) : nullptr;
+        OSNumber *limit = d ? OSDynamicCast(OSNumber, d->getObject("BaldurChargeLimit")) : nullptr;
+        if (!hold && !limit) return IOPMPowerSource::setProperties(properties);
+        if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess &&
+            IOUserClient::clientHasPrivilege(current_task(), "console") != kIOReturnSuccess)
+            return kIOReturnNotPrivileged;
+        if (limit && !baldur_charge_ask(limit->unsigned32BitValue(), 0, "a test")) return kIOReturnUnsupported;
+        return !hold || baldur_charge_hold(hold->isTrue()) ? kIOReturnSuccess : kIOReturnUnsupported;
+    }
+
     void apply(const BaldurBatterySnapshot &s)
     {
         setBatteryInstalled(s.present);
@@ -170,6 +192,32 @@ public:
             }
             object(kIOPMPSAdapterDetailsKey, adapter);
             adapter->release();
+        }
+
+        // What a Mac's battery menu and the usual monitors read: why it does not charge (bit 24: held at the charge limit, seen by others on a
+        // MacBook at 80 %), and the powers of this moment in mV, mA and mW.
+        if (OSDictionary *charger = OSDictionary::withCapacity(2)) {
+            putLong(charger, "NotChargingReason", s.held ? 1 << 24 : 0);
+            put(charger, "IsCharging", s.charging);
+            object("ChargerData", charger);
+            charger->release();
+        }
+        if (OSDictionary *power = OSDictionary::withCapacity(5)) {
+            const int64_t in = int64_t(s.inputMv) * s.inputMa / 1000, battery = int64_t(s.voltageMv) * s.currentMa / 1000;
+            if (!s.external || in) {                    // without a reading of the input there is no load either
+                putLong(power, "SystemVoltageIn", s.inputMv);
+                putLong(power, "SystemCurrentIn", s.inputMa);
+                putLong(power, "SystemPowerIn", in);
+                putLong(power, "SystemLoad", in > battery ? in - battery : 0);
+            }
+            putLong(power, "BatteryPower", battery);
+            object("PowerTelemetryData", power);
+            power->release();
+        }
+        if (s.limitKnown) {
+            number("BaldurChargeLimit", s.limit);
+            object("BaldurHoldCharge", s.holdWanted ? kOSBooleanTrue : kOSBooleanFalse);
+            text("BaldurChargeState", s.limitState);
         }
 
         updateStatus();   // into the registry, and a message to who listens

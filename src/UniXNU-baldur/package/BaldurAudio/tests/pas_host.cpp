@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Runs BaldurAudioPas.cpp (votes, load state, secure world, placing the firmware) against models of what it talks to, with the tablet's
 // own firmware: pas_host GPT MODEM_A MODEM_B DIR (as firmware_host). The models check the order and every number; then each step is made
-// to fail, and what was done before must be taken back.
+// to fail, and what was done before must be taken back. pas_host rails: only the votes for the microphones' supplies; needs no firmware.
 #include "mock_kernel.h"
 #include "../BaldurAudioPas.cpp"
 #include "partitions.h"
@@ -63,7 +63,8 @@ static void vote()
         if (slot(kLayout.cmd_msgid) != 0x10108 || slot(kLayout.cmd_enable) != 1 || slot(kLayout.wait_for_cmpl) != 1 || control != (1u << 24 | 1u << 16))
             wrong("vote not set up as a waited-for write", slot(kLayout.cmd_msgid));
         const uint32_t address = slot(kLayout.cmd_addr), value = slot(kLayout.cmd_data);
-        const char *name = address == 0x30010 ? "lcx" : address == 0x30020 ? "lmx" : address == 0x30030 ? "xo" : address == 0x50004 ? "LP0" : "?";
+        const char *name = address == 0x30010 ? "lcx" : address == 0x30020 ? "lmx" : address == 0x30030 ? "xo" : address == 0x50004 ? "LP0" :
+                           address == 0x40100 ? "L15B" : address == 0x40104 ? "L15B.on" : address == 0x40200 ? "B1B" : address == 0x40204 ? "B1B.on" : "?";
         tell("%s=%#x", name, value);
         if (rsc.count == rsc.fail) rsc.stuck = true;
         else if (address == 0x50004) gVoted = value == 0x60003fffu;
@@ -82,8 +83,9 @@ static void makeDatabase()
     gDb[1] = QCOM_CMD_DB_MAGIC;
     const struct {const char *name; uint32_t address; std::vector<uint16_t> aux;} entries[] = {
         {"lcx.lvl", 0x30010, {0, 16, 48, 56, 64, 80, 128, 192, 224, 256, 320, 384, 416, 432}}, {"lmx.lvl", 0x30020, {0, 16, 64, 128, 192, 256, 384, 416}},
-        {"xo.lvl", 0x30030, {0, 1, 2, 3}}, {"LP0", 0x50004, {4, 0, 0, 0}}};
-    uint16_t slave[4] = {1, 0, 0x400, 4};       // id, headers, data, count
+        {"xo.lvl", 0x30030, {0, 1, 2, 3}}, {"LP0", 0x50004, {4, 0, 0, 0}},
+        {"L15B_E0", 0x40100, {}}, {"B1B_E0", 0x40200, {}}};
+    uint16_t slave[4] = {1, 0, 0x400, sizeof entries / sizeof *entries};       // id, headers, data, count
     memcpy(db + 8, slave, 8);
     unsigned at = 0, e = 0;
     for (const auto &x : entries) {
@@ -299,8 +301,35 @@ static int start(unsigned stop) {
     return rc;
 }
 
+// A supply: its voltage, then on; nothing at all when only asked, when it is unknown, or when the slot is somebody else's.
+static int rails()
+{
+    gRegion[0] = static_cast<uint8_t *>(malloc(BA_ADSP_BYTES));
+    gRegion[1] = static_cast<uint8_t *>(malloc(BA_ADSP_DTB_BYTES));
+    fresh();
+    const long objects = sim_objects, bytes = gBytes, maps = sim_maps;
+    if (baldur_audio_rail("L15B_E0", 0, true) || rsc.count) wrong("only asking votes");
+    if (baldur_audio_rail("L99Z_E0", 1800, true) != -2 || baldur_audio_rail("L99Z_E0", 1800, false) != -2 || rsc.count) wrong("an unknown supply is voted for");
+    if (baldur_audio_rail("L15B_E0", 1800, false) || gStory != "L15B=0x708 L15B.on=0x1") wrong("not the expected votes");
+    gStory.clear();
+    if (baldur_audio_rail("B1B_E0", 0, false) || gStory != "B1B.on=0x1") wrong("the voltage of the shared supply is touched");
+    for (int n = 1; n <= 2; ++n) {
+        fresh();
+        rsc.fail = n;
+        if (baldur_audio_rail("L15B_E0", 1800, false) != -5 || rsc.count != n) wrong("a missing answer is not reported", static_cast<uint64_t>(n));
+    }
+    fresh(); slot(kLayout.status) = 0;
+    if (baldur_audio_rail("L15B_E0", 1800, false) != -5 || rsc.count) wrong("a busy slot was used");
+    fresh(); gDb[1] = 0;
+    if (baldur_audio_rail("L15B_E0", 1800, false) != -12 || rsc.count) wrong("no command database");
+    if (sim_objects != objects || gBytes != bytes || sim_maps != maps) wrong("memory or mappings left behind");
+    printf("supplies of the microphones: %s\n", gBroken ? "FAILED" : "ok");
+    return gBroken != 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "rails")) return rails();
     if (argc < 5 || !partitions(argv[1], argv[2], argv[3])) return 2;
     gDirectory = argv[4];
     gVerbose = argc > 5;

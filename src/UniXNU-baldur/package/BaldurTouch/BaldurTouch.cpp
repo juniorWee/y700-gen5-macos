@@ -7,6 +7,9 @@
 // (BaldurGpiSpi.cpp), the run-time IOHIDDevice tb322fc-unixnu-macos's, both HID formats and the gestures UniXNU-xiaomipad8pro's (PianoTouch).
 // The controller has no flash; the tablet's own firmware file is linked in at build time from a private directory.
 // The reset line first only gets the vendor's pull-up, as in tb323fu-linux; it is pulsed only when the controller does not answer.
+// The pen (PenReport.h) is a third HID device. Boot argument baldur-pen: 0 or absent off (nothing more is read than before), 1 its block is read
+// and described in the log, 2 it draws and keeps the hand's touches out, 3 as 2 and the controller is told to look for pens, as Android tells it.
+// It wants the panel at 120 Hz (baldur-hz=120): at 164 Hz the controller stops following pens (tb323fu-linux).
 // Boot argument baldur-touch: 0 off, 1 only identify the controller, 2 start with the pointer, 3 start with direct touch (default).
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -31,6 +34,7 @@ extern const uint32_t baldur_touch_fw_len;
 #include "TouchHid.h"
 #include "TouchGesture.h"
 #include "TouchNative.h"
+#include "PenReport.h"
 #include "../BaldurGopDisplay/PanelTurn.h"
 
 extern "C" bool baldur_screen_touch(void) __attribute__((weak_import)), baldur_screen_lit(void) __attribute__((weak_import));   // package/BaldurPlatform/BaldurScreen.cpp
@@ -47,7 +51,8 @@ constexpr uint64_t kCrystalHz = 19200000ull;
 constexpr unsigned kClockDivider = 4u;   // 4.8 MHz
 constexpr unsigned kMaxReloads = 5u;
 
-uint32_t gStarted = 0, gMode = 3;
+uint32_t gStarted = 0, gMode = 3, gPen = 0;
+static_assert(baldur_pen::kFrame == NVT_FRAME_LEN && baldur_pen::kAt == NVT_COORD_BUF_LEN, "where the pen's block is");
 
 struct Region {
     IOMemoryMap *map = nullptr;
@@ -62,6 +67,7 @@ struct Touch {
     pianotouch::NativeRouter router;       // zeroed memory is their initial state
     pianotouch::NativeDelivery delivery;
     pianotouch::NativeOut screenOut;
+    baldur_pen::Tracker pen;
     uint8_t scratch[NVT_TRANSFER_LEN + 16u];
     uint8_t rx[NVT_READ_MAX + 16u];
 };
@@ -183,6 +189,49 @@ bool loadFirmware()
     return true;
 }
 
+void penOn()   // what Android's driver sends for its "pen support" (nvt_support_pen_set): host command 0x7b, 1
+{
+    if (gPen < 3) return;
+    const uint8_t command[2] = {0x7b, 1};
+    const int rc = nvt_write(&gT->chip, gT->chip.event_buf_addr + 0x50u, command, sizeof command);
+    IOLog("BALDUR Touch: pen: the controller was told to look for pens, rc=%d\n", rc);
+}
+
+// Kinds of blocks, never where the pen is: what is written on this screen is nobody's business.
+void penNote(const uint8_t *p, const baldur_pen::Tracker &pen, uint64_t now)
+{
+    static uint8_t kinds[8];
+    static uint32_t known, described, summaries, count[4];
+    static uint64_t since;
+    static uint32_t visits;
+    baldur_pen::Sample s;
+    const baldur_pen::Kind kind = baldur_pen::decode(p, s);
+    ++count[unsigned(kind)];
+    bool isNew = known < sizeof kinds;
+    for (uint32_t i = 0; i < known; ++i) isNew = isNew && kinds[i] != p[0];
+    if (isNew) {
+        kinds[known++] = p[0];
+        uint8_t sum = 0;
+        for (unsigned i = 0; i < baldur_pen::kBlock; ++i) sum = uint8_t(sum + p[i]);
+        IOLog("BALDUR Touch: pen: first block of format %02x, sum %s, last bytes %02x %02x %02x\n", p[0], sum ? "not 0" : "0", p[11], p[12], p[13]);
+    }
+    if (kind == baldur_pen::Kind::Data && pen.visits != visits && described < 10) {
+        visits = pen.visits;
+        ++described;
+        IOLog("BALDUR Touch: pen: here (visit %u), pressure %d distance %d tilt %d,%d buttons %02x battery %u\n", visits, s.pressure, s.distance, s.tiltX, s.tiltY,
+              p[11], p[12]);
+    }
+    if (!since) since = now;
+    if (now - since < 30000 || summaries >= 40) return;
+    since = now;
+    if (summaries < 3 || count[0]) {
+        ++summaries;
+        IOLog("BALDUR Touch: pen: in 30 s %u readings with data, %u without a pen, %u of another format, %u broken; %u visits, %u strokes so far\n", count[0], count[1],
+              count[2], count[3], pen.visits, pen.strokes);
+    }
+    memset(count, 0, sizeof count);
+}
+
 bool checksumOk(const uint8_t *raw)   // bytes 0..63 and their negated sum
 {
     uint8_t sum = 0;
@@ -256,6 +305,7 @@ void worker(void *, wait_result_t)
     IOLog("BALDUR Touch: firmware file %u bytes, parse rc=%d, %u parts\n", baldur_touch_fw_len, parsed, gT->fw.count);
     if (parsed) return quit("firmware file");
     if (!loadFirmware()) return quit("firmware download");
+    penOn();
 
     IOService *platform = IOService::getPlatform();
     if (!platform || !baldur_hid_ensure_ready()) return quit("IOHIDDevice");
@@ -301,6 +351,26 @@ void worker(void *, wait_result_t)
         IOBufferMemoryDescriptor::withCapacity(pianotouch::kScreenReportBytes, kIODirectionOut, false);
     IOLog("BALDUR Touch: pointer %s, touch screen %s, display UUID %s after %u ms\n", hid ? "published" : "failed",
           screen ? "published" : "failed", uuid[0] ? "found" : "missing", waited);
+    // The pen: no touch screen's properties, or IOHIDEventDriver would make one collection event of it instead of a tablet's.
+    IOService *penDevice = nullptr;
+    IOBufferMemoryDescriptor *penReport = nullptr;
+    if (gPen >= 2) {
+        BaldurHidConfig penCfg = {};
+        penCfg.transport = "SPI";
+        penCfg.manufacturer = "Novatek";
+        penCfg.product = "TB323FU Pen";
+        penCfg.vendorId = baldur_pen::kVendorId;
+        penCfg.productId = baldur_pen::kProductId;
+        penCfg.locationId = baldur_pen::kLocationId;
+        penCfg.primaryUsagePage = 0x0du;
+        penCfg.primaryUsage = 0x02u;
+        penCfg.reportDescriptor = baldur_pen::kDescriptor.bytes;
+        penCfg.reportDescriptorLen = baldur_pen::kDescriptor.length;
+        penReport = IOBufferMemoryDescriptor::withCapacity(baldur_pen::kReport, kIODirectionOut, false);
+        if (penReport) penReport->setLength(baldur_pen::kReport), penDevice = baldur_hid_create_device(platform, &penCfg);
+    }
+    if (gPen) IOLog("BALDUR Touch: pen: level %u, %s\n", gPen, gPen < 2 ? "only looking" : penDevice ? "device published" : "device FAILED");
+    baldur_pen::Tracker &pen = gT->pen;
     IOBufferMemoryDescriptor *report = IOBufferMemoryDescriptor::withCapacity(pianotouch::kPointerBytes, kIODirectionOut, false);
     if (!hid || !report || !screenReport) return quit("HID device");
     report->setLength(pianotouch::kPointerBytes);
@@ -321,7 +391,7 @@ void worker(void *, wait_result_t)
 
     uint32_t slotFrames[NVT_MAX_FINGERS + 1] = {};
     uint32_t reports = 0, reportErrors = 0, readErrors = 0, sumErrors = 0, sumGood = 0, touches = 0, reloads = 0, lost = 0, errRun = 0;
-    bool useSum = true, down = false, dark = false;
+    bool useSum = true, down = false, dark = false, palm = false;
     uint64_t lastGoodMs = nowMs(), lastTouchMs = 0;
     uint32_t heldBefore = 0;
     int32_t sentX[NVT_MAX_FINGERS + 1] = {}, sentY[NVT_MAX_FINGERS + 1] = {};
@@ -359,28 +429,44 @@ void worker(void *, wait_result_t)
         memset(slotFrames, 0, sizeof(slotFrames));
         down = false;
     };
+    auto sendPen = [&](const baldur_pen::Reports &out) {
+        for (unsigned r = 0; penDevice && r < out.count; ++r) {
+            memcpy(penReport->getBytesNoCopy(), out.bytes[r], baldur_pen::kReport);
+            const IOReturn rc = baldur_hid_handle_report(penDevice, penReport, 0, 0);
+            ++reports;
+            if (rc != kIOReturnSuccess && ++reportErrors <= 5u) IOLog("BALDUR Touch: pen: report error %#x\n", rc);
+        }
+    };
+    auto penLeaves = [&](uint64_t ms) {
+        baldur_pen::Reports out;
+        pen.leave(ms, turn, out);
+        sendPen(out);
+    };
     IOLog("BALDUR Touch: ready (%s, irq=%u)\n", direct ? "direct touch" : "pointer", rd32(gT->irqPin.va, 4) & 1u);
 
     for (;;) {
         // The buffer always holds the current state and the interrupt is a short pulse, so it is read every time.
-        uint8_t raw[NVT_COORD_BUF_LEN];
+        uint8_t raw[NVT_FRAME_LEN];
         nvt_finger fingers[NVT_MAX_FINGERS];
         unsigned count = 0;
-        const int rc = nvt_read_coords_nt36536(&gT->chip, fingers, &count, raw);
+        const int rc = nvt_read_frame_nt36536(&gT->chip, fingers, &count, raw, gPen ? NVT_FRAME_LEN : NVT_COORD_BUF_LEN);
         const uint64_t now = nowMs();
         lost = !rc && firmwareLost(raw) ? lost + 1u : 0u;
         errRun = rc ? errRun + 1u : 0u;
         if (rc && ++readErrors <= 5u) IOLog("BALDUR Touch: read error %d\n", rc);
         if (lost >= 5u || errRun >= 50u) {
             if (down) release();
+            penLeaves(now);
             if (++reloads > kMaxReloads) return quit("controller keeps failing");
             IOLog("BALDUR Touch: reload %u (%s, first byte %02x)\n", reloads, lost ? "firmware lost" : "read errors", raw[0]);
             if (!startBus() || !identify(false) || !loadFirmware()) IOSleep(1000);
+            else penOn();
             lost = errRun = 0;
             continue;
         }
         if (const uint32_t held = baldur_panel_turn(); held != turn) {   // the tablet was turned round
             if (down) release();
+            penLeaves(now);
             turn = held;
         }
         bool good = !rc && !lost;
@@ -400,10 +486,28 @@ void worker(void *, wait_result_t)
         }
         if (!good) {
             if (down && now - lastGoodMs > 100u) release();
+            if (gPen) {
+                baldur_pen::Reports out;
+                pen.quiet(now, turn, false, out);
+                sendPen(out);
+            }
             IOSleep(4);
             continue;
         }
         lastGoodMs = now;
+        if (gPen) {
+            baldur_pen::Reports out;
+            const bool lit = !baldur_screen_lit || baldur_screen_lit();
+            pen.feed(raw + baldur_pen::kAt, now, turn, lit, out);
+            if (!lit && pen.pressed && penDevice && baldur_screen_touch) (void)baldur_screen_touch();     // lights the screen as a finger does
+            if (penDevice && out.count) {
+                if (baldur_scan_wake) baldur_scan_wake();
+                if (baldur_idle_touched) baldur_idle_touched();
+                if (iceland_gpu_input_boost) iceland_gpu_input_boost(200);
+            }
+            sendPen(out);
+            penNote(raw + baldur_pen::kAt, pen, now);
+        }
         pianotouch::GestureContact contacts[NVT_MAX_FINGERS];
         bool seen[NVT_MAX_FINGERS + 1] = {};
         unsigned n = 0;
@@ -418,6 +522,14 @@ void worker(void *, wait_result_t)
         }
         for (unsigned i = 0; i <= NVT_MAX_FINGERS; ++i)
             if (!seen[i]) slotFrames[i] = 0;
+        // The hand that holds the pen: its touches count neither while the pen is near nor afterwards, until all of them are up.
+        if (n && penDevice && pen.keepsFingersOut(now)) palm = true;
+        else if (!n) palm = false;
+        if (palm) {
+            if (down) release();
+            IOSleep(1);
+            continue;
+        }
         // On a dark screen a touch means nothing to macOS, and one that began there stays so until all fingers are up.
         if (n && baldur_screen_touch && !baldur_screen_touch()) dark = true;
         else if (!n) dark = false;
@@ -497,7 +609,7 @@ void worker(void *, wait_result_t)
             lastTouchMs = now;
         }
         down = n != 0;
-        IOSleep(n ? 1 : now - lastTouchMs < 10000u ? 2 : 4);     // a finger must not wait to be seen
+        IOSleep(n || pen.here ? 1 : now - lastTouchMs < 10000u ? 2 : 4);     // a finger must not wait to be seen
     }
 }
 
@@ -506,6 +618,7 @@ void worker(void *, wait_result_t)
 extern "C" void baldur_touch_start(void)
 {
     (void)PE_parse_boot_argn("baldur-touch", &gMode, sizeof(gMode));
+    (void)PE_parse_boot_argn("baldur-pen", &gPen, sizeof(gPen));
     if (!gMode || __atomic_exchange_n(&gStarted, 1u, __ATOMIC_ACQ_REL)) return;
     thread_t thread = nullptr;
     const kern_return_t kr = kernel_thread_start(worker, nullptr, &thread);

@@ -11,16 +11,19 @@ namespace baldur_panel {
 struct Rotation {
     static constexpr uint32_t kNone = 3;
     uint32_t shown = 0, next = kNone;
+    uint32_t held = kNone;      // the GPU may still write into it: neither drawn into nor shown until it is done
     uint32_t replaced = 0;
 
     void settle(bool taken)
     {
         if (next != kNone && taken) shown = next, next = kNone;
     }
+    bool full() const { return held != kNone && next != kNone && held != shown && held != next; }
     uint32_t spare() const
     {
+        const bool avoid = !full();
         for (uint32_t i = 0;; ++i)
-            if (i != shown && i != next) return i;
+            if (i != shown && i != next && (!avoid || i != held)) return i;
     }
     void hand(uint32_t buffer, bool taken)
     {

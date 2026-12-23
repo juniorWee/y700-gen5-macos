@@ -20,6 +20,7 @@
 //   baldur-audio-effect 0: the sound as it is, 1: corrected for these speakers, 2 (default): music, 3: film (hal/SpeakerEffect.h); also in the menu
 //   baldur-audio-tone  1: after the start half a second of 1 kHz left, then right, at -12 dBFS (on top of the 20 dB)
 //   baldur-audio-fw    firmware partition: 0 the active slot's, 1 modem_a, 2 modem_b
+//   baldur-mic         the microphones: BaldurAudioMic.cpp
 //   baldur-adsp        stop early: 1 after the votes, 2 after the DSP's device tree, 3 DSP running, 4 DSP's audio framework ready
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
@@ -36,6 +37,7 @@
 #include "BaldurAudio.h"
 #include "BaldurAudioBoard.h"
 #include "BaldurAudioFilter.h"
+#include "BaldurAudioMic.h"
 
 extern "C" uint32_t baldur_panel_turn(void);                        // PanelTurn.cpp: 90 or 270
 #include "BaldurAudioReach.h"
@@ -151,7 +153,7 @@ void wake()
 }
 void nap(uint32_t ms)                                               // or until a request comes; shorter while the sensors talk to the DSP
 {
-    ms = baldur_sensors_pace(ms);
+    ms = baldur_mic_pace(baldur_sensors_pace(ms));
     AbsoluteTime until;
     clock_interval_to_deadline(ms, kMillisecondScale, &until);
     IOLockLock(gWaitLock);
@@ -289,6 +291,7 @@ void serviceGlink()
     }
     (void)qcom_glink_poll(g);
     baldur_sensors_service(a->slave);                               // the accelerometer shares this link
+    baldur_mic_link(g, a->channel, a->slave);                       // and the microphones, even this channel
     QcomGlinkChannel *c = a->channel;
     if (g->version_agreed && !a->agreed) {
         a->agreed = true;
@@ -328,6 +331,7 @@ void receive(void *, QcomGlinkChannel *, const uint8_t *data, uint32_t length)
     if (baldur_audio_ar_parse(data, length, &r) == WarBad) return;
     native_audio_stats[2] = native_audio_stats[2] + 1;
     native_audio_stats[12] = static_cast<int32_t>(r.opcode);
+    if (baldur_mic_answer(&r)) return;
     if (a->answerCount == kAnswers) {++a->strays; return;}
     a->answer[(a->answerHead + a->answerCount++) % kAnswers] = r;
 }
@@ -986,6 +990,7 @@ bool prepare()
     c->out_anchor_host = a->anchor;
     c->in_anchor_host = a->anchor;
     c->out_consumed = kNobody;
+    baldur_mic_prepare(c, a->anchor, a->hz);
     c->version = SHENG_AUDIO_VERSION;
     __atomic_store_n(&c->magic, SHENG_AUDIO_MAGIC, __ATOMIC_RELEASE);
     return true;
@@ -1010,6 +1015,7 @@ void serve()
     __atomic_or_fetch(&a->page->state, ShengAudioOutputReady, __ATOMIC_ACQ_REL);
     __atomic_store_n(&a->serving, 1u, __ATOMIC_RELEASE);
     BA_LOG("ready for sound (%s)", a->level == 3 || a->loaded != 3 ? "WITHOUT amplifiers" : "both amplifiers");
+    baldur_mic_serving(true, !(native_audio_stats[11] & 3));
     while (!(a->slave & kFatal)) {
         const uint32_t generation = __atomic_load_n(&a->generation, __ATOMIC_ACQUIRE);
         if (a->quiet) {                                             // macOS goes down: nothing is played any more
@@ -1041,6 +1047,7 @@ void serve()
         }
     }
     __atomic_store_n(&a->serving, 0u, __ATOMIC_RELEASE);
+    baldur_mic_serving(false, false);
     if (a->running) {
         a->why = "the DSP crashed";
         (void)fail();
@@ -1055,6 +1062,7 @@ IOReturn powerEvent(void *, void *, UInt32 type, IOService *, void *, vm_size_t)
         a->quiet = 1;
         wake();
         for (unsigned i = 0; i < 60 && a->powered; ++i) IOSleep(5);
+        baldur_mic_quiet();
         baldur_audio_quiesce();
     }
     return kIOReturnUnsupported;
@@ -1118,6 +1126,7 @@ void run(void *, wait_result_t)
     thread_set_thread_name(current_thread(), "baldur-audio");
     BA_LOG("level %u: stop %u, firmware slot %u, %u dB asked, tone %u; parameter file %u bytes", a->level, a->stop, a->slot, a->quieter, a->tone,
            baldur_audio_acf_len);
+    baldur_mic_look();
     if (a->level == 1) {
         look();
     } else {
@@ -1165,6 +1174,7 @@ extern "C" void baldur_audio_start(void)
     if (s->slot > 2) s->slot = 0;
     s->failed = ~0u;
     a = s;
+    baldur_mic_start(level, wake);
     thread_t t = nullptr;
     if (kernel_thread_start(run, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
     else BA_LOG("no thread");
@@ -1175,6 +1185,7 @@ extern "C" void baldur_audio_quiesce(void)
     if (!a) return;
     a->quiet = 1;
     baldur_audio_amp_reset_low();
+    baldur_mic_quiesce();
 }
 
 // ---- what ShengAudioService.cpp asks for (upstream's names) -------------------------------------------------------------------------
@@ -1187,7 +1198,8 @@ extern "C" const ShengAudioDiag *sheng_audio_diag(void)
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type)
 {
     if (!a || !__atomic_load_n(&a->published, __ATOMIC_ACQUIRE)) return nullptr;
-    IOBufferMemoryDescriptor *m = type == ShengAudioMemoryControl ? a->control : type == ShengAudioMemoryOutput ? a->ring : nullptr;
+    IOBufferMemoryDescriptor *m = type == ShengAudioMemoryControl ? a->control : type == ShengAudioMemoryOutput ? a->ring :
+                                  type == ShengAudioMemoryInput ? baldur_mic_ring() : nullptr;
     if (m) m->retain();
     return m;
 }
@@ -1209,6 +1221,8 @@ extern "C" int sheng_audio_request(uint32_t selector)
         __atomic_or_fetch(&a->want, ShengAudioOutputRunning, __ATOMIC_ACQ_REL);
     } else if (selector == ShengAudioStopOutput) {
         __atomic_and_fetch(&a->want, ~static_cast<uint32_t>(ShengAudioOutputRunning), __ATOMIC_ACQ_REL);
+    } else {
+        baldur_mic_want(selector == ShengAudioStartInput);
     }
     wake();
     return 0;

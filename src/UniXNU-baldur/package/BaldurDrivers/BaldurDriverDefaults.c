@@ -9,13 +9,22 @@ STAND_IN(clock)
 STAND_IN(backlight)
 STAND_IN(platform)
 STAND_IN(usb)
+__attribute__((weak, visibility("hidden"))) void baldur_platform_early(void) { }
+__attribute__((weak, visibility("hidden"))) void baldur_bluetooth_early(void) { }
 STAND_IN(bluetooth)
 STAND_IN(wifi)
 STAND_IN(audio)
 STAND_IN(sensors)
 STAND_IN(dp)
+STAND_IN(haptics)
+STAND_IN(camera)
+STAND_IN(sd)
+STAND_IN(video)
+__attribute__((weak, visibility("hidden"))) bool baldur_sd_shutdown(void) { return true; }
+__attribute__((weak, visibility("hidden"))) _Bool baldur_haptics_click(unsigned kind) { (void)kind; return 0; }
 __attribute__((weak, visibility("hidden"))) _Bool baldur_audio_effect(unsigned which) { (void)which; return 0; }
 __attribute__((weak, visibility("hidden"))) void baldur_dp_early(void) { }
+__attribute__((weak, visibility("hidden"))) void baldur_charge_early(void) { }
 __attribute__((weak, visibility("hidden"))) void baldur_dp_pan_state(int up) { (void)up; }
 __attribute__((weak, visibility("hidden"))) void baldur_dp_pan_receive(const unsigned char *message, unsigned bytes) { (void)message; (void)bytes; }
 __attribute__((weak, visibility("hidden"))) int baldur_dp_pan_next(unsigned message[6]) { (void)message; return 0; }

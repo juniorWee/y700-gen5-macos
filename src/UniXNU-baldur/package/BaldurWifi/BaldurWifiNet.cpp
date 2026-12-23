@@ -39,6 +39,7 @@ extern "C" {
 static_assert(SHENG_WIFI_SCAN_FREQUENCIES == NW_WIFI_SCAN_FREQUENCIES_MAX, "the frequencies a scan request carries");
 
 extern "C" int baldur_kev_post(struct kev_msg *) __asm__("_kev_post_msg");   // the header declares it without C linkage
+extern "C" errno_t ifnet_set_link_quality(ifnet_t, int quality);                // KERNEL_PRIVATE in kpi_interface.h
 
 #define NLOG(format, ...) baldur_wifi_logf(6, "wifi-net: " format, ##__VA_ARGS__)
 #define NWARN(format, ...) baldur_wifi_logf(4, "wifi-net: " format, ##__VA_ARGS__)
@@ -171,6 +172,14 @@ uint32_t gRxFrames, gRxRefused, gRxNoBuffer, gRxChains, gRxLongest;
 int gRxLastError;
 uint32_t gTxFrames, gTxRefused;
 
+// An access point that took us in and then never sent a packet: another one of the same network is tried before it for ten minutes.
+struct Deaf {
+    uint8_t bssid[6];
+    uint64_t untilMs;
+} gDeaf[4];
+uint8_t gJoinedTo[6];
+uint32_t gRxAtJoin, gTxAtJoin, gJoinMhz;                        // gJoinMhz: boot argument baldur-wifi-mhz, for tests: join only there
+
 uint64_t bootMs()
 {
     uint64_t ns = 0;
@@ -223,9 +232,18 @@ void postLink(bool up)
     baldur_wifi_ethernet_link(up);                              // the family sets the interface's flags and posts the stack's own events
 }
 
+// configd's LinkQuality of en0, which apsd and Network.framework go by; the family sets it for wired media only. Good from -75 dBm, where macOS
+// starts to roam, poor down to -82 dBm, minimally viable below. Never 10 (bad): TCP may then give its connections up.
+void setQuality(bool up, int signal)
+{
+    const int quality = !up ? -2 : signal >= 0 ? -1 : signal >= -75 ? 100 : signal >= -82 ? 50 : 20;    // -2: off, -1: unknown
+    if (ifnet_t en0 = baldur_wifi_ethernet_ifnet()) (void)ifnet_set_link_quality(en0, quality);         // does nothing when it is the same
+}
+
 void postLinkDown(bool involuntary, int reason)
 {
     postLink(false);
+    setQuality(false, 0);
     memset(&gAir, 0, sizeof gAir);
     LinkEvent event = {};
     event.down = 1;
@@ -240,6 +258,7 @@ void postLinkDown(bool involuntary, int reason)
 
 void postLinkQuality(int signal)
 {
+    setQuality(true, signal);
     LinkEvent event = {};
     event.rssi = signal;
     event.noise = static_cast<uint16_t>(-95);
@@ -325,6 +344,11 @@ void onJoinDone(int result)
     NLOG("join ended: %d (0 joined, 1 not found, 2 timeout, 3 refused, 4 wrong password, 5 unsupported, 6 failed), %u MHz %d dBm", result,
          status.freq_mhz, status.signal_dbm);
     if (result == NW_RES_OK && ++gConnection == 0) gConnection = 1;
+    if (result == NW_RES_OK) {
+        memcpy(gJoinedTo, status.bssid, sizeof gJoinedTo);
+        gRxAtJoin = gRxFrames;
+        gTxAtJoin = gTxFrames;
+    }
     postLink(result == NW_RES_OK);
     if (waits) postJoinResult();
     if (result != NW_RES_OK) return;
@@ -335,9 +359,12 @@ void onJoinDone(int result)
     postLinkQuality(status.signal_dbm);
 }
 
+void markDeaf();
+
 void onLinkLost(int reason)
 {
     NLOG("link lost: reason %d", reason);
+    if (gRxFrames == gRxAtJoin) markDeaf();
     gJoinResult = kJoinFailed;
     postLinkDown(true, reason);
 }
@@ -657,6 +684,47 @@ bool networkHeld(int index, nw_bss_info &network)
     return true;
 }
 
+void markDeaf()
+{
+    const uint64_t now = bootMs();
+    Deaf *place = &gDeaf[0];
+    for (Deaf &entry : gDeaf) {
+        if (!memcmp(entry.bssid, gJoinedTo, sizeof gJoinedTo)) {
+            place = &entry;
+            break;
+        }
+        if (entry.untilMs < place->untilMs) place = &entry;
+    }
+    memcpy(place->bssid, gJoinedTo, sizeof gJoinedTo);
+    place->untilMs = now + 600000;
+}
+
+bool isDeaf(const uint8_t bssid[6])
+{
+    const uint64_t now = bootMs();
+    for (const Deaf &entry : gDeaf)
+        if (entry.untilMs > now && !memcmp(entry.bssid, bssid, sizeof entry.bssid)) return true;
+    return false;
+}
+
+// The strongest access point of a network that is not deaf. False: leave the choice to the radio, there is no reason to interfere.
+bool choose(const uint8_t *name, size_t length, nw_bss_info &best)
+{
+    bool found = false, interfere = gJoinMhz != 0;
+    for (int i = 0, held = networksHeld(); i < held; ++i) {
+        nw_bss_info network = {};
+        if (!networkHeld(i, network) || network.ssid_len != length || memcmp(network.ssid, name, length)) continue;
+        if (isDeaf(network.bssid)) {
+            interfere = true;
+            continue;
+        }
+        if ((gJoinMhz && network.freq_mhz != gJoinMhz) || (found && network.signal_dbm <= best.signal_dbm)) continue;
+        best = network;
+        found = true;
+    }
+    return found && interfere;
+}
+
 unsigned collectChannels(uint32_t mhz[kChannelMax])
 {
     static const uint16_t known[] = {
@@ -874,6 +942,8 @@ int associate(const Request &rq)
     const uint8_t *bssid = nullptr;
     for (const uint8_t byte : network.bssid)
         if (byte) bssid = network.bssid;
+    nw_bss_info chosen = {};
+    if (!bssid && choose(network.name, network.nameLength, chosen)) bssid = chosen.bssid;
     gJoinResult = kJoinPending;
     gNewJoinLayout = newer;
     gKeyed = keyLength != 0;
@@ -1193,6 +1263,14 @@ void trafficThread(void *, wait_result_t)
         if (status.tx_rate_100kbps) baldur_wifi_ethernet_speed(status.tx_rate_100kbps * 100000ull);
         ++joinedFor;
         if (joinedFor % (joinedFor <= 120 ? 10 : 60) == 0) logTraffic(en0, joinedFor);
+        nw_bss_info other = {};
+        if (joinedFor == 5 && !gJoinMhz && gRxFrames == gRxAtJoin && gTxFrames - gTxAtJoin >= 3) {
+            markDeaf();
+            if (choose(status.ssid, status.ssid_len, other)) {
+                NLOG("nothing heard from %u MHz for 5 s: leaving for %u MHz", status.freq_mhz, other.freq_mhz);
+                disconnect(true, 4);
+            }
+        }
     }
 }
 
@@ -1220,6 +1298,7 @@ extern "C" void baldur_wifi_net_attach(void)
     unsigned sums = 0;
     (void)PE_parse_boot_argn("wifi-hw-csum", &sums, sizeof sums);
     gHardwareSums = sums == 1;
+    (void)PE_parse_boot_argn("baldur-wifi-mhz", &gJoinMhz, sizeof gJoinMhz);
     gCachedScan = thread_call_allocate(cachedScanDone, nullptr);
     gAttached = true;
     baldur_wifi_ethernet_attach(transmit, ioctlRequest, kernelRequest);

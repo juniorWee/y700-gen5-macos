@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* The parts without hardware: pure_host acf FILE (prints the profiles, then tries every single-byte damage), pure_host filter. */
+/* The parts without hardware: pure_host acf FILE (prints the profiles, then tries every single-byte damage), pure_host filter,
+ * pure_host mic (the way of a recording out of the ring). */
 #include "../BaldurAcf.c"
 #include "../BaldurAudioFilter.h"
+#include "../hal/MicrophoneLevel.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -100,8 +102,65 @@ static int filter(void)
     return bad;
 }
 
+#define RING 48000u
+#define MUST(x) do {if (!(x)) {printf("FAILED: %s (line %d)\n", #x, __LINE__); return 1;}} while (0)
+static int mic(void)
+{
+    /* The level control: evenly in dB, both ways, silent at its lower end and when muted. */
+    MUST(fabsf(mic_to_db(0) + 12) < 1e-4f && fabsf(mic_to_db(1) - 36) < 1e-4f && fabsf(mic_to_db(MIC_DEFAULT) - 12) < 1e-4f);
+    MUST(mic_to_db(-5) == mic_to_db(0) && mic_to_db(7) == mic_to_db(1) && mic_to_scalar(-90) == 0 && mic_to_scalar(90) == 1);
+    for (int i = 0; i <= 1000; ++i) MUST(fabsf(mic_to_scalar(mic_to_db((float)i / 1000)) - (float)i / 1000) < 1e-5f);
+    MUST(mic_gain(0, 0) == 0 && mic_gain(1, 1) == 0 && mic_gain(NAN, 0) == 0 && fabsf(mic_gain(MIC_DEFAULT, 0) - 3.981f) < 0.001f);
+    /* What is too loud is bent: never over full scale, never falling, odd, unchanged below -3 dBFS. */
+    float last = -2;
+    for (int i = -80000; i <= 80000; ++i) {
+        const float x = (float)i / 1000, y = mic_soft(x);
+        MUST(y >= last && fabsf(y) <= 1 && y == -mic_soft(-x) && (fabsf(x) > 0.7f || y == x));
+        last = y;
+    }
+    /* The ring: every frame of it carries its own time. Its size is exact, so that a read past the end is caught. */
+    int16_t *ring = malloc(RING * 4);
+    float *out = malloc(4096 * 8);
+    uint32_t seed = 3;
+    long given = 0, silent = 0;
+    for (int round = 0; round < 20000; ++round) {
+        seed = seed * 1664525u + 1013904223u;
+        const uint64_t written = (seed >> 8) % (round & 1 ? 2000u : 400000u), base = round & 2 ? 0x700000000000ull / RING * RING : 0;
+        for (uint32_t i = 0; round % 100 == 0 && i < RING; ++i) {ring[2 * i] = (int16_t)(i % 16001 + 1); ring[2 * i + 1] = (int16_t)-(int)(i % 16001 + 1);}
+        seed = seed * 1664525u + 1013904223u;
+        const uint32_t frames = 1 + (seed >> 8) % 4096;
+        seed = seed * 1664525u + 1013904223u;
+        const uint64_t w = base + written, back = (seed >> 8) % 60000, t = w > back ? w - back : 0;
+        const uint64_t oldest = w > RING - 1024 ? w - (RING - 1024) : 0;
+        float now = 1;
+        const uint32_t missing = mic_read(ring, RING, w, t, out, frames, &now, 1);
+        uint32_t zeros = 0;
+        for (uint32_t i = 0; i < frames; ++i) {
+            const uint64_t at = t + i;
+            const float want = at >= w || at < oldest ? 0 : (float)(at % RING % 16001 + 1) / 32768;
+            MUST(out[2 * i] == want && out[2 * i + 1] == -want);
+            if (want == 0) ++zeros;
+        }
+        MUST(zeros == missing && now == 1);
+        given += frames - missing; silent += missing;
+    }
+    /* A change of the level takes 10 ms, over several short reads, too, and makes no step. */
+    for (uint32_t i = 0; i < RING; ++i) ring[2 * i] = ring[2 * i + 1] = 8000;
+    float now = 0, before = 0;
+    for (int k = 0; k < 20; ++k) {
+        MUST(!mic_read(ring, RING, 40000, 1000 + 64 * (uint64_t)k, out, 64, &now, 1));
+        for (int i = 0; i < 64; ++i) {MUST(out[2 * i] >= before && out[2 * i] - before < 0.002f); before = out[2 * i];}
+    }
+    MUST(now > 0.9f);
+    MUST(mic_read(ring, RING, 40000, 1000, out, 480, &now, 0) == 0 && now == 0);
+    free(ring); free(out);
+    printf("microphone level and ring: %ld frames compared, %ld silent ones: ok\n", given, silent);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "mic")) return mic();
     if (argc > 2 && !strcmp(argv[1], "acf")) return acf(argv[2]);
     if (argc > 1 && !strcmp(argv[1], "filter")) return filter();
     return 2;

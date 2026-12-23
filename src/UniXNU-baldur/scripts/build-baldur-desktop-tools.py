@@ -44,9 +44,12 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     build([SOURCE / 'rotate/baldur-rotated.m'], out / 'bin/baldur-rotated', 'org.baldur.rotated',
           ('Foundation', 'CoreFoundation', 'CoreGraphics', 'IOKit'))
-    build([SOURCE / 'osk' / name for name in ('baldur-osk.m', 'BaldurKeys.m', 'BaldurPinyin.m')], out / 'bin/baldur-osk', 'org.baldur.osk',
+    build([SOURCE / 'osk' / name for name in ('baldur-osk.m', 'BaldurKeys.m', 'BaldurPinyin.m', 'BaldurRoom.m')], out / 'bin/baldur-osk', 'org.baldur.osk',
           ('Foundation', 'CoreFoundation', 'IOKit', 'AppKit', 'ApplicationServices', 'Carbon', 'QuartzCore'),
           (f'-I{SOURCE / "osk"}',), SOURCE / 'osk/entitlements.plist')
+    location = DEVICE / 'package/BaldurLocation/userland'
+    build([location / 'baldur-location.m'], out / 'bin/baldur-location', 'org.baldur.location', ('Foundation', 'CoreLocation'),
+          entitlements=location / 'entitlements.plist')
     contents = out / 'Applications/Y700.app/Contents'
     contents.mkdir(parents=True)
     (contents / 'Info.plist').write_bytes(plistlib.dumps({
@@ -58,6 +61,7 @@ def main():
     agent(out, 'org.baldur.osk', '/private/var/ngpu/bin/baldur-osk')
     agent(out, 'org.baldur.menu', '/Applications/Y700.app/Contents/MacOS/Y700')
     subprocess.run([sys.executable, str(DEVICE / 'package/BaldurBluetooth/userland/build.py'), '--out', str(out)], check=True)
+    subprocess.run([sys.executable, str(DEVICE / 'package/BaldurVideo/userland/build.py'), '--out', str(out)], check=True)
     print('desktop tools:', ', '.join(str(p.relative_to(out)) for p in sorted(out.rglob('*')) if p.is_file()))
 
 

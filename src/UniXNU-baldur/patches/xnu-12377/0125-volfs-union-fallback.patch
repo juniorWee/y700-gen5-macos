@@ -1,0 +1,51 @@
+From: wuyi-levard, through yzddmr6 <46088090+yzddmr6@users.noreply.github.com>
+Subject: [PATCH] vfs: /.vol/<fsid>/<ino> also finds files of the covered volume
+
+SPDX-License-Identifier: APSL-2.0
+
+The root is a union mount; a file of the sealed OS volume below shows the upper volume's fsid. vnode_getfromid() falls through to the
+covered mount already, vfs_getrealpath_with_vp() (paths under /.vol, which Spotlight, FSEvents and Carbon's file references use) did
+not and said ENOENT. The other half of onepluspad-2pro-macos' patch (config_volfs) is in our configuration already.
+
+---
+diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -2702,6 +2702,9 @@ vfs_getrealpath_with_vp(const char * path, char * real
+ 		ino = strtouq(str, &str, 10);
+ 	}
+ 
++#if CONFIG_UNION_MOUNTS
++unionget:
++#endif /* CONFIG_UNION_MOUNTS */
+ 	/* Get the target vnode. */
+ 	if (ino == 2) {
+ 		struct vfs_attr vfsattr;
+@@ -2724,8 +2727,27 @@ vfs_getrealpath_with_vp(const char * path, char * real
+ 		}
+ 	} else {
+ 		error = VFS_VGET(mp, ino, &vp, ctx);
++	}
++#if CONFIG_UNION_MOUNTS
++	if (error == ENOENT && (mp->mnt_flag & MNT_UNION) && mp->mnt_vnodecovered != NULLVP) {
++		/*
++		 * Match vnode_getfromid() (bsd/vfs/vfs_syscalls.c): if the fileid
++		 * is not on a union mount, check the mounted-on volume (needed
++		 * when union-hide-lower=1 reports the upper mount's fsid for files
++		 * on the covered lower root volume).
++		 */
++		struct mount *tmp = mp;
++		mp = vnode_mount(tmp->mnt_vnodecovered);
++		vfs_unbusy(tmp);
++		if (mp != NULL && vfs_busy(mp, LK_NOWAIT) == 0) {
++			goto unionget;
++		}
++	} else {
++		vfs_unbusy(mp);
+ 	}
++#else
+ 	vfs_unbusy(mp);
++#endif /* CONFIG_UNION_MOUNTS */
+ 	if (error) {
+ 		goto out;
+ 	}

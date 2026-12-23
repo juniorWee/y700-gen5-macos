@@ -1,3 +1,5 @@
 Adreno 840 kernel driver from zhangxucheng018/UniXNU-iceland ed9dc17 (package/adreno840, BSD-2-Clause-Patent; same SM8850P).
 Local changes (TB323FU): GPU level table from this tablet's device tree (qcom,gpu-pwrlevels-1, speed bin 0xfc: 1100 and 1000 MHz
 instead of 967 and 539), this tablet's own firmware, baldur-gpu boot argument, software GPU as the way back, log to the kernel log.
+GpuTurnPackets.h, GpuTurnPreamble.h, BaldurGpuTurn.inc (MIT): the 2D engine's commands follow Turnip's r2d_* functions (Mesa, tu_clear_blit.cc, MIT)
+and Mesa's register names; the static state is what NativeMetal's own command writer puts in front of every command buffer (printed by it, MIT).

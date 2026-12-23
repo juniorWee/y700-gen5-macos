@@ -67,4 +67,18 @@
 #define BA_GCC_VOTE_BITS    ((0xfu << 18) | (1u << 26))
 #define BA_GCC_SE4_CBCR     0x183ccu
 #define BA_GCC_SE4_RCG      0x183dcu
+
+/* The microphones: two analogue ones (AMIC1 with bias 1, AMIC4 with bias 4: soc sound node, audio-routing) on a WCD9395 (wcd939x-codec),
+ * whose transmitting half is on SoundWire master 2; hence the LPASS TX macro and TX_CODEC_DMA_TX_3, as in Android. */
+#define BA_PIN_CODEC_RESET  161u            /* wcd939x_reset_active: high, 16 mA, no pull; asleep low */
+#define BA_LPI_PINS_PA      0x07760000ull   /* LPASS pins, 0x1000 each: 0 clock, 1, 2, 14 data */
+#define BA_LPI_PINS_BYTES   0x10000u
+#define BA_VA_MACRO_PA      0x07660000ull
+#define BA_TX_MACRO_PA      0x06ae0000ull
+#define BA_MACRO_BYTES      0x1000u
+#define BA_SOUNDWIRE_PA     0x07630000ull   /* swr2 */
+#define BA_SOUNDWIRE_BYTES  0x10000u
+#define BA_MIC_GAIN         12u             /* the converters' amplification in 1.5 dB steps: Android's "ADC1/ADC3 Volume" */
+#define BA_MIC_DMA_PA       0xac010000ull   /* right behind the speakers' buffer, free for the same reason (iceland uses the same place) */
+#define BA_MIC_DMA_BYTES    0x10000u
 #endif

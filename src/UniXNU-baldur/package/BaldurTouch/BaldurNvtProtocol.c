@@ -374,8 +374,14 @@ int nvt_get_fw_info_nt36536(struct nvt_chip *c, struct nvt_fw_info *info) {
 
 int nvt_read_coords_nt36536(struct nvt_chip *c, struct nvt_finger out[NVT_MAX_FINGERS],
                             unsigned *out_count, uint8_t raw[NVT_COORD_BUF_LEN]) {
+    return nvt_read_frame_nt36536(c, out, out_count, raw, NVT_COORD_BUF_LEN);
+}
+
+int nvt_read_frame_nt36536(struct nvt_chip *c, struct nvt_finger out[NVT_MAX_FINGERS],
+                           unsigned *out_count, uint8_t *raw, size_t length) {
     *out_count = 0;
-    int r = nvt_read(c, c->event_buf_addr, raw, NVT_COORD_BUF_LEN);
+    if (length < NVT_COORD_BUF_LEN || length > NVT_FRAME_LEN) return NVT_ERR_PARAM;
+    int r = nvt_read(c, c->event_buf_addr, raw, length);
     if (r) return r;
     // NT36536 high-resolution coordinate packet (6 bytes per finger, 10 fingers at raw[0..59]),
     // from UniXNU-iceland; the same as tb323fu-linux:

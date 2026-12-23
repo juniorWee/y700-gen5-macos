@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Builds and runs the host tests (no tablet, no kernel): tests/run.sh. SHOW=1 prints the driver's log.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(mktemp -d "${TMPDIR:-/tmp}/baldur-haptics.XXXXXX"); trap 'rm -rf "$out"' EXIT
+for h in IOKit/IOLib.h IOKit/IOMessage.h IOKit/IOPlatformExpert.h IOKit/IOService.h IOKit/pwr_mgt/RootDomain.h kern/clock.h kern/thread.h \
+         libkern/c++/OSDictionary.h libkern/c++/OSNumber.h mach/kmod.h pexpert/pexpert.h; do
+    mkdir -p "$out/kernel/$(dirname $h)"; echo '#include "mock_kernel.h"' > "$out/kernel/$h"
+done
+sanitize=${SANITIZE-address,undefined}
+clang++ -std=c++20 -O1 -g ${sanitize:+-fsanitize=$sanitize -fno-sanitize-recover=all} -Wall -Wextra -Wno-unused-parameter -I"$out/kernel" -I"$here" \
+    -o "$out/haptics" "$here/haptics_host.cpp"
+"$out/haptics"

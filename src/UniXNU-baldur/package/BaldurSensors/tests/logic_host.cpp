@@ -3,7 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <vector>
+#include "../BaldurLightLogic.h"
 #include "../BaldurSensorsFlow.h"
 #include "../BaldurSensorsHub.h"
 #include "../BaldurSensorsSmmu.h"
@@ -213,6 +215,118 @@ static void client()
     CHECK(hub.state() == Hub::GaveUp);
 }
 
+// ---- the light sensor: speaks when something changes ----
+static std::vector<uint8_t> lux(float v)
+{
+    const float both[2] = {v, 4711};                                            // lux, and the raw count that comes with it
+    uint8_t b[32];
+    SpbOut o;
+    spb_out(&o, b, sizeof b);
+    spb_put_bytes(&o, 1, both, sizeof both);
+    spb_put_varint(&o, 2, 3);
+    return {b, b + spb_done(&o)};
+}
+static void light()
+{
+    SscSuid to = {};
+    bool ten = false;
+    uint64_t ms = 1000;
+    hub = {};
+    sent.clear();
+    sendWorks = true;
+    seen = 0;
+    hub.begin(&kOps, 5, &kLightSensor);
+    hub.service(true);
+    hub.tick(ms, true);
+    CHECK(sent.size() == 1 && asked(sent[0], &to, &ten) == SSC_MSG_SUID_REQ);
+    CHECK(std::string(sent[0].begin(), sent[0].end()).find("ambient_light") != std::string::npos);
+    answer(0, ms);
+    event(ssc_suid_lookup, SSC_MSG_SUID_EVENT, list(true), ms);
+    hub.tick(ms, true);
+    CHECK(sent.size() == 2 && asked(sent[1], &to, &ten) == SSC_MSG_ON_CHANGE_CONFIG && ssc_suid_equal(&to, &kAccel));
+    answer(0, ms);
+    hub.tick(ms += 4100, true);                                                 // not even the first value: off, then asked for by a rate
+    hub.tick(ms += 1000, true);
+    CHECK(sent.size() == 3 && asked(sent[2], &to, &ten) == SSC_MSG_DISABLE_REQ);
+    answer(0, ms);
+    hub.tick(ms, true);
+    CHECK(sent.size() == 4 && asked(sent[3], &to, &ten) == SSC_MSG_SENSOR_CONFIG);
+    answer(0, ms);
+    hub.tick(ms += 4100, true);
+    hub.tick(ms += 2000, true);
+    answer(0, ms);
+    hub.tick(ms, true);
+    CHECK(sent.size() == 6 && asked(sent[5], &to, &ten) == SSC_MSG_ON_CHANGE_CONFIG);
+    answer(0, ms);
+    event(kAccel, SSC_MSG_SENSOR_EVENT, lux(123.4567f), ms);
+    CHECK(seen == 1 && last.x == 123457 && last.y == 4711000 && !last.z);
+    for (int i = 0; i < 4000; ++i) hub.tick(ms += 250, true);                   // a quarter of an hour of the same light
+    CHECK(hub.streaming() && sent.size() == 6);
+    hub.tick(ms, false);
+    CHECK(sent.size() == 7 && asked(sent[6], &to, &ten) == SSC_MSG_DISABLE_REQ);
+    answer(0, ms);
+    hub.tick(ms += 1000, true);                                                 // lit again: the value may come before the answer, and only once
+    CHECK(sent.size() == 8 && asked(sent[7], &to, &ten) == SSC_MSG_ON_CHANGE_CONFIG);
+    event(kAccel, SSC_MSG_SENSOR_EVENT, lux(50), ms);
+    CHECK(seen == 2 && last.x == 50000 && hub.alive() && !hub.streaming());
+    answer(0, ms);
+    for (int i = 0; i < 100; ++i) hub.tick(ms += 250, true);
+    CHECK(hub.streaming() && hub.alive() && sent.size() == 8);
+    hub.service(false);
+    CHECK(!hub.alive());
+}
+
+static void lightUse()
+{
+    using namespace baldur_light;
+    Teller t;
+    CHECK(t.due(10, 5000) && !t.due(10, 5100) && !t.due(11, 5099) && t.due(11, 5100) && !t.due(11, 7099) && t.due(11, 7100));
+    t.forget();
+    CHECK(t.due(11, 7101));
+    CHECK(curve(0) == 8000 && curve(10) == 19000 && curve(100) == 100000 && curve(999999) == 552000);
+    for (uint32_t i = 1; i < 6000; ++i) CHECK(curve(i) >= curve(i - 1));
+
+    Loop loop;
+    uint64_t ms = 10000;
+    uint32_t screen = 100000, light = 100;
+    const auto run = [&](uint32_t time) {                                       // as BaldurLight.cpp: the backlight rounds
+        unsigned writes = 0;
+        for (const uint64_t until = ms + time; ms < until; ms += 30) {
+            const uint32_t next = loop.step(light, screen, ms);
+            if (!next) continue;
+            CHECK(next >= kDarkest && next <= kBrightest && next <= screen * 21 / 20 + 700 && next + 700 >= screen * 19 / 20);
+            screen = next / 170 * 170;
+            if (screen < kDarkest) screen = kDarkest;
+            loop.set(screen);
+            ++writes;
+        }
+        return writes;
+    };
+    CHECK(!run(10000));                                                         // already right
+    light = 115;
+    CHECK(!run(10000));                                                         // hardly different
+    light = 2000;
+    CHECK(!run(1900) && run(4000) && screen > 339000 && screen <= 340000);
+    CHECK(!run(60000));
+    light = 5;
+    run(2000);
+    light = 2000;                                                               // a hand went by
+    CHECK(!run(20000));
+    screen = 170000;                                                            // the user: half as bright, please
+    CHECK(!run(20000) && screen == 170000 && loop.wishes == 1 && loop.bend() == 512);
+    light = 100;
+    run(10000);
+    CHECK(screen > 49000 && screen <= 50000 && loop.wishes == 1);               // and so it is in the evening too
+    light = 0;
+    run(10000);
+    CHECK(screen == kDarkest);
+    loop.pause();                                                               // dark for a while; macOS has set something meanwhile
+    screen = 400000;
+    light = 100;
+    run(10000);
+    CHECK(screen > 49000 && screen <= 50000 && loop.wishes == 1);
+}
+
 // ---- the SMMU ----
 struct Model {
     mutable std::vector<uint32_t> word = std::vector<uint32_t>(kSmmuBytes / 4);
@@ -310,6 +424,7 @@ static void flow()
     f.answer();
     auto plain = packet(QCOM_QRTR_DATA, 0), hello = packet(QCOM_QRTR_HELLO, 1), asks = packet(QCOM_QRTR_DATA, 1);
     CHECK(!f.take(plain.data(), 36) && !f.take(hello.data(), 36) && !f.take(asks.data(), 31) && !f.owed() && confirmations.empty());
+    CHECK(Flow::toPort(asks.data(), 36) == 0x4e01 && !Flow::toPort(asks.data(), 31));
     CHECK(f.take(asks.data(), 36) && f.owed() && asks == plain);                // the request is gone, nothing else has changed
     linkTakes = false;
     f.answer();
@@ -326,6 +441,8 @@ int main()
     flow();
     turn();
     client();
+    light();
+    lightUse();
     smmu();
     printf("logic: %d checks passed\n", checks);
 }

@@ -70,9 +70,11 @@ def kernel() -> None:
         (c, SOURCE / "BaldurAudioAmp.c"),
         (c, SOURCE / "BaldurAudioFirmware.c"),
         (c, SOURCE / "BaldurAudioReach.c"),
+        (c, SOURCE / "BaldurAudioMicHw.c"),
         (c, output / "BaldurAudioParameters.c"),
         (cxx, SOURCE / "BaldurAudioI2c.cpp"),
         (cxx, SOURCE / "BaldurAudioPas.cpp"),
+        (cxx, SOURCE / "BaldurAudioMic.cpp"),
         (cxx, SOURCE / "BaldurAudio.cpp"),
         (cxx, SOURCE / SERVICE),
     ):

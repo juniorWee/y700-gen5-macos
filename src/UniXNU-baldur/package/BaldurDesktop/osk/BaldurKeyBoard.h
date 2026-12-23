@@ -12,7 +12,7 @@
 typedef enum {
     OskText, OskNine, OskSpace, OskReturn, OskDelete, OskArrow, OskEscape, OskTab, OskCopy, OskPaste,      // these send something
     OskModifier,                                                                                         // code: an OskMod
-    OskPage, OskGlobe, OskLayout, OskDismiss, OskSplit, OskChoose, OskRetype, OskMore,                        // these change the keyboard
+    OskPage, OskGlobe, OskLayout, OskFloat, OskDismiss, OskSplit, OskChoose, OskRetype, OskMore,              // these change the keyboard
     OskCandidates, OskList,                                                                              // areas that scroll
 } OskKind;
 typedef enum { OskShift, OskControl, OskOption, OskCommand, OskMods } OskMod;
@@ -26,17 +26,20 @@ typedef struct {
     uint16_t code;                  // OskNine: the digit; OskModifier: OskMod; OskPage: OskPageName; else the virtual key code
     const char *label, *flick;      // flick: the small symbol, typed by a swipe down on the key
 } OskKey;
-typedef struct { bool chinese, nine, composing; OskPageName page; } OskMode;
+typedef struct { bool chinese, nine, composing; OskPageName page; bool floating; } OskMode;     // floating: 26 keys, as a block
 typedef struct {
     OskKey key[64];
     int count, keys;                // the first keys are the keys; the row above comes last, because it changes while fingers are down
     double width, height;
-    OskRect grip;                   // the nine-key block can be moved by it
+    OskRect grip;                   // the middle of it: a block (nine keys, or floating) is moved by the strip at its lower edge, which also has
+                                    // a corner at each end that changes its size; docked, it is in the row above the keys and changes the height
+    bool block;
 } OskBoard;
+typedef enum { OskNoHandle, OskMoves, OskHeight, OskLeftCorner, OskRightCorner } OskHandle;
 
-enum { OskMargin = 6, OskGap = 9, OskLineGap = 8, OskLine = 66, OskBar = 56, OskBottom = 7, OskGripRoom = 12, OskNineWidth = 520 };
+enum { OskMargin = 6, OskGap = 9, OskLineGap = 8, OskLine = 66, OskBar = 56, OskBottom = 7, OskGripRoom = 22, OskCorner = 64, OskNineWidth = 520, OskFloatWidth = 760 };
 
-static inline double osk_height(bool nine) { return OskBar + 4 * OskLine - OskLineGap + OskBottom + (nine ? OskGripRoom : 0); }
+static inline double osk_height(bool block) { return OskBar + 4 * OskLine - OskLineGap + OskBottom + (block ? OskGripRoom : 0); }
 
 static inline void osk_put(OskBoard *b, double x, double line, double w, double lines, uint8_t kind, uint16_t code, const char *label, const char *flick) {
     b->key[b->count++] = (OskKey){{x, OskBar + line * OskLine, w, lines * OskLine - OskLineGap}, kind, false, code, label, flick};
@@ -64,21 +67,26 @@ static inline void osk_bar(OskBoard *b, OskMode m) {
         OSK_BAR(right - 54, 54, OskMore, 0, NULL);
         return;
     }
-    const double w = m.nine ? (right - left) / 11 : fmin(62, (right - left) / 12.8);
+    const bool few = m.nine || (!m.floating && b->width < 1000);    // no room for all; the space bar moves the cursor up and down as well
+    const double w = m.nine ? (right - left) / 11 : fmin(62, (right - left) / 13.5);
     double x = left;
     const struct { uint8_t kind; uint16_t code; const char *label; } first[] = {{OskEscape, 0x35, "esc"}, {OskTab, 0x30, NULL},
         {OskModifier, OskControl, NULL}, {OskModifier, OskOption, NULL}, {OskModifier, OskCommand, NULL}, {OskCopy, 0x08, NULL}, {OskPaste, 0x09, NULL}};
     for (int i = 0; i < 7; ++i, x += w) OSK_BAR(x, w, first[i].kind, first[i].code, first[i].label);
     static const uint16_t arrow[] = {0x7b, 0x7d, 0x7e, 0x7c};       // left, down, up, right
-    x = m.nine ? x : right - 5.4 * w;
+    const double free = x;
+    x = m.nine ? x : right - (few ? 4.4 : 6.4) * w;
+    if (!b->block && x - free > 60) b->grip = (OskRect){fmax(free + 6, b->width / 2 - 80), 0, 0, OskBar - OskLineGap / 2};
+    if (b->grip.w == 0 && b->grip.h > 0) b->grip.w = fmin(x - 6 - b->grip.x, 160);
     for (int i = 0; i < 4; ++i) {
-        if (m.nine && (i == 1 || i == 2)) continue;         // no room; the space bar moves the cursor as well
+        if (few && (i == 1 || i == 2)) continue;
         OSK_BAR(x, w, OskArrow, arrow[i], NULL);
         x += w;
     }
     if (m.nine) OSK_BAR(right - 2 * w, w, OskLayout, 0, NULL);
-    else OSK_BAR(right - w, w, OskLayout, 0, NULL);
+    else OSK_BAR(right - 2 * w, w, OskFloat, 0, NULL);
     if (m.nine) OSK_BAR(right - w, w, OskDismiss, 0, NULL);
+    else OSK_BAR(right - w, w, OskLayout, 0, NULL);
 #undef OSK_BAR
 }
 
@@ -107,11 +115,13 @@ static inline void osk_nine(OskBoard *b, OskMode m) {
         osk_put(b, x1 + w + OskGap, 3, w * 1.3, 1, OskSpace, 0x31, NULL, NULL);
         osk_put(b, x1 + 2 * w + 2 * OskGap + w * 0.3, 3, w * 0.7, 1, OskGlobe, 0, "中/英", NULL);
     }
-    b->grip = (OskRect){b->width / 2 - 60, b->height - OskGripRoom - 5, 120, OskGripRoom + 5};
 }
 
-static inline void osk_layout(OskBoard *b, OskMode m, double width) {
-    *b = (OskBoard){.width = m.nine ? OskNineWidth : width, .height = osk_height(m.nine)};
+static inline void osk_layout(OskBoard *b, OskMode m, double width) {       // width: of a docked one; a block has its own
+    const bool block = m.nine || m.floating;
+    if (block) width = m.nine ? OskNineWidth : OskFloatWidth;
+    *b = (OskBoard){.width = width, .height = osk_height(block), .block = block};
+    if (block) b->grip = (OskRect){OskCorner, b->height - OskGripRoom, width - 2 * OskCorner, OskGripRoom};
     if (m.nine) {
         osk_nine(b, m);
         b->keys = b->count;
@@ -156,12 +166,18 @@ static inline double osk_outside(OskRect r, double x, double y) {       // how f
     const double dx = fmax(fmax(r.x - x, x - r.x - r.w), 0), dy = fmax(fmax(r.y - y, y - r.y - r.h), 0);
     return hypot(dx, dy);
 }
+static inline OskHandle osk_handle(const OskBoard *b, double x, double y) {
+    if (x < 0 || y < 0 || x >= b->width || y >= b->height) return OskNoHandle;
+    if (!b->block) return b->grip.w > 0 && !osk_outside(b->grip, x, y) ? OskHeight : OskNoHandle;
+    if (y <= b->height - OskGripRoom) return OskNoHandle;
+    return x < OskCorner ? OskLeftCorner : x > b->width - OskCorner ? OskRightCorner : OskMoves;
+}
 // The nearest key: the gaps belong to their neighbours, so that no tap falls between two. Bar and keys do not mix.
 static inline int osk_key_at(const OskBoard *b, double x, double y) {
     int best = -1;
     double least = 60;
     if (x < 0 || y < 0 || x >= b->width || y >= b->height) return -1;
-    if (b->grip.w > 0 && !osk_outside(b->grip, x, y) && y > b->height - OskGripRoom) return -1;
+    if (osk_handle(b, x, y)) return -1;
     for (int i = 0; i < b->count; ++i) {
         const double away = b->key[i].bar == (y < OskBar - OskLineGap / 2) ? osk_outside(b->key[i].r, x, y) : 1e9;
         if (away < least) least = away, best = i;

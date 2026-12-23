@@ -48,17 +48,18 @@ static void expect(const char *what) {
 }
 
 int main(void) {
-    const double widths[] = {1214.5, 760};           // landscape and portrait, in iPad points
-    for (int size = 0; size < 2; ++size)
-        for (int way = 0; way < 24; ++way) {
-            const OskMode m = {way & 1, (way & 1) && (way & 2), way & 4, (OskPageName)(way / 8)};
+    const double widths[] = {1214.5, 760, 2024, 1056, 1267, 661};       // landscape and portrait, in iPad points; made as small, as large as possible
+    for (int size = 0; size < 6; ++size)
+        for (int way = 0; way < 48; ++way) {
+            const OskMode m = {way & 1, (way & 1) && (way & 2), way & 4, (OskPageName)(way / 8 % 3), way >= 24 && !((way & 1) && (way & 2))};
             osk_layout(&b, m, widths[size]);
             assert(b.count <= 64);
             for (int i = 0; i < b.count; ++i) {
                 const OskRect r = b.key[i].r;
                 assert(r.x >= OskMargin - 0.01 && r.x + r.w <= b.width - OskMargin + 0.01 && r.y >= 0 && r.y + r.h <= b.height && r.w > 20);
                 assert(b.key[i].bar == (i >= b.keys));
-                assert(osk_key_at(&b, r.x + r.w / 2, r.y + r.h / 2) == i);
+                assert(osk_key_at(&b, r.x + r.w / 2, r.y + r.h / 2) == i && !osk_handle(&b, r.x + r.w / 2, r.y + r.h / 2));
+                assert(!osk_handle(&b, r.x + 1, r.y + r.h - 1) && !osk_handle(&b, r.x + r.w - 1, r.y + 1));
                 for (int j = 0; j < i; ++j) {       // none on top of another
                     const OskRect o = b.key[j].r;
                     assert(r.x >= o.x + o.w - 0.01 || o.x >= r.x + r.w - 0.01 || r.y >= o.y + o.h - 0.01 || o.y >= r.y + r.h - 0.01);
@@ -66,6 +67,13 @@ int main(void) {
             }
             for (double y = OskBar; y < b.height - OskGripRoom; y += 3.7)
                 for (double x = 0; x < b.width; x += 3.3) assert(osk_key_at(&b, x, y) >= 0);        // no holes
+            if (b.block) {
+                assert(osk_handle(&b, 8, b.height - 8) == OskLeftCorner && osk_handle(&b, b.width - 8, b.height - 8) == OskRightCorner && osk_handle(&b, b.width / 2, b.height - 8) == OskMoves);
+                assert(b.grip.x > 0 && b.grip.y + b.grip.h <= b.height);
+            } else if (!m.composing) {
+                assert(b.grip.w >= 70 && osk_handle(&b, b.grip.x + b.grip.w / 2, 20) == OskHeight && osk_key_at(&b, b.grip.x + b.grip.w / 2, 20) < 0);
+                assert(!osk_handle(&b, b.width / 2, OskBar + 30));
+            } else assert(b.grip.w == 0);
             OskMode other = m;
             other.composing = !m.composing;
             OskBoard c;
@@ -74,16 +82,16 @@ int main(void) {
             for (int i = 0; i < b.keys; ++i) assert(!memcmp(&c.key[i], &b.key[i], sizeof(OskKey)));     // same number, same key
         }
     const double mm = 25.4 / 163;
-    osk_layout(&b, (OskMode){false, false, false, OskLetters}, widths[0]);
+    osk_layout(&b, (OskMode){false, false, false, OskLetters, false}, widths[0]);
     const OskRect q = b.key[letter("q")].r;
     printf("26 keys: a letter is %.1f x %.1f mm, gaps %.1f and %.1f mm; the keyboard is %.0f x %.1f mm, %.1f %% of the screen's height\n", q.w * mm, q.h * mm,
            OskGap * mm, OskLineGap * mm, b.width * mm, b.height * mm, b.height * mm / 118.5 * 100);
-    osk_layout(&b, (OskMode){true, true, false, OskLetters}, widths[0]);
+    osk_layout(&b, (OskMode){true, true, false, OskLetters, false}, widths[0]);
     const OskRect n = b.key[find(OskNine, 5, NULL)].r;
     printf(" 9 keys: a key is %.1f x %.1f mm; the block is %.0f x %.1f mm\n", n.w * mm, n.h * mm, b.width * mm, b.height * mm);
     assert(q.w * mm > 9 && q.h * mm > 8.5 && b.height * mm / 118.5 < 0.45);
 
-    osk_layout(&b, (OskMode){false, false, false, OskLetters}, widths[0]);
+    osk_layout(&b, (OskMode){false, false, false, OskLetters, false}, widths[0]);
     const int a = letter("a"), Q = letter("q"), w = letter("w"), shift = find(OskModifier, OskShift, NULL), cmd = find(OskModifier, OskCommand, NULL), ctrl = find(OskModifier, OskControl, NULL);
     down(0, a); expect(""); up(0); expect("a0 ");                                                    // typed when the finger leaves
     down(0, a); down(1, Q); expect("a0 "); up(0); expect(""); up(1); expect("q0 ");                 // rolled over: the order of the presses

@@ -45,9 +45,9 @@ inline void wr(volatile uint32_t *base, uint32_t offset, uint32_t value)
 
 volatile uint32_t *pinRegisters(unsigned pin)
 {
-    static volatile uint32_t *known[8];
-    static unsigned number[8];
-    for (unsigned i = 0; i < 8; ++i) {
+    static volatile uint32_t *known[9];
+    static unsigned number[9];
+    for (unsigned i = 0; i < 9; ++i) {
         if (known[i] && number[i] == pin) return known[i];
         if (known[i]) continue;
         number[i] = pin;

@@ -1,0 +1,11 @@
+The pen (PenReport.h and its place in BaldurTouch.cpp), licence BSD-2-Clause-Patent:
+
+- lenzhang/UniXNU-xiaomipad8pro 751a0a12a616, StylusHid.h (BSD-2-Clause-Patent), as yzddmr6/onepluspad-2pro-macos and MiaM1ku/Y700-5th-Gen-macOS use it:
+  the shape of the report descriptor (one Pen collection, one Stylus, five switches, pressure, tilt) and the vendor and product number. Written anew:
+  0..32767 instead of the sensor's range, the tilt turned with the picture, no "Eraser" switch (it would press the middle mouse button), and all
+  that happens between two blocks (lift, eraser, a controller that stopped looking, the hand's touches).
+- joonhoekim/tb323fu-linux 26d6c9172850, kernel/patches 0025, 0053, 0142, 0143, 0145 and issue 16 (GPL-2.0): facts only.
+- Apple IOHIDFamily, IOHIDEventDriver.cpp and IOHIDEventService.cpp as published: read to see what becomes of a pen's report; no code.
+- This tablet's Android: "novatek,pen-support" in the device tree, host command 0x7b in nvt_36xxx.ko. Nothing of it is included.
+
+The sources of the rest of this folder are named at the top of its files.

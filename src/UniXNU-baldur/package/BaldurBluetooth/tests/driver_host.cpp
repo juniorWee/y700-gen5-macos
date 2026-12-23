@@ -19,6 +19,7 @@
 using namespace baldurbt;
 using namespace sim;
 extern "C" void baldur_bluetooth_start(void);
+extern "C" void baldur_bluetooth_early(void);
 
 static std::atomic<int> failures;
 #define CHECK(c) do { if (!(c)) { if (++failures <= 6) std::printf("  FAIL %s:%d: %s\n", __FILE_NAME__, __LINE__, #c); } } while (0)
@@ -36,7 +37,8 @@ static int gPowerRc, gIrqRc;
 static unsigned gPowerGets, gFlushes, gDumps;
 static void (*gIrqHandler)(void *);
 static void *gIrqContext;
-static std::atomic<unsigned> gIrqs, gThreadCount;
+static std::atomic<unsigned> gIrqs, gThreadCount, gSleeps;
+static unsigned gSleepUs;   // real time of an IOSleep, for a test that has to act while the driver waits
 
 struct fk_thread {
   void *event = nullptr;
@@ -97,8 +99,10 @@ void IOLog(const char *format, ...)
 void IODelay(unsigned us) { pass(uint64_t(us) * 1000); }
 void IOSleep(unsigned ms)
 {
+  ++gSleeps;
   pass(uint64_t(ms) * 1100000);
-  sched_yield();
+  if (gSleepUs) usleep(gSleepUs);
+  else sched_yield();
 }
 boolean_t PE_parse_boot_argn(const char *name, void *out, int size)
 {
@@ -959,6 +963,51 @@ static void restarts()
   while (fk_now_ns() < until) usleep(1000);
   CHECK(!logged("nobody has opened"));
 }
+// The early half: before launchd is there macOS has the address and the serial device, and nothing has touched the hardware. A daemon that
+// opens the device waits in the kernel until the controller is up, and none is ended.
+static void early()
+{
+  gProcs.clear();
+  gHaveRadioNode = true;
+  gSleepUs = 500;
+  echo(gBoard->chip);
+  baldur_bluetooth_early();
+  baldur_bluetooth_early();
+  CHECK(waitLogged("neither bluetoothd nor BlueTool runs yet"));
+  CHECK(gDevice && gServices.size() == 1 && gChosen.properties["mac-address-bluetooth0"].bytes.size() == 6);
+  spawn(169, "bluetoothd");
+  std::atomic<int> opened{-1};
+  Client c;
+  c.process = {169, "bluetoothd", 0};
+  std::thread first([&] { opened = c.open(); });
+  const unsigned sleeps = gSleeps;
+  while (gSleeps < sleeps + 20) usleep(100);
+  CHECK(opened == -1 && !gVa[0] && !gPowerGets && gBoard->writes == 0 && gBoard->powerOns == 0 && !gDumps && gThreadCount == 1);
+  baldur_bluetooth_start();
+  first.join();
+  gSleepUs = 0;
+  CHECK(opened == 0 && gThreadCount == 1 && gPowerGets == 1);
+  talk(c, 10, 6);
+  CHECK(c.close() == 0 && killed().empty());
+}
+// The early half alone: after five minutes the device says that there is no controller.
+static void earlyAlone()
+{
+  gProcs.clear();
+  baldur_bluetooth_early();
+  CHECK(waitLogged("nobody started the controller in 300 s"));
+  int boot = -1;
+  while (sysctl("qbt_boot", &boot)) usleep(100);
+  CHECK(boot == ENXIO && !gVa[0] && !gPowerGets && gBoard->writes == 0);
+}
+static void earlyLookOnly()
+{
+  gArgs["baldur-bt"] = 1;
+  baldur_bluetooth_early();
+  usleep(20000);
+  CHECK(!gThreadCount && gLog.empty());
+  lookOnly(false);
+}
 // One that starts while the controller does has seen the right description and is left alone. Nobody opens the device: the log says so, once.
 static void nobodyComes()
 {
@@ -1062,6 +1111,9 @@ int main(int argc, char **argv)
     {"raw", raw},
     {"arguments", arguments},
     {"restarts", restarts},
+    {"early", early},
+    {"early-alone", earlyAlone},
+    {"early-look", earlyLookOnly},
     {"nobody-comes", nobodyComes},
   };
   int bad = 0;

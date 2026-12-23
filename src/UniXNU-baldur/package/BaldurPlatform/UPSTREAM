@@ -4,6 +4,7 @@ Licence: BSD-2-Clause-Patent (acm/LICENSE for acm/). What it is made from:
 - zhangxucheng018/UniXNU-iceland ed9dc17c91cf, package/power (BSD-2-Clause-Patent, OnePlus Pad 3 Pro, the same SM8850P):
   - IcelandBatteryProbe.cpp -> BaldurBattery.cpp (the battery manager's requests) and BaldurSmartBattery.cpp (the published services).
     Removed: everything that sets something (charge current, 9 V / 27 W contract, SuperVOOC, OEM properties) and its telemetry properties.
+    What baldur-charge=2 sets (BaldurCharge.h) is new and only the charge limit.
     New: one request at a time with a timeout, a refused or unanswered property does not stop the others, no charge is invented before the
     first reading, the thermal level forgets the temperature when the SOCCP falls silent.
   - IcelandButtonsProbe.cpp -> BaldurButtons.cpp (observer channel of the power-on block, 420 ms power press). Different here: resin is
@@ -11,7 +12,8 @@ Licence: BSD-2-Clause-Patent (acm/LICENSE for acm/). What it is made from:
     PMIC writes and the one line all peripherals of that bus share), HID device from package/BaldurTouch.
   - IcelandPlatformPower.cpp -> BaldurPowerOff.cpp (idea and PSCI numbers only, written anew): it goes in front of BootReset.c's hook instead
     of replacing it, forces a step only after its limit (60 / 120 / 10 s) instead of after 10 to 12 s, and needs no kernel patch.
-  - IcelandSysCfg.cpp -> BaldurSysCfg.cpp, IcelandThermalLevel.cpp -> BaldurThermalLevel.cpp (without Low Power Mode and the GPU's sensor).
+  - IcelandSysCfg.cpp -> BaldurSysCfg.cpp, IcelandThermalLevel.cpp -> BaldurThermalLevel.cpp (without the GPU's sensor;
+    Low Power Mode reaches package/BaldurPower's CPU driver and the GPU driver through iceland_pm_lpm).
 - The same repository, package/acm (BSD-2-Clause-Patent) -> acm/: MinimalAppleACMAbi.h and LICENSE unchanged. Changed, each place marked
   "baldur" in the source: a context's 16 bytes and the seeds of data types 13 and 14 are random (upstream: a fixed text and a counter), the
   audit in the log and the IORegistry stops before those 16 bytes, an out-of-line answer reports its size, the framework's locking for user
@@ -21,6 +23,10 @@ Licence: BSD-2-Clause-Patent (acm/LICENSE for acm/). What it is made from:
 - ixame/wuji a265cd91e8c7, package/WujiSoccp.cpp and ShengBattmgr.c (BSD-2-Clause-Patent, Legion Y700 TB324ZC, the same SM8850P): attaching to
   the SOCCP that the boot loader started (SMP2P item, ping, then GLINK from the indices found) and what its battery manager answered there.
 - UniXNU/UniXNU-sheng 358df514adf2 through package/BaldurQcom: GLINK, SMEM and SMP2P.
+- yzddmr6/onepluspad-2pro-macos f28ed30f854d, drivers/soc/power/AppleSMCBridge.cpp and SmcChargeLimit.h (BSD-2-Clause-Patent) -> SmcKeys.h and
+  BaldurSmc.cpp: the SMC key CHLS that powerd writes, checked against the powerd of macOS 27.2. Changed: the limit goes to our battery thread,
+  54 % and less is refused, the classes are made late.
+- counhopig/xiaomipad-8pro-macos-linux: the fact that a Mac held at its limit reports NotChargingReason bit 24.
 - Linux drivers/spmi/spmi-pmic-arb.c, drivers/hwspinlock/qcom_hwspinlock.c, drivers/mailbox/qcom-ipcc.c, drivers/rpmsg/qcom_glink_smem.c,
   drivers/power/supply/qcom_battmgr.c (GPL-2.0) and joonhoekim/tb323fu-linux 26d6c9172850 (this tablet): facts only, no code.
 - Read from this tablet under Android: the live device tree, the message layouts and property numbers in qti_battery_charger.ko, and the

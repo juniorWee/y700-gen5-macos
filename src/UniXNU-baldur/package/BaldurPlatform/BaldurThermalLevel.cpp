@@ -4,8 +4,9 @@
 //   1. AppleSMCSensorDispatcher with the key 'mTPL' (0 nominal, 1 moderate, 2 heavy, 3 trapping): thermalmonitord turns it into
 //      com.apple.system.thermalpressurelevel. Only clients with Apple's entitlement get in. Boot argument icethermal=0: off.
 //   2. The power domain's Thermal_Level_Warning, 0, 5 or 10 (never 100 or 110, which put a Mac to sleep). icethermal_iopm=0: off.
-// From iceland's package/power/IcelandThermalLevel.cpp. Left out: its Low Power Mode switch and the GPU's sensor, whose readers are
-// not in our drivers. Trips: iceland's (the same chip; 41, 45 and 51 C for the battery).
+//   3. The other way round: Low Power Mode (System Settings, Battery; Control Center) sets iceland_pm_lpm, which the CPU's and the GPU's
+//      clock policies read. icepm_lpm=0: off.
+// From iceland's package/power/IcelandThermalLevel.cpp. Left out: the GPU's sensor, whose reader is not in our drivers. Trips: iceland's (the same chip; 41, 45 and 51 C for the battery).
 //
 // The classes have Apple's names, so this file's constructors run late and only when no class of these names exists.
 #include "BaldurPlatform.h"
@@ -20,6 +21,8 @@
 extern "C" {
 void baldur_platform_thermal_classes(void) __asm__("__GLOBAL__sub_I_BaldurThermalLevel.cpp");
 int32_t iceland_soc_max_temp_deci(void);   // BaldurCpuFreq.cpp: the hottest CPU sensor, -1000 before its first reading
+extern volatile uint32_t iceland_pm_lpm;   // read by BaldurCpuFreq.cpp and adreno840/IcelandGpuPower.cpp
+volatile uint32_t iceland_pm_lpm;
 }
 
 namespace {
@@ -83,6 +86,33 @@ void warnThread(void *, wait_result_t)
         IOSleep(5000);
     }
     (void)thread_terminate(current_thread());
+}
+
+IOReturn lowPowerChanged(OSObject *, const OSSymbol *, OSObject *value, uintptr_t)
+{
+    const OSNumber *number = OSDynamicCast(OSNumber, value);
+    const uint32_t on = value == kOSBooleanTrue || (number && number->unsigned32BitValue());
+    if (__atomic_exchange_n(&iceland_pm_lpm, on, __ATOMIC_ACQ_REL) != on) BP_LOG("low power mode %s", on ? "on" : "off");
+    return kIOReturnSuccess;
+}
+
+// powerd hands the switch to whoever registered for this setting; nobody else does on this board.
+bool followLowPowerMode()
+{
+    static OSObject *handle;
+    uint32_t wanted = 1;
+    (void)PE_parse_boot_argn("icepm_lpm", &wanted, sizeof wanted);
+    IOPMrootDomain *root = IOService::getPMRootDomain();
+    const OSSymbol *name = wanted && root ? OSSymbol::withCString("LowPowerMode") : nullptr;
+    if (!name) return false;
+    const OSSymbol *settings[] = {name, nullptr};
+    const bool done = root->registerPMSettingController(settings, lowPowerChanged, nullptr, 0, &handle) == kIOReturnSuccess && handle;
+    if (OSObject *now = done ? root->copyPMSetting(const_cast<OSSymbol *>(name)) : nullptr) {
+        (void)lowPowerChanged(nullptr, name, now, 0);
+        now->release();
+    }
+    name->release();
+    return done;
 }
 
 }  // namespace
@@ -182,5 +212,7 @@ void baldur_platform_thermal(uint32_t level)
         OSSafeReleaseNULL(service);
     }
     const bool warning = warnings && baldur_platform_thread(warnThread, "baldur-thermal");
-    BP_LOG("thermal: %s now, sensor service %s, warnings %s", kLevelName[pressure()], done, warning ? "on" : "off");
+    const bool saving = followLowPowerMode();
+    BP_LOG("thermal: %s now, sensor service %s, warnings %s, Low Power Mode %s", kLevelName[pressure()], done, warning ? "on" : "off",
+           saving ? "followed" : "not followed");
 }

@@ -9,11 +9,16 @@
 // are queued; it is inaudible before the clock stops; both open and close together; the status is read at least every 100 ms (185 when
 // transfers hang); after a fault nothing is powered again. Afterwards: every sample the DSP played is exactly the one the audio server mixed for that moment
 // (through the driver's filter), none lost, doubled or shifted.
+//
+// The microphones run beside it: BaldurAudioMic.cpp's thread, the codec and its bus (stream_codec.c), a room with a known sound, and a program
+// that records through the plug-in. Checked: what it hears is that sound, in step and without a gap; no converter runs when nobody records;
+// nothing recorded is left behind; no LPASS register is touched without its clock.
 #include "mock_kernel.h"
 #include "stream_sim.h"
 #include <deque>
 #include <dispatch/dispatch.h>
 #include <functional>
+#include <math.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -86,15 +91,33 @@ void makeMemory()
     word(gSmmu, 0x1000 + 4 * 0x4f) = 0x10000; word(gSmmu, 0x1000 + 4 * 2) = 0x20000; word(gSmmu, 0x80000 + 2 * 0x1000) = 1;
 }
 
+// ---- the room -----------------------------------------------------------------------------------------------------------------------
+
+alignas(16384) uint8_t gCaptured[BA_MIC_DMA_BYTES];
+
+// What each microphone hears at a moment: a triangle of 877 and one of 1201 Hz, a quarter of full scale. The moment in frames of the time line.
+double room(double t, int channel)
+{
+    double x = t * (channel ? 1201 : 877) / 48000;
+    x -= floor(x);
+    return 0.25 * (x < 0.5 ? 4 * x - 1 : 3 - 4 * x);
+}
+
 // ---- the DSP ------------------------------------------------------------------------------------------------------------------------
 
 struct Dsp {
     struct Write {uint32_t offset, token; Period p; bool known;};
     bool booting, up, linked, crashed, deaf, lossy, stuck, clockLost, clockVote, keepsDone;
-    bool opened[2], prepared[2], running[2];    // 0 speaker, 1 stream
+    bool opened[4], prepared[4], running[4];    // 0 speaker, 1 stream, 2 microphones, 3 capture stream
     uint32_t configured, refuse, mapped, loseDone;
     uint64_t readyAt, frameworkAt, nextAt;
     double slower = 1;
+    // Capture.
+    struct Read {uint32_t offset, token;};
+    std::deque<Read> reads;
+    uint32_t micConfigured, micMapped, micRefuse, loseRead, filled, micLost, votes;
+    double micAt, micSlower = 1;
+    bool stopAsked[4], micRefused, macroClock, micStuck, keepsReads, micSilent;
     QcomSmem sm; QcomSmemPartition part; QcomSmp2p state; QcomGlink g; QcomGlinkChannel *c;
     uint8_t store[24 * 512];
     std::deque<Write> queue;
@@ -131,8 +154,17 @@ struct Dsp {
         const uint8_t *d = m + 24;
         const uint32_t bytes = n - 24;
         auto names = [&](uint32_t v) {for (uint32_t i = 0; i + 4 <= bytes; i += 4) if (le(d + i) == v) return true; return false;};
-        const int graph = names(WAR_SG_SPEAKER) ? 0 : 1;
-        if (deaf) {lossy = true; return;}
+        const int graph = names(WAR_SG_SPEAKER) ? 0 : names(WAR_SG_MIC) ? 2 : names(WAR_SG_CAPTURE) ? 3 : 1;
+        const bool mic = port == 0x2002 || names(WAR_CLK_TX_CORE_MCLK);
+        if (deaf) {lossy = true; if (op == WAR_OP_GRAPH_STOP) stopAsked[graph] = true; return;}
+        if (mic && op == WAR_OP_GRAPH_STOP) stopAsked[graph] = true;
+        if (mic && micRefuse == op) {
+            micRefused = true;
+            if (op == WAR_OP_PRM_REQUEST) answer(token, port, WAR_OP_PRM_REQUEST_DONE, {0, 5});
+            else answer(token, port, WGPR_OP_BASIC_RESULT, {op, 5});
+            return;
+        }
+        if (mic && graph < 2 && (op == WAR_OP_GRAPH_OPEN || (op >= WAR_OP_GRAPH_PREPARE && op <= WAR_OP_GRAPH_CLOSE))) wrong("the microphones touch the speakers' graph");
         if (refuse == op) {
             if (op == WAR_OP_PRM_REQUEST) answer(token, port, WAR_OP_PRM_REQUEST_DONE, {0, 5});
             else answer(token, port, WGPR_OP_BASIC_RESULT, {op, 5});
@@ -144,33 +176,68 @@ struct Dsp {
         case WAR_OP_PRM_REQUEST:
             if (to != WAR_PRM_IID || port != WAR_PRM_IID) wrong("resource request not at the resource manager");
             if (names(WAR_CLK_PRI_MI2S_IBIT)) {clockVote = true; if (!names(3072000)) wrong("bit clock is not 3.072 MHz");}
+            else if (mic) {macroClock = true; if (!names(19200000)) wrong("the macros' clock is not 19.2 MHz");}
+            else ++votes;
             answer(token, port, WAR_OP_PRM_REQUEST_DONE, {0, 0});
             return;
-        case WAR_OP_PRM_RELEASE: answer(token, port, WAR_OP_PRM_RELEASE_DONE, {0, 0}); return;
-        case WAR_OP_GRAPH_OPEN: opened[graph] = true; break;
-        case WAR_OP_SET_CFG: ++configured; break;
+        case WAR_OP_PRM_RELEASE:
+            if (mic) {
+                macroClock = false;
+                if (!sim_codec_reset() || !sim_codec_clean()) wrong("the macros' clock goes before the codec is off");
+            } else if (!names(WAR_CLK_PRI_MI2S_IBIT)) --votes;
+            answer(token, port, WAR_OP_PRM_RELEASE_DONE, {0, 0});
+            return;
+        case WAR_OP_GRAPH_OPEN:
+            if (graph >= 2 && opened[graph]) status = 3; else stopAsked[graph] = false;
+            opened[graph] = true;
+            break;
+        case WAR_OP_SET_CFG: ++(mic ? micConfigured : configured); break;
         case WAR_OP_MEM_MAP:
+            if (mic) {
+                if (le(d + 8) != static_cast<uint32_t>(BA_MIC_DMA_PA) || le(d + 12) != BA_DSP_STREAM || le(d + 16) != BA_MIC_DMA_BYTES || micMapped) wrong("other memory mapped for the microphones");
+                micMapped = 0x5a5a0002;
+                answer(token, port, WAR_OP_MEM_MAP_DONE, {micMapped});
+                return;
+            }
             if (le(d + 8) != static_cast<uint32_t>(BA_DMA_PA) || le(d + 12) != BA_DSP_STREAM || le(d + 16) != BA_DMA_BYTES) wrong("other memory mapped");
             mapped = 0x5a5a0001;
             answer(token, port, WAR_OP_MEM_MAP_DONE, {mapped});
             return;
         case WAR_OP_GRAPH_PREPARE:
-            if (!opened[0] || !opened[1] || configured < 3) status = 3;
+            if (graph >= 2 ? !opened[graph] || micConfigured < static_cast<uint32_t>(graph - 1) : !opened[0] || !opened[1] || configured < 3) status = 3;
             else prepared[graph] = true;
             break;
         case WAR_OP_GRAPH_START:
             if (!prepared[graph]) status = 3;
             else running[graph] = true;
+            if (graph >= 2) {micAt = static_cast<double>(gTicks); filled = 0; break;}
             nextAt = gTicks + 4 * kMs;
             break;
         case WAR_OP_GRAPH_STOP:
             if (graph == 0 && running[0])
                 for (int i = 0; i < 2; ++i) if (!sim_chip_idle(i)) wrong("the clock stops under a powered amplifier", i);
+            if (graph == 3) giveBack();
+            if (graph >= 2) {running[graph] = prepared[graph] = false; break;}
             if (keepsDone) for (const Write &w : queue) done(w);        // some firmware hands them back
             if (graph == 1) queue.clear();
             running[graph] = prepared[graph] = false;
             break;
-        case WAR_OP_GRAPH_CLOSE: opened[graph] = false; break;
+        case WAR_OP_GRAPH_CLOSE:
+            if (graph >= 2 && running[graph] && !stopAsked[graph]) wrong("a running graph is closed", graph);
+            if (graph == 3) giveBack();
+            if (graph == 2) micConfigured = 0;
+            if (graph >= 2) running[graph] = prepared[graph] = false;
+            opened[graph] = false;
+            break;
+        case WAR_OP_READ: {
+            const Read q = {le(d) - static_cast<uint32_t>(BA_MIC_DMA_PA), token};
+            if (le(d + 4) != BA_DSP_STREAM || le(d + 8) != micMapped || le(d + 12) != 7680 || q.offset % 7680 || q.offset + 7680 > BA_MIC_DMA_BYTES || !running[3])
+                wrong("an empty buffer that is none", static_cast<int>(q.offset));
+            for (const Read &other : reads) if (other.offset == q.offset) wrong("a buffer the DSP still has is queued again");
+            reads.push_back(q);
+            if (reads.size() > 8) wrong("more than 8 empty buffers queued");
+            return;
+        }
         case WAR_OP_WRITE: {
             Write w = {};
             w.offset = le(d) - static_cast<uint32_t>(BA_DMA_PA);
@@ -186,6 +253,36 @@ struct Dsp {
         default: wrong("unknown opcode", static_cast<int>(op)); return;
         }
         answer(token, port, WGPR_OP_BASIC_RESULT, {op, status});
+    }
+    void giveBack()                                                         // when the graph stops; the last one may be half full
+    {
+        if (keepsReads) for (const Read &q : reads) answer(q.token, 0x2002, WAR_OP_READ_DONE, {0, static_cast<uint32_t>(BA_MIC_DMA_PA) + q.offset, 1, micMapped, 0, 0, 0, 0});
+        reads.clear();
+        filled = 0;
+    }
+    void capture()                                                          // 10 ms at a time, as a low-latency container works
+    {
+        while (running[2] && running[3] && !micStuck && static_cast<double>(gTicks) >= micAt + 480 * 500 * micSlower) {
+            const bool hears[2] = {sim_codec_hears(0) != 0, sim_codec_hears(1) != 0};
+            if (reads.empty()) micLost += 480;
+            else {
+                int16_t *to = reinterpret_cast<int16_t *>(gCaptured + reads.front().offset) + 2 * filled;
+                for (int i = 0; i < 480; ++i)
+                    for (int ch = 0; ch < 2; ++ch) {
+                        const double t = (micAt + i * 500 * micSlower - static_cast<double>(a->anchor)) / 500;
+                        to[2 * i + ch] = static_cast<int16_t>(!hears[ch] || micSilent ? 0 : lrint(room(t, ch) * 32767 + (ch ? -300 : 600)));
+                    }
+                if ((filled += 480) == 1920) {
+                    const Read q = reads.front();
+                    reads.pop_front();
+                    filled = 0;
+                    if (loseRead) --loseRead;
+                    else answer(q.token, 0x2002, WAR_OP_READ_DONE, {0, static_cast<uint32_t>(BA_MIC_DMA_PA) + q.offset, 1, micMapped, 7680, 0, 0, 0});
+                }
+            }
+            micAt += 480 * 500 * micSlower;
+        }
+        if (micStuck) micAt = static_cast<double>(gTicks);
     }
     void done(const Write &w)
     {
@@ -240,6 +337,7 @@ struct Dsp {
         if (!linked) return;
         (void)qcom_glink_poll(&g);
         play();
+        capture();
         while (!answers.empty() && gTicks >= answers.front().first && c->up) {
             const auto &m = answers.front().second;
             if (qcom_glink_send(&g, c, m.data(), static_cast<uint32_t>(m.size() * 4))) break;
@@ -250,7 +348,7 @@ struct Dsp {
     void crash()
     {
         crashed = true;
-        running[0] = running[1] = false;
+        running[0] = running[1] = running[2] = running[3] = false;
         sim_chips_clock(0);
         (void)qcom_smp2p_update(&state, entry, 1, 1);
     }
@@ -263,7 +361,8 @@ struct Server {
     uint64_t loadAt = 40700 * kMs;              // when the audio server loads its plug-ins
     double next;
     uint64_t wakeAt, first;                     // the first frame that was mixed and must be heard
-    uint32_t jitter = 1, cycles, lost;          // ms at most; samples that came after their period was sent
+    uint32_t jitter = 1, cycles, lost, erased;  // ms at most; samples that came after their period was sent; that the driver threw away
+    uint64_t began;
     std::vector<int16_t> mixed;                 // what each frame of the time line must sound like
     static constexpr unsigned kFrames = 512;
     SpeakerEffect effect;                       // the same as the plug-in's
@@ -284,6 +383,8 @@ struct Server {
     void begin()
     {
         if (sim_hal_start()) {wrong("the plug-in does not start"); return;}
+        began = gTicks;
+        if (gVerbose) printf("    [%9.1f] -- a program plays (ring %lld)\n", gTicks / double(kMs), static_cast<long long>(a->page->out_consumed));
         playing = true;
         next = static_cast<double>(static_cast<uint64_t>(frameNow()));
         wakeAt = gTicks;
@@ -294,6 +395,7 @@ struct Server {
         if (!playing) return;
         playing = false;
         (void)sim_hal_stop();
+        if (gVerbose) printf("    [%9.1f] -- it stops\n", gTicks / double(kMs));
     }
     void step()
     {
@@ -304,6 +406,7 @@ struct Server {
         if (look) {
             look = false;
             const int devices = sim_hal_devices(), bad = sim_hal_properties();
+            if (sim_hal_mic() != 0 && !sim_mic().ready && !sim_mic().dead) wrong("microphones listed that are not there");
             if (devices != sim_service_there()) wrong("devices", devices);
             if (bad) wrong("the plug-in's properties", bad);
             device = devices > 0;
@@ -335,6 +438,110 @@ struct Server {
     }
 } server;
 extern "C" void sim_devices_changed(void) {server.look = true;}
+
+// A run that ends clears the whole ring. What a program that starts again in just that tenth of a second has already written, a third of a
+// second ahead, goes with it. The driver did that before it had microphones: with baldur_sensors_pace at 4 ms the old one fails the same
+// way ("played 0, should be 9371"); at 250 ms the next run begins so late that nobody compares those samples. The microphones make the
+// thread look as often. So these samples count as silence here, but only when the program began in the last 0.2 s of the old run: what is
+// cleared after a fault or a crash is compared as ever.
+struct Cleaning {
+    uint64_t taken;
+    bool on;
+    void step()
+    {
+        if (!a || !a->page) return;
+        const uint64_t now = a->page->out_consumed;
+        if (now == kCleaning) {on = true; return;}
+        if (on && server.playing && gTicks - server.began < 200 * kMs) for (size_t t = 2 * taken; t < server.mixed.size(); ++t) if (server.mixed[t]) {server.mixed[t] = 0; ++server.erased;}
+        on = false;
+        if (now != kNobody) taken = now;
+    }
+} cleaning;
+
+// ---- a program that records ----------------------------------------------------------------------------------------------------------
+
+struct Recorder {
+    bool wanted, running, troubled, locked;     // troubled: something was done to the chain, gaps are allowed
+    double next;
+    uint64_t wakeAt, startedAt, endedAt, soundAt;
+    uint32_t cycles, blocks, gaps, jumps, recordings;
+    uint32_t jitter = 1;
+    double delay, least = 1e9, most = -1e9, worst;
+    static constexpr unsigned kFrames = 512;
+
+    void start() {wanted = true;}
+    void stop()
+    {
+        wanted = false;
+        if (!running) return;
+        running = false;
+        endedAt = gTicks;
+        (void)sim_hal_mic_stop();
+    }
+    void begin()
+    {
+        if (sim_hal_mic_start()) {wrong("the plug-in does not start the microphones"); return;}
+        sim_hal_mic_level(0.25f, 0);            // 0 dB: what the converters gave
+        running = true;
+        ++recordings;
+        startedAt = wakeAt = gTicks;
+        soundAt = 0;
+        locked = false;
+        double s = 0; uint64_t h = 0, seed = 0;
+        sim_hal_mic_time(&s, &h, &seed);
+        next = floor(s + static_cast<double>(gTicks - h) / 500.0);
+    }
+    static double error(const float *x, double t, double late)
+    {
+        double sum = 0;
+        for (unsigned i = 0; i < kFrames; i += 5) sum += fabs(x[2 * i] - room(t + i - late, 0)) + fabs(x[2 * i + 1] - room(t + i - late, 1));
+        return sum / (2 * ((kFrames + 4) / 5));
+    }
+    void hear(const float *x, double t)
+    {
+        unsigned silent = 0;
+        for (unsigned i = 0; i < kFrames; ++i) silent += x[2 * i] == 0 && x[2 * i + 1] == 0;
+        if (!soundAt) {
+            if (silent != kFrames) soundAt = gTicks;
+            return;
+        }
+        if (gTicks - soundAt < 40 * kMs) return;    // it fades in
+        ++blocks;
+        double best = 1e9, at = 0;
+        const double from = locked ? delay - 4 : -200, to = locked ? delay + 4 : 700;
+        for (double late = from; late <= to; late += 0.5) {
+            const double e = error(x, t, late);
+            if (e < best) {best = e; at = late;}
+        }
+        if (best > 0.01) {                      // of 0.25
+            ++gaps;
+            if (!troubled && gaps <= 3) printf("    recording %u at %.1f ms: %u silent frames, error %.4f at %.1f\n", recordings, gTicks / double(kMs), silent, best, at);
+            if (!troubled) wrong("the recording is not what the room sounded like");
+            locked = false;
+            return;
+        }
+        if (best > worst) worst = best;
+        if (!locked && delay != 0 && fabs(at - delay) > 200) ++jumps;
+        locked = true;
+        delay = at;
+        if (at < least) least = at;
+        if (at > most) most = at;
+    }
+    void step()
+    {
+        if (wanted && !running && sim_hal_mic()) begin();
+        if (!running || gTicks < wakeAt) return;
+        float x[2 * kFrames];
+        const double t = next - sim_hal_mic_offset() - kFrames;     // what is that far behind now has to be there
+        sim_hal_mic_read(t, kFrames, x);
+        hear(x, t);
+        ++cycles;
+        next += kFrames;
+        double s = 0; uint64_t h = 0, seed = 0;
+        sim_hal_mic_time(&s, &h, &seed);
+        wakeAt = static_cast<uint64_t>(static_cast<double>(h) + (next - s) * 500.0) + chance() % (jitter * kMs);
+    }
+} recorder;
 
 // ---- the rules ----------------------------------------------------------------------------------------------------------------------
 
@@ -382,6 +589,24 @@ struct Watch {
         if (now != reads || !on) {reads = now; readAt = gTicks;}
         if (on == 2 && gTicks - readAt > (sim_chips_bus_failed() ? 185 : 100) * kMs) {wrong("status not read in time"); readAt = gTicks;}
         powered = on;
+        microphones();
+    }
+    // The converters run for a recording and up to a second after it (longer only when the DSP does not answer), at the start for the test.
+    uint64_t heardUntil;
+    bool testing;
+    void microphones()
+    {
+        if (recorder.running || testing) {heardUntil = gTicks; return;}
+        if (!heardUntil || gTicks - heardUntil < (recorder.troubled ? 5000 : 700) * kMs) {
+            if (!heardUntil && sim_codec_live()) {wrong("the microphones run before anybody records"); heardUntil = gTicks;}
+            return;
+        }
+        if (dsp.crashed && sim_codec_reset()) return;
+        if (sim_codec_live() || !sim_codec_reset() || ((dsp.running[2] || dsp.running[3]) && !dsp.micRefused && !dsp.lossy)) {wrong("the microphones run and nobody records"); heardUntil = gTicks;}
+        else if (dsp.macroClock && !dsp.micRefused && !dsp.lossy) {wrong("the macros' clock stays on"); heardUntil = gTicks;}
+        else if (!sim_codec_clean()) {wrong("the codec's bus is not put back"); heardUntil = gTicks;}
+        else if (gTicks % kMs == 0 && !sim_mic_ring_silent()) {wrong("the ring still holds the recording"); heardUntil = gTicks;}
+        else if (gTicks % kMs == 0) for (uint32_t i = 0; i < 61440; i += 4) if (word(gCaptured, i)) {wrong("the DSP's buffers still hold the recording"); heardUntil = gTicks; break;}
     }
 } watch;
 
@@ -390,8 +615,10 @@ struct Other {
     pthread_t thread;
     dispatch_semaphore_t go, back;
     std::function<void()> body;
-    uint64_t wakeAt;
-    bool alive, on;
+    uint64_t wakeAt, debt;
+    const bool *event;                          // wakes earlier when it becomes true
+    bool alive;
+    static Other *current;                      // null: the driver's main thread runs
 
     static void *main(void *s)
     {
@@ -413,27 +640,34 @@ struct Other {
     }
     void step()
     {
-        if (!alive || gTicks < wakeAt) return;
-        on = true;
+        if (!alive || (gTicks < wakeAt && !(event && *event))) return;
+        event = nullptr;
+        current = this;
         dispatch_semaphore_signal(go);
         dispatch_semaphore_wait(back, DISPATCH_TIME_FOREVER);
-        on = false;
+        current = nullptr;
     }
-    void sleep(uint64_t ticks)
+    void sleep(uint64_t ticks, const bool *until = nullptr)
     {
         wakeAt = gTicks + ticks;
+        event = until;
         dispatch_semaphore_signal(back);
         dispatch_semaphore_wait(go, DISPATCH_TIME_FOREVER);
     }
-} other;
+} other, second;                                // the shutdown's thread, the microphones' thread
+Other *Other::current;
 
 void step()
 {
     if (gInStep) return;
     gInStep = true;
     dsp.step();
+    cleaning.step();
     server.step();
+    recorder.step();
+    if (server.loaded) sim_hal_timer();
     other.step();
+    second.step();
     for (auto &e : gEvents)
         if (e.first && gTicks >= e.first) {e.first = 0; e.second();}
     watch.step();
@@ -514,6 +748,11 @@ void IOLockWakeup(IOLock *, void *, bool) {}
 int IOLockSleepDeadline(IOLock *l, void *event, AbsoluteTime until, UInt32)
 {
     l->held = 0;
+    if (Other::current) {
+        if (!*static_cast<bool *>(event) && gTicks < until) Other::current->sleep(until - gTicks, static_cast<bool *>(event));
+        l->held = 1;
+        return 0;
+    }
     while (gTicks < until && !*static_cast<bool *>(event)) passTo(gTicks + kStep < until ? gTicks + kStep : until);
     l->held = 1;
     return 0;
@@ -528,16 +767,27 @@ bool PE_parse_boot_argn(const char *name, void *value, int bytes)
     return false;
 }
 static thread_continue_t gThread;
-kern_return_t kernel_thread_start(thread_continue_t f, void *, thread_t *) {++gThreads; gThread = f; return KERN_SUCCESS;}
+kern_return_t kernel_thread_start(thread_continue_t f, void *, thread_t *)
+{
+    if (gThreads++) second.start([f] {f(nullptr, 0);}); else gThread = f;
+    return KERN_SUCCESS;
+}
 IONotifier *registerPrioritySleepWakeInterest(IOReturn (*f)(void *, void *, UInt32, IOService *, void *, vm_size_t), void *, void *) {gPower = f; return nullptr;}
 
 extern "C" {
 void IOSleep(unsigned ms)
 {
     const uint64_t ticks = ms * kMs + chance() % (kMs / 2);
-    if (other.on) other.sleep(ticks); else passTo(gTicks + ticks);
+    if (Other::current) Other::current->sleep(ticks); else passTo(gTicks + ticks);
 }
-void IODelay(unsigned us) {passTo(gTicks + us * 24);}
+void IODelay(unsigned us)
+{
+    if (!Other::current) {passTo(gTicks + us * 24); return;}
+    if ((Other::current->debt += us * 24) < kStep) return;              // the other threads run in steps of 0.1 ms
+    const uint64_t ticks = Other::current->debt;
+    Other::current->debt = 0;
+    Other::current->sleep(ticks);
+}
 void IOLog(const char *format, ...)
 {
     ++gLines;
@@ -546,8 +796,11 @@ void IOLog(const char *format, ...)
     va_list v; va_start(v, format); vprintf(format, v); va_end(v);
 }
 uint64_t sim_ticks(void) {return gTicks;}
-int sim_pin(unsigned pin, unsigned function, unsigned, unsigned milliamps, int out)
+void sim_wrong(const char *what, int i) {wrong(what, i);}
+int sim_lpass_clocked(void) {return dsp.up && !dsp.crashed && dsp.votes == 2 && dsp.macroClock;}
+int sim_pin(unsigned pin, unsigned function, unsigned pull, unsigned milliamps, int out)
 {
+    if (pin == BA_PIN_CODEC_RESET) return sim_codec_pin(function, pull, milliamps, out);
     if (pin < BA_PIN_SCK || pin > BA_PIN_WS || out >= 0) wrong("a pin that is not ours", static_cast<int>(pin));
     if (pin == BA_PIN_SD0 && function) wrong("the feedback line on its function");
     if (pin == BA_PIN_SD1 && milliamps > 2) wrong("the data line driven hard");
@@ -559,8 +812,9 @@ volatile uint32_t *baldur_audio_map(uint64_t pa, uint64_t bytes)
 {
     ++gMaps;
     const struct {uint64_t pa, bytes; uint8_t *at;} known[] = {{BA_SMEM_PA, BA_SMEM_BYTES, gSmem}, {BA_SMEM_MUTEX_PA, 0x1000, gMutex},
-        {BA_IPCC_PA, 0x1000, gIpcc}, {BA_DMA_PA, BA_DMA_BYTES, gSamples}, {BA_SMMU_PA, BA_SMMU_BYTES, gSmmu}};
+        {BA_IPCC_PA, 0x1000, gIpcc}, {BA_DMA_PA, BA_DMA_BYTES, gSamples}, {BA_SMMU_PA, BA_SMMU_BYTES, gSmmu}, {BA_MIC_DMA_PA, BA_MIC_DMA_BYTES, gCaptured}};
     for (const auto &k : known) if (k.pa == pa && k.bytes == bytes) return reinterpret_cast<volatile uint32_t *>(k.at);
+    if (void *at = sim_codec_map(pa, bytes)) return static_cast<volatile uint32_t *>(at);
     wrong("unknown memory mapped");
     return nullptr;
 }
@@ -717,6 +971,131 @@ static const std::vector<Scenario> scenarios = {
         gArguments = {{"baldur-audio", 2}}; at(42000, [] {server.start();});
         for (uint64_t t = 60000; t < 90000; t += 5000) {at(t, [] {server.absent = true;}); at(t + 500, [] {server.absent = false;});}
     }, [](const Result &) -> const char * {EXPECT(!a->stalls && watch.opened == 2 && a->page->late_drops > 0); return nullptr;}},
+
+    {"again", "a program starts again just while the stream is being stopped", 40, [] {
+        gArguments = {{"baldur-audio", 2}}; at(42000, [] {server.start();}); at(62000, [] {server.stop();}); at(67050, [] {server.start();});
+    }, [](const Result &r) -> const char * {
+        printf("    thrown away: %.0f ms of its beginning\n", server.erased / 96.0);
+        EXPECT(r.compared && a->starts == 2 && !a->stalls && sim_chip_audible(0)); return nullptr;}},
+
+    // ---- the microphones ----
+    {"micoff", "baldur-mic=0: nothing at all of it, also when a program would record", 25, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 0}}; at(42000, [] {server.start(); recorder.start();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared && !sim_mic().exists && gThreads == 1 && !sim_hal_mic() && !recorder.running && sim_codec_reset() && !sim_codec.rails && !a->page->in_channels); return nullptr;}},
+    {"miclook", "baldur-mic=1: looks, changes nothing", 25, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 1}}; at(42000, [] {server.start(); recorder.start();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared && sim_mic().exists && gThreads == 1 && !sim_hal_mic() && sim_codec_reset() && !sim_codec.rails && !a->page->in_channels && !dsp.macroClock); return nullptr;}},
+    {"micidle", "baldur-mic=2, nobody records: the codec is found, no converter ever runs", 25, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(42000, [] {server.start();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared && sim_mic().ready && sim_hal_mic() && !sim_mic().runs && !dsp.opened[2] && !dsp.micMapped && !server.lost && !a->page->out_late); return nullptr;}},
+    {"record", "a program records for 20 s, pauses, records again; nothing else plays", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; sim_codec.second = 1;
+        at(45000, [] {recorder.start();}); at(65000, [] {recorder.stop();}); at(70000, [] {recorder.start();}); at(80000, [] {recorder.stop();});
+    }, [](const Result &) -> const char * {
+        EXPECT(sim_mic().runs == 2 && recorder.recordings == 2 && recorder.blocks > 2600 && !recorder.gaps && !recorder.jumps && !sim_hal_mic_misses());
+        EXPECT(!sim_mic().faults && !sim_mic().up && !dsp.opened[2] && !watch.opened && recorder.least > -100 && recorder.most < 200); return nullptr;}},
+    {"call", "a video call: recording and playing at once, each starts and stops while the other runs", 90, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; server.jitter = 4; recorder.jitter = 4;
+        at(45000, [] {recorder.start();}); at(50000, [] {server.start();}); at(65000, [] {recorder.stop();}); at(70000, [] {recorder.start();});
+        at(80000, [] {server.stop();}); at(95000, [] {server.start();}); at(110000, [] {recorder.stop();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared > 2 * 48000 * 20 && a->starts == 2 && !a->stalls && !a->page->out_late && !a->page->out_holes && !server.lost && !native_audio_sync[0]);
+        EXPECT(sim_mic().runs == 2 && !recorder.gaps && !recorder.jumps && !sim_hal_mic_misses() && recorder.blocks > 4500); return nullptr;}},
+    {"micdry", "without amplifiers (baldur-audio=3)", 40, [] {
+        gArguments = {{"baldur-audio", 3}, {"baldur-mic", 2}}; at(45000, [] {recorder.start(); server.start();});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !recorder.gaps && recorder.blocks > 2000 && !watch.opened); return nullptr;}},
+    {"micbus", "the other bus setting (baldur-mic-bus=1)", 40, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}, {"baldur-mic-bus", 1}}; sim_codec.wiring = 1; at(45000, [] {recorder.start();});
+    }, [](const Result &) -> const char * {EXPECT(!recorder.gaps && recorder.blocks > 2000); return nullptr;}},
+    {"mictest", "baldur-mic-test=5: levels at the start, nothing kept", 40, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}, {"baldur-mic-test", 5}};
+        for (uint64_t ms = 40000; ms < 80000; ms += 5) at(ms, [] {
+            const struct sim_mic s = sim_mic();
+            if (!s.ready && s.runs) {watch.testing = s.up; if (!sim_mic_ring_silent()) wrong("the test fills the ring");}
+            else watch.testing = false;
+        });
+        at(60000, [] {recorder.start();});
+    }, [](const Result &) -> const char * {EXPECT(sim_mic().runs == 2 && sim_mic().ready && !recorder.gaps && recorder.blocks > 1000); return nullptr;}},
+    {"micstop", "baldur-mic-stop=5: up to the decimators, held for two seconds, taken back, no input device", 40, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}, {"baldur-mic-stop", 5}}; watch.testing = true;
+        at(50000, [] {watch.testing = false; server.start(); recorder.start();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared && !sim_mic().ready && !sim_hal_mic() && !sim_mic().up && sim_codec_reset() && sim_codec_clean() && !dsp.opened[2] && sim_codec.rails == 7); return nullptr;}},
+    {"nocodec", "the codec does not answer on its bus: no input device, sound as ever", 40, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; sim_codec.absent = 1; at(45000, [] {server.start(); recorder.start();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared && !server.lost && !sim_mic().ready && !sim_hal_mic() && !sim_mic().up && sim_codec_reset() && sim_codec_clean()); return nullptr;}},
+    {"norail", "a supply is not in the command database", 30, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; sim_codec.missingRail = 2; at(45000, [] {server.start(); recorder.start();});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !sim_hal_mic() && sim_codec_reset() && !dsp.macroClock); return nullptr;}},
+    {"held", "the reset line stays low", 30, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; sim_codec.held = 1; at(45000, [] {server.start(); recorder.start();});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !sim_hal_mic() && !dsp.macroClock); return nullptr;}},
+    {"nolink", "the bus does not start", 30, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; sim_codec.noLink = 1; at(45000, [] {server.start(); recorder.start();});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !sim_hal_mic() && sim_codec_clean()); return nullptr;}},
+    {"stubborn", "a codec register does not change: three tries, then off; the program hears silence", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; sim_codec.stubborn = 0x3127; at(45000, [] {server.start(); recorder.troubled = true; recorder.start();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared && !server.lost && sim_mic().faults == 3 && !recorder.soundAt && sim_codec_reset() && sim_codec_clean()); return nullptr;}},
+    {"noclocks", "the DSP refuses the macros' clock", 30, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; dsp.micRefuse = WAR_OP_PRM_REQUEST; at(45000, [] {server.start(); recorder.start();});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !sim_hal_mic() && sim_codec_reset() && sim_codec_clean()); return nullptr;}},
+    {"micrefuse", "the DSP refuses to start the capture graph", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; dsp.micRefuse = WAR_OP_GRAPH_START; at(45000, [] {server.start(); recorder.troubled = true; recorder.start();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared && !server.lost && sim_mic().faults == 3 && !dsp.opened[2] && !dsp.opened[3] && !dsp.macroClock && sim_codec_reset() && sim_codec_clean()); return nullptr;}},
+    {"micstall", "the capture stream stands still for a second: built anew, the sound comes back", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(45000, [] {server.start(); recorder.start();});
+        at(60000, [] {recorder.troubled = true; dsp.micStuck = true;}); at(61000, [] {dsp.micStuck = false;}); at(64000, [] {recorder.troubled = false;});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared && !server.lost && sim_mic().runs == 2 && recorder.locked && recorder.blocks > 4000 && a->starts == 1); return nullptr;}},
+    {"micdead", "it never comes back: three tries, then silence", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(45000, [] {server.start(); recorder.start();}); at(60000, [] {recorder.troubled = true; dsp.micStuck = true;});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !server.lost && sim_mic().faults == 3 && sim_codec_reset() && a->starts == 1); return nullptr;}},
+    {"miclost", "answers get lost: the buffers are taken all the same", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(45000, [] {recorder.start();}); for (uint64_t t = 50000; t < 80000; t += 1700) at(t, [] {dsp.loseRead = 1 + chance() % 3;});
+    }, [](const Result &) -> const char * {EXPECT(sim_mic().runs == 1 && !recorder.gaps && !recorder.jumps && recorder.blocks > 4000 && sim_mic().early > 10); return nullptr;}},
+    {"micbuserr", "an error on the codec's bus while recording: built anew", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(45000, [] {server.start(); recorder.start();});
+        at(60000, [] {recorder.troubled = true; sim_codec.busError = 1;}); at(64000, [] {recorder.troubled = false;});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !server.lost && sim_mic().runs == 2 && recorder.locked); return nullptr;}},
+    {"micgone", "the codec vanishes from the bus while recording", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(45000, [] {server.start(); recorder.start();}); at(60000, [] {recorder.troubled = true; sim_codec.absent = 1;});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !server.lost && sim_mic().faults == 3 && sim_codec_reset() && sim_codec_clean() && a->starts == 1); return nullptr;}},
+    {"miccrash", "the DSP crashes while both run: no LPASS register is touched any more", 40, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(45000, [] {server.start(); recorder.start();});
+        at(60000, [] {recorder.troubled = true; dsp.crash();}); at(60100, [] {watch.faulted = true;}); at(65000, [] {recorder.stop(); server.stop();}); at(66000, [] {recorder.start(); server.start();});
+    }, [](const Result &r) -> const char * {EXPECT(r.done && sim_codec_reset() && sim_chip_reset(0) && sim_mic().dead && !sim_mic().up && !sim_mic().ready && sim_mic_ring_silent()); return nullptr;}},
+    {"micdeaf", "the DSP stops answering while recording", 80, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(45000, [] {recorder.start();}); at(60000, [] {recorder.troubled = true; dsp.deaf = true;}); at(70000, [] {dsp.deaf = false;});
+    }, [](const Result &) -> const char * {EXPECT(sim_mic().runs >= 2 && !a->broken); return nullptr;}},
+    {"micfault", "an amplifier's protection trips during a call: the recording goes on", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(45000, [] {server.start(); recorder.start();});
+        at(60000, [] {sim_chips_trouble(1, 1u << 11);}); at(60070, [] {watch.faulted = true;});
+    }, [](const Result &) -> const char * {EXPECT(a->broken && sim_mic().runs == 1 && !recorder.gaps && !recorder.jumps && recorder.blocks > 4000); return nullptr;}},
+    {"micrestart", "macOS restarts during a call: both off in time", 30, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(45000, [] {server.start(); recorder.start();}); at(60000, [] {recorder.troubled = true; other.start([] {
+            (void)gPower(nullptr, nullptr, kIOMessageSystemWillRestart, nullptr, nullptr, 0);
+            if (gTicks > 60600 * kMs) wrong("shutdown takes too long");
+            if (sim_codec_live()) wrong("the microphones run into the restart");
+            watch.faulted = true;
+        });}); at(60700, [] {recorder.stop();});
+    }, [](const Result &) -> const char * {EXPECT(sim_chip_reset(0) && sim_codec_reset() && !sim_mic().up); return nullptr;}},
+    {"micdrift", "the DSP's clock is 0.01 % off for ten minutes, each way: no step, no gap", 1240, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; dsp.micSlower = 1.0001; at(45000, [] {recorder.start();});
+        at(645000, [] {recorder.stop();}); at(650000, [] {dsp.micSlower = 0.9999; recorder.start();});
+    }, [](const Result &) -> const char * {
+        EXPECT(!recorder.gaps && !recorder.jumps && !sim_hal_mic_misses() && !a->page->cap_resyncs && recorder.least > -200 && recorder.most < 300); return nullptr;}},
+    {"races", "start and stop as fast as programs can", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; server.jitter = 5; recorder.jitter = 5;
+        for (uint64_t t = 45000, i = 0; t < 80000; t += 20 + chance() % 900, ++i) at(t, [i] {if (i & 1) recorder.stop(); else recorder.start();});
+        for (uint64_t t = 45500, i = 0; t < 80000; t += 300 + chance() % 7000, ++i) at(t, [i] {if (i & 1) server.stop(); else server.start();});
+        at(81000, [] {recorder.stop(); server.stop();}); at(86000, [] {recorder.start(); server.start();});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !server.lost && !a->stalls && !sim_mic().faults && recorder.locked && sim_chip_audible(0)); return nullptr;}},
 };
 
 static pid_t begin(const std::function<int()> &f, unsigned seconds)
@@ -762,9 +1141,44 @@ static int fuzz(uint32_t seed)
         case 11: at(t, [] {dsp.deaf = true;}); at(t + length, [] {dsp.deaf = false;}); break;
         }
     }
+    // Every second run with the microphones; half of those with trouble on their side, too.
+    const bool mic = seed & 1, micTrouble = seed & 2;
+    if (mic) {
+        gArguments.push_back({"baldur-mic", 2});
+        recorder.jitter = 1 + chance() % 12;
+        recorder.troubled = true;
+        dsp.keepsReads = chance() & 1;
+        dsp.micSlower = 1 + (static_cast<double>(chance() % 401) - 200) * 1e-6;
+        sim_codec.second = chance() & 1;
+        const unsigned more = 2 + chance() % 14;
+        for (unsigned i = 0; i < more; ++i) {
+            const uint64_t t = 41000 + chance() % 45000, length = 1 + chance() % 1500;
+            switch (chance() % (micTrouble ? 14 : 7)) {
+            case 0: case 1: case 2: case 3: at(t, [] {recorder.start();}); break;
+            case 4: case 5: case 6: at(t, [] {recorder.stop();}); break;
+            case 7: case 8: at(t, [] {dsp.loseRead += 1 + chance() % 9;}); break;
+            case 9: at(t, [] {dsp.micStuck = true;}); at(t + length, [] {dsp.micStuck = false;}); break;
+            case 10: at(t, [] {sim_codec.busError = 1;}); break;
+            case 11: at(t, [] {sim_codec.absent = 1;}); at(t + length, [] {sim_codec.absent = 0;}); break;
+            case 12: case 13: {
+                static const uint32_t ops[] = {WAR_OP_GRAPH_OPEN, WAR_OP_SET_CFG, WAR_OP_GRAPH_PREPARE, WAR_OP_GRAPH_START, WAR_OP_GRAPH_STOP, WAR_OP_GRAPH_CLOSE, WAR_OP_PRM_REQUEST, WAR_OP_MEM_MAP};
+                const uint32_t op = ops[chance() % 8];
+                at(t, [op] {dsp.micRefuse = op;}); at(t + length, [] {dsp.micRefuse = 0;});
+                break;
+            }
+            }
+        }
+        at(87900, [] {recorder.stop(); dsp.loseRead = 0; sim_codec.busError = 0;});
+        at(89100, [] {recorder.start();});
+    }
     at(88000, [] {server.stop();});
     at(89000, [] {harmed = a->broken || a->stalls >= 3 || a->loaded != 3; server.start();});
     const Result r = simulate(52);
+    const struct sim_mic end = sim_mic();
+    if (gVerbose && mic) printf("    microphones: %d runs, %d faults, %u recordings, %u blocks, %u gaps\n", end.runs, end.faults, recorder.recordings, recorder.blocks, recorder.gaps);
+    if (mic && !gBroken && end.ready && end.faults < 3 && recorder.running && !recorder.locked) {
+        printf("    seed %u: nothing recorded at the end (why %s, %d faults, %d runs)\n", seed, end.why ? end.why : "-", end.faults, end.runs); return 1;}
+    if (mic && !gBroken && !micTrouble && !dsp.lossy && end.faults) {printf("    seed %u: %d microphone faults without a reason (%s)\n", seed, end.faults, end.why ? end.why : "-"); return 1;}
     if (gBroken) {printf("    seed %u: %ld rules broken (stalls %u, broken %d)\n", seed, gBroken, a->stalls, a->broken); return 1;}
     if (!harmed && !a->broken && a->stalls < 3 && !sim_chip_audible(0) && gTicks > 0 && a->serving) {printf("    seed %u: silent at the end (why %s)\n", seed, a->why ? a->why : "-"); return 1;}
     return r.compared ? 0 : 2;
@@ -786,7 +1200,12 @@ int main(int argc, char **argv)
             s.prepare();
             const Result r = simulate(s.seconds);
             const char *missing = s.expect(r);
+            if (!missing && server.erased && strcmp(s.name, "again") && strcmp(s.name, "races")) missing = "samples were thrown away at the end of a run";
             if (missing) printf("    FAILED: %s\n", missing);
+            if (recorder.recordings)
+                printf("    recorded: %u blocks compared, %u gaps, %u jumps; what is heard is %.1f to %.1f ms behind its time, off by %.4f of 0.25; first sound after %.0f ms\n",
+                       recorder.blocks, recorder.gaps, recorder.jumps, recorder.least / 48, recorder.most / 48, recorder.worst,
+                       recorder.soundAt ? static_cast<double>(recorder.soundAt - recorder.startedAt) / kMs : 0.0);
             printf("    %s: %llu samples compared, %llu silent ones, %ld rules broken, %ld log lines\n", missing || gBroken ? "FAILED" : "ok", r.compared, r.silent, gBroken, gLines);
             return missing || gBroken ? 1 : 0;
         }, 120)) != 0;

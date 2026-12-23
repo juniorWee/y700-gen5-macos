@@ -157,7 +157,8 @@ def main():
     default_fw_dir = device.parents[1] / 'inputs/gpu-fw'
     fw_dir = Path(os.environ.get('BALDUR_GPU_FW_DIR', str(default_fw_dir)))
 
-    out = tree / 'build/adreno740'
+    # baldur (gpu-power): BALDUR_GPU_OUT lets a side branch build into its own folder instead of the shared tree.
+    out = Path(os.environ.get('BALDUR_GPU_OUT', str(tree / 'build/adreno740')))
     objs_dir = out / 'objs'
     objs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -315,10 +316,61 @@ def main():
         require(publish.count(old) == count, f'NativeAdrenoPublish.cpp changed: {old!r}')
         publish = publish.replace(old, old.replace('        connection->release();\n',
             '        if(attach_state==1) {connection->stop(provider);connection->detach(provider);}\n        connection->release();\n'))
+    # baldur-gpu-turn: the display lets the GPU turn its pictures. Needs that file's globals, so it is compiled as its end.
+    publish += '\n#include "BaldurGpuTurn.inc"\n'
     patched = objs_dir / 'patched/NativeAdrenoPublish.cpp'
     patched.parent.mkdir(exist_ok=True)
     patched.write_text(publish)
     cpp_sources = [patched if src.name == patched.name else src for src in cpp_sources]
+
+    # baldur: a hang that the GPU recovery cannot replay is thrown away, and the restart writes its fence word so
+    # that everything behind it still runs: the process that submitted it would otherwise be told its work was
+    # done. wait() answers kIOReturnAborted for such a fence, which NativeMetal turns into an error on that one
+    # command buffer (patches/nm/0002-lost-fence.patch).
+    submit = (adreno_dir / 'NativeAdrenoSubmit.cpp').read_text()
+    submit_edits = (
+        ('extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n',
+         'extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n'
+         '/* baldur: the fences a GPU recovery threw away; wait() answers kIOReturnAborted for them. */\n'
+         'static uint32_t baldur_lost_fences[8];\n'
+         'static unsigned baldur_lost_next,baldur_lost_count;\n'
+         'static bool baldurFenceLost(uint32_t fence)\n'
+         '{\n'
+         '    for(unsigned i=0;i<baldur_lost_count;++i)if(baldur_lost_fences[i]==fence)return true;\n'
+         '    return false;\n'
+         '}\n'
+         'static void baldurNoteLostFence(uint32_t fence)\n'
+         '{\n'
+         '    if(!fence || baldurFenceLost(fence))return;\n'
+         '    baldur_lost_fences[baldur_lost_next]=fence;\n'
+         '    baldur_lost_next=(baldur_lost_next+1)%(sizeof baldur_lost_fences/sizeof baldur_lost_fences[0]);\n'
+         '    if(baldur_lost_count<sizeof baldur_lost_fences/sizeof baldur_lost_fences[0])++baldur_lost_count;\n'
+         '}\n'),
+        ('    if(!attached_ || poisoned_)return kIOReturnNotReady;\n'
+         '    if(hasRetiringFenceAtOrBefore(fence))return kIOReturnBusy;\n',
+         '    if(!attached_ || poisoned_)return kIOReturnNotReady;\n'
+         '    if(baldurFenceLost(fence))return kIOReturnAborted;\n'
+         '    if(hasRetiringFenceAtOrBefore(fence))return kIOReturnBusy;\n'),
+        ('        vm->noteHang(vm!=vm_);out->guilty=vm;\n',
+         '        vm->noteHang(vm!=vm_);out->guilty=vm;\n        baldurNoteLostFence(hung);\n'),
+        # baldur: the board is told that the GPU is needed before a single word of the ring is written: that is
+        # what takes the GX vote back (IFPC) and what brings the GPU out of a slumber, with the caller's lock
+        # keeping every other ring user out. Null without baldur-gpupower.
+        ('    if(!attached_ || poisoned_)return kIOReturnNotReady;\n'
+         '    /* msm_ioctl_gem_submit refuses a VM a hang made unusable. */\n',
+         '    if(!attached_ || poisoned_)return kIOReturnNotReady;\n'
+         '    if(native_adreno_board_wake)native_adreno_board_wake();\n'
+         '    /* msm_ioctl_gem_submit refuses a VM a hang made unusable. */\n'),
+        ('static uint32_t baldur_lost_fences[8];\n',
+         'extern "C" {void (*native_adreno_board_wake)(void);}\n'
+         'static uint32_t baldur_lost_fences[8];\n'),
+    )
+    for old_text, new_text in submit_edits:
+        require(submit.count(old_text) == 1, f'NativeAdrenoSubmit.cpp changed: {old_text!r}')
+        submit = submit.replace(old_text, new_text)
+    patched_submit = objs_dir / 'patched/NativeAdrenoSubmit.cpp'
+    patched_submit.write_text(submit)
+    cpp_sources = [patched_submit if src.name == patched_submit.name else src for src in cpp_sources]
     for src in cpp_sources:
         dst = objs_dir / (src.stem + '.o')
         extra = ('-include', str(a840_dir / 'NativeAdrenoGpuContext.h')) if src.name == 'NativeAdrenoPublish.cpp' else ()

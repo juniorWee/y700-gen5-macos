@@ -19,6 +19,7 @@
 #include <libkern/c++/OSMetaClass.h>
 #include <mach/kmod.h>
 #include <net/kpi_interface.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
 #include <sys/errno.h>
@@ -144,6 +145,12 @@ public:
     bool start(IOService *provider) override
     {
         baldur_wifi_mac(address);
+        // On a Mac iBoot leaves the address here. MobileGestalt reads it first; without it each process that asks (the UDID needs it) waits
+        // 5 s for an AirPort card's node.
+        if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+            if (!chosen->getProperty("mac-address-wifi0")) (void)chosen->setProperty("mac-address-wifi0", address, sizeof address);
+            chosen->release();
+        }
         if (!IOEthernetController::start(provider)) return false;
         // One medium, "802.11 automatic": SIOCGIFMEDIA is answered from it, also while the link is down.
         OSDictionary *media = OSDictionary::withCapacity(1);

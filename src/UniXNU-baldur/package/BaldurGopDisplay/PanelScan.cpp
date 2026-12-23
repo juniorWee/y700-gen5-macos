@@ -608,9 +608,33 @@ extern "C" void *baldur_scan_begin(void)
         show(gBase);
         return nullptr;
     }
+    // The third one belongs to the GPU, which is late: the newer of the others is shown at the next refresh, then the older is free.
+    for (uint32_t i = 0; i < 30; ++i) {
+        {
+            Locked lock;
+            gRotation.settle(taken());
+            if (!gRotation.full()) break;
+        }
+        IOSleep(1);
+    }
     Locked lock;
     gDrawing = gRotation.spare();
     return gBuffer[gDrawing];
+}
+
+// In place of baldur_scan_end: the GPU has not finished with the buffer of baldur_scan_begin. false: now it has.
+extern "C" void baldur_scan_hold(bool on)
+{
+    if (on && gDrawing == Rotation::kNone) return;
+    Locked lock;
+    gRotation.held = on ? gDrawing : Rotation::kNone;
+    if (on) gDrawing = Rotation::kNone;
+}
+
+// Where that buffer is in memory, for the GPU; 0: only the boot loader's.
+extern "C" uint32_t baldur_scan_address(void)
+{
+    return gFlips && gDrawing != Rotation::kNone ? gPhysical[gDrawing] : 0;
 }
 
 extern "C" void baldur_scan_wait(void)

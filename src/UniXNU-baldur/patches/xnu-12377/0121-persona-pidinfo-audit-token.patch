@@ -1,0 +1,81 @@
+From: yzddmr6 <46088090+yzddmr6@users.noreply.github.com>
+Subject: [PATCH] persona: serve persona info by audit token
+
+SPDX-License-Identifier: APSL-2.0
+
+__persona(10, 0, info, token, &8, NULL): libsystem_containermanager's kpersona_pidinfo_audit_token(). The open XNU ends at operation 9
+and answers ENOSYS, so secinitd cannot tell a sandboxed program's persona (272 and 308 messages in lab31 and lab32: "Unable to
+obtain persona info for pid N: [78: Function not implemented]"). Only root or the process itself may ask, as for PERSONA_OP_PIDINFO.
+Unchanged from onepluspad-2pro-macos f28ed30f.
+
+---
+diff --git a/bsd/kern/sys_persona.c b/bsd/kern/sys_persona.c
+--- a/bsd/kern/sys_persona.c
++++ b/bsd/kern/sys_persona.c
+@@ -383,6 +383,45 @@ kpersona_pidinfo_syscall(user_addr_t idp, user_addr_t 
+ 	}
+ 
+ 	persona = persona_proc_get(pid);
++	if (!persona) {
++		return ESRCH;
++	}
++
++	kpersona_populate(&kinfo, persona);
++
++	persona_put(persona);
++
++	error = kpersona_copyout(&kinfo, infop);
++
++	return error;
++}
++
++static int
++kpersona_pidinfo_audit_token_syscall(user_addr_t idp, user_addr_t infop)
++{
++	int error;
++	audit_token_t token;
++	proc_t proc;
++	struct persona *persona;
++	struct kpersona_info kinfo;
++
++	error = copyin(idp, &token, sizeof(token));
++	if (error) {
++		return error;
++	}
++
++	proc = proc_find_audit_token(token);
++	if (proc == PROC_NULL) {
++		return ESRCH;
++	}
++
++	if (!kauth_cred_issuser(kauth_cred_get()) && proc != current_proc()) {
++		proc_rele(proc);
++		return EPERM;
++	}
++
++	persona = proc_persona_get(proc);
++	proc_rele(proc);
+ 	if (!persona) {
+ 		return ESRCH;
+ 	}
+@@ -496,6 +535,9 @@ persona(__unused proc_t p, struct persona_args *pargs,
+ 	case PERSONA_OP_PIDINFO:
+ 		error = kpersona_pidinfo_syscall(idp, infop);
+ 		break;
++	case PERSONA_OP_PIDINFO_AUDIT_TOKEN:
++		error = kpersona_pidinfo_audit_token_syscall(idp, infop);
++		break;
+ 	case PERSONA_OP_FIND:
+ 	case PERSONA_OP_FIND_BY_TYPE:
+ 		error = kpersona_find_syscall(infop, idp, pargs->idlen);
+diff --git a/bsd/sys/persona.h b/bsd/sys/persona.h
+--- a/bsd/sys/persona.h
++++ b/bsd/sys/persona.h
+@@ -87,6 +87,7 @@ _Static_assert(sizeof(struct kpersona_info) == 348, "s
+ #define PERSONA_OP_FIND     7
+ #define PERSONA_OP_GETPATH  8
+ #define PERSONA_OP_FIND_BY_TYPE  9
++#define PERSONA_OP_PIDINFO_AUDIT_TOKEN 10
+ 
+ #define PERSONA_MGMT_ENTITLEMENT "com.apple.private.persona-mgmt"
+ 

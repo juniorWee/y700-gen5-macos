@@ -67,9 +67,20 @@ struct BaldurBatterySnapshot {
     int32_t cycles, healthPercent, designMah, fullMah, remainingMah;
     int32_t toEmptyMin, toFullMin;                      // -1: unknown
     uint32_t adapterFamily;
-    int32_t adapterMv, adapterMa, adapterWatts;
+    int32_t adapterMv, adapterMa, adapterWatts;         // what the charger offers
+    int32_t inputMv, inputMa;                           // what comes in now; 0: not known
+    bool limitKnown, held, holdWanted;                  // the charge limit (baldur-charge=2); held: the battery rests at it
+    int32_t limit;                                      // 0: none, else what the firmware was told
+    const char *limitState;
 };
 bool baldur_platform_smart_battery_publish(const BaldurBatterySnapshot &snapshot);
+
+// The charge limit (BaldurCharge.h). Everything here only notes a wish; the battery's thread acts on it.
+bool baldur_charge_ask(uint32_t percent, uint8_t policy, const char *who);     // 0 (none) or 55 to 100; false: no such limit
+void baldur_charge_asked(uint8_t *percent, uint8_t *policy);
+bool baldur_charge_hold(bool on);                                              // rest at the present charge; false: not with this boot argument
+bool baldur_platform_smc_publish(void);                                        // BaldurSmc.cpp
+extern "C" void baldur_charge_early(void);                                     // package/BaldurDrivers, before user space
 
 // Runs the deferred constructors of a file whose IOKit classes have Apple's names, unless one of these names is taken already.
 bool baldur_platform_late_classes(const char *const *names, unsigned count, void (*constructors)(void));
@@ -88,6 +99,7 @@ void baldur_platform_acm(uint32_t mode);                // acm/: the software Ap
 
 extern "C" {
 void baldur_platform_start(void);                       // the entry point
+void baldur_platform_early(void);                       // before user space: the SysCfg service, no hardware
 // Tenths of a degree Celsius; -1000 while unknown.
 int32_t baldur_platform_battery_temp_deci(void);
 // 1 a charger or a powered port is attached, 0 none, -1 unknown.

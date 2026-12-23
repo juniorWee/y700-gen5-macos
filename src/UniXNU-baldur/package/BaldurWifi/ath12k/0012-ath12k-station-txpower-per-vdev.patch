@@ -1,0 +1,98 @@
+BaldurWifi 0012: ath12k: a station's transmit power limit goes to its vdev, not to the whole radio
+
+An access point that announces a power constraint or a country makes mac80211 report a limit right after the association. ath12k wrote it as the
+radio-wide TXPOWER_LIMIT2G/5G, and from then on the WCN7860 heard nothing any more: the network was joined, no address came, and after about
+12 s the link was lost with reason 4. On this tablet (23 December 2026, tests 32, 33, 36) that was one of two access points of the same network;
+Android works with both. The vendor driver writes the radio's limits once at its start and gives a station's limit to its vdev.
+
+After denialwm/linux-perpetua fbe54f7eb454 (pull request 252, Evgenii / smwbev) and bdd5ad4afa25 (also when the vdev comes up, because it is new
+with every connection and mac80211 reports the limit only when it changes). The log line is ours.
+
+--- a/mac.c
++++ b/mac.c
+@@ -3828,7 +3828,48 @@
+ 
+ 	return bw;
+ }
++
++/* A station's limit comes from its access point (Power Constraint, Country) or
++ * from the user and applies to that link only. 6 GHz goes through
++ * WMI_VDEV_SET_TPC_POWER_CMDID at vdev start instead.
++ *
++ * Returns false when the pdev limits apply to this vdev.
++ */
++static bool ath12k_mac_sta_set_txpower(struct ath12k *ar,
++				       struct ath12k_link_vif *arvif,
++				       struct ieee80211_bss_conf *info)
++{
++	struct ath12k_vif *ahvif = arvif->ahvif;
++	struct cfg80211_chan_def def;
++	int txpower = info->txpower;
++	int ret;
+ 
++	if (ahvif->vdev_type != WMI_VDEV_TYPE_STA ||
++	    ath12k_mac_vif_link_chan(ath12k_ahvif_to_vif(ahvif),
++				     arvif->link_id, &def) ||
++	    def.chan->band == NL80211_BAND_6GHZ)
++		return false;
++
++	/* Without a limit, replace an earlier one */
++	if (txpower <= 0 || txpower == INT_MAX)
++		txpower = def.chan->max_reg_power;
++
++	/* Keep this link out of the pdev limit of other vdevs */
++	arvif->txpower = NL80211_TX_POWER_AUTOMATIC;
++
++	ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
++					    WMI_VDEV_PARAM_TX_PWRLIMIT,
++					    txpower);
++	if (ret)
++		ath12k_warn(ar->ab, "failed to set vdev %d tx power limit %d: %d\n",
++			    arvif->vdev_id, txpower, ret);
++	else
++		ath12k_info(ar->ab, "station power limit %d dBm (asked for %d, channel's maximum %d)\n",
++			    txpower, info->txpower, def.chan->max_reg_power);
++
++	return true;
++}
++
+ static void ath12k_bss_assoc(struct ath12k *ar,
+ 			     struct ath12k_link_vif *arvif,
+ 			     struct ieee80211_bss_conf *bss_conf)
+@@ -3952,6 +3993,11 @@
+ 
+ 	arvif->is_up = true;
+ 	arvif->rekey_data.enable_offload = false;
++
++	/* The vdev is new on each connection, and mac80211 reports the limit
++	 * only when it changes.
++	 */
++	ath12k_mac_sta_set_txpower(ar, arvif, bss_conf);
+ 
+ 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC,
+ 		   "mac vdev %d up (associated) bssid %pM aid %d\n",
+@@ -4907,8 +4953,10 @@
+ 		ath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac vdev_id %i txpower %d\n",
+ 			   arvif->vdev_id, info->txpower);
+ 
+-		arvif->txpower = info->txpower;
+-		ath12k_mac_txpower_recalc(ar);
++		if (!ath12k_mac_sta_set_txpower(ar, arvif, info)) {
++			arvif->txpower = info->txpower;
++			ath12k_mac_txpower_recalc(ar);
++		}
+ 	}
+ 
+ 	if (changed & BSS_CHANGED_MCAST_RATE &&
+@@ -10411,7 +10459,10 @@
+ 		break;
+ 	}
+ 
+-	if (link_conf)
++	/* A station's limit is set on its vdev once the access point is known.
++	 * Until then link_conf may still hold the previous one's.
++	 */
++	if (link_conf && ahvif->vdev_type != WMI_VDEV_TYPE_STA)
+ 		arvif->txpower = link_conf->txpower;
+ 	else
+ 		arvif->txpower = NL80211_TX_POWER_AUTOMATIC;

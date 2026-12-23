@@ -1,0 +1,29 @@
+Front and rear camera of the TB323FU (baldur, SM8850P) under macOS 27.3. Written for this tablet; the sequences and the way into macOS come from:
+
+zhangxucheng018/UniXNU-iceland ed9dc17, package/camera/IcelandCameraHw.c, IcelandCameraStream.h (BSD-2-Clause-Patent by their SPDX lines; the
+repository's LICENSE file is empty)
+    the base: raw path CSIPHY -> CSID 0 -> TFE 0 write master 23 -> memory, clock controller and PLL values, order of the steps, the hand-driven
+    sensor bus, PMIC pins, page attributes of the camera's window
+mzakamin-hub/UniXNU-iceland a059578 (the same files, further on)
+    a comparison: its notes say which of these steps gave pictures on that board
+yzddmr6/onepluspad-2pro-macos f28ed30f (BSD-2-Clause-Patent)
+    drivers/common/include/Sm8750MmVotes.h, copied unchanged; userland/camera-extension/ErhaiCameraExtension.m and its launchd job: form of the
+    extension, buffer count, discontinuity flags; the PLL set up from reset each time
+joonhoekim/tb323fu-linux 26d6c91
+    kernel/patches/0045 (GPL-2.0) and 0063: register tables of exactly these two sensors, power-up order, colour order. The tables are NOT in this
+    folder: scripts/build-baldur-camera.py takes them from the owner's copy at build time into the build folder. A kernel built with them holds
+    values from a GPL-2.0 file and is for the owner's use, not for publishing under this licence.
+    userspace/platform/libcamera/ipa-patched/softisp/*.yaml (CC0-1.0): colour gains, colour matrices, lens shading, also taken at build time
+torvalds/linux, drivers/media/platform/qcom/camss, drivers/clk/qcom/camcc-kaanapali.c, drivers/interconnect/qcom/kaanapali.c (GPL-2.0)
+    facts only, no code: register meanings, settle count formula, which bus carries what
+this repository: package/BaldurUsb (request slot, PMIC arbiter, choice of a free SMMU entry), package/BaldurDp (form of the I/O layer and tests)
+
+Different here
+    Our sensors, supplies, pins, PHYs 2 and 3, link rates, 0.88 V instead of 0.9 V.
+    Everything found is put back; a power switch that does not go off keeps its bus.
+    Request slot 0 and the multimedia bus are shared with BaldurVideo and BaldurSd by common words.
+    Exposure, gain and focus in the kernel, from statistics of the raw frames.
+    Own software image processor (extension/BaldurCameraIsp.h) and own extension code.
+    tests/: hardware model, image processor, extension against a played kernel.
+
+Licence: BSD-2-Clause-Patent, see LICENSE.

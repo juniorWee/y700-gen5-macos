@@ -103,5 +103,14 @@ bool baldur_audio_pin(unsigned pin, unsigned function, unsigned pull, unsigned m
     chip[i].powered = out;
     return true;
 }
-bool baldur_audio_pin_read(unsigned pin, uint32_t *control, uint32_t *io) {(void)pin; *control = 1; *io = 0; return true;}
+bool baldur_audio_pin_read(unsigned pin, uint32_t *control, uint32_t *io)
+{
+    (void)pin;
+    *control = 1;
+    *io = 0;
+#ifdef CHIP_OTHER_PINS
+    if (pin == 161) sim_codec_pin_read(control, io);
+#endif
+    return true;
+}
 #endif

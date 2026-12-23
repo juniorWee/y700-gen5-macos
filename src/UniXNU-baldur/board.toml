@@ -250,6 +250,8 @@ remove = ["payload.skip_setup_tool", "payload.runtime.appsync", "payload.runtime
 [os_overrides."macos-27.3-26C5035r".payload.runtime]
 target = "macos27"
 build = "26C5035r"
+# UniXNU's login agent that opens the last session's programs again; UniXNU itself dropped it on 23 December (484b8a6).
+session_restorer = false
 gpu_addon = false
 wifi_tool = "scripts/build-baldur-wifi.py"
 wifi_target = "macos27"
@@ -260,6 +262,24 @@ tool = "scripts/build-baldur-boot-runtime.py"
 # root container; ours is the read-only verified OS image. The owner shim (UniXNU scripts/macos-boot-shims) has nothing
 # to mount; the kernel shows it over apfs.fs/Contents/Resources with apfs-boot-shim=1. As sheng.
 boot_shims = true
+
+# MobileGestalt's factory data, "nothing recorded" (a Mac's erased partition reads so). It looks here first; without it every process that is
+# not allowed to see the service (BaldurSysCfg.cpp) waits 5 s, once.
+[os_overrides."macos-27.3-26C5035r".adt.chosen.bytes]
+syscfg-v2-data = "ffffffffffffffffffffffffffffffffffffffffffffffff"
+
+# No effaceable storage and no Secure Enclave: apfs.kext then wraps a container's key bag with its built-in key instead of failing
+# (APFSVolumeSetUnlockRecord, which a new user account needs). As onepluspad-2pro-macos and y700-gen3-macos.
+[os_overrides."macos-27.3-26C5035r".adt.defaults.u32]
+no-effaceable-storage = 1
+
+# More of Apple's own kernel extensions, on top of the profile's list: network volumes (Finder > Connect to Server) and USB network adapters
+# (NCM: RTL8156, AX88179; ECM; the RTL8153). nfs cannot be linked this way: it uses kernel data without a symbol.
+[os_overrides."macos-27.3-26C5035r".kernel.prelink]
+extra_args = [
+  "--root", "com.apple.filesystems.smbfs", "--root", "com.apple.filesystems.autofs",
+  "--root", "com.apple.driver.usb.cdc.ncm", "--root", "com.apple.driver.usb.cdc.ecm", "--root", "com.apple.driver.usb.realtek8153patcher",
+]
 
 [os_overrides."macos-27.3-26C5035r".kernel]
 defconfig = "baldur_macos_defconfig"
@@ -298,8 +318,14 @@ archives = [
   # Built-in speakers (docs/baldur-audio.md); links in local/audio-fw/aw882xx_acf.bin (private).
   "build-baldur-audio.py",
   "build-baldur-sensors.py",
+  # The two vibration motors: a click for each key of the on-screen keyboard (docs/baldur-haptics.md).
+  "build-baldur-haptics.py",
   # DisplayPort on the bottom connector (docs/baldur-dp.md); after the display, whose class description it uses.
   "build-baldur-dp.py",
+  # Both cameras (docs/baldur-camera.md) and the microSD slot (docs/baldur-sd.md, after the source storage, whose classes it uses).
+  "build-baldur-video.py",      # video decoder (docs/baldur-video.md); it owns the words by which it and the next two share the power requests
+  "build-baldur-camera.py",
+  "build-baldur-sd.py",
   # Bluetooth, powered through build-baldur-wifi.py (docs/baldur-bluetooth.md).
   "build-baldur-bluetooth.py",
 ]
@@ -334,8 +360,17 @@ kernel_args = [
   # /data/local/tmp/macos-root.img, and ShengUfs (PinnedMap.h) refuses any write outside its blocks.
   "native-ufs-wb=0", "data-persist=2", "log=1",
   "panic-hold=1",
-  # As wuji on the same SoC: no watchdog backend (watchdogd job off), and lite=1 drops network/iCloud jobs.
-  "disable-watchdogd=1", "lite=1",
+  # As wuji on the same SoC: no watchdog backend (watchdogd job off).
+  "disable-watchdogd=1",
+  # bluetoothd (it reads kern.bootargs, in this order): a controller of the kind that takes the standard's extended advertising and scanning,
+  # still on the serial line (3, H4). Without them it asks for Broadcom's MultiAdv commands, which this chip lacks, and never advertises:
+  # AirDrop to an iPhone, Handoff. As onepluspad-2pro-macos v0.11.0 on the WCN7861; BtHciShim.h has the other half.
+  "bt_pcie_srs=2", "bt-transport-override=3",
+  # cs-lazy=1: a signature with 16 KiB hash pages is checked block by block at first use. Without it launchd's first thread reads and hashes
+  # the whole dyld shared cache (4.8 s of every start, m3-log31: 44.32 to 49.16 s) and every program waits while it is read once in full.
+  # timebase-user=1: mach_absolute_time without a trap although timebase-hz scales it. Both as UniXNU-iceland on this chip; upstream's
+  # record of the Yoga Slim 7x: launchd to WindowServer from 143 to 24 s with the two, 0.9 instead of 3.4 GB read.
+  "cs-lazy=1", "timebase-user=1",
   # storage-probe=1: startup checkpoints and the panic message (0102) go to the log window.
   "storage-probe=1",
   # Gunyah virtual watchdog (SMC 0x86000005..8): UEFI leaves it armed; without uefi-watchdog=1 (or autoreset) nothing
@@ -353,6 +388,8 @@ kernel_args = [
   "fb-half=2", "fb-bgra=1", "vsync=120", "vsync-fixed=1", "stderr-log=1", "msgbuf=524288",
   # sample=1 logs how much of a frame is black. The display waits for the GPU's fence only while the Adreno driver has one.
   "baldur-gop-sample=1",
+  # The loader takes exactly owned_memory_size (payload.adt below).
+  "window-auto=0",
 ]
 
 # The second boot argument line (patches/xnu-12377/0112): only the board's own kernel drivers read it. The line above is almost full
@@ -362,12 +399,16 @@ kernel_args = [
 [os_overrides."macos-27.3-26C5035r".adt.chosen.string]
 # iceland-gpu-perf=14: starts at 902 MHz; iceland-gpu-dcvs-max=18: up to 1200 MHz while cool (the same chip runs so in UniXNU-iceland and in
 # MiaM1ku's port, also without Android's adaptive clock distribution). The driver steps down from 82 C.
-baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-min=5 iceland-gpu-dcvs-max=18 baldur-clock=2 baldur-backlight=2 baldur-battery=2 baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=adid,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,bluetoothd,BlueTool baldur-wifi=2 baldur-awdl=1 awdl=1 baldur-audio=2 baldur-sensors=2 baldur-dp=2 baldur-shots=0"
+baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-min=5 iceland-gpu-dcvs-max=18 baldur-clock=2 baldur-backlight=2 baldur-battery=2 baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=adid,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,bluetoothd,BlueTool,AppleIDSettings,accountsd,appleaccountd,cdpd baldur-wifi=2 baldur-awdl=1 awdl=1 baldur-audio=2 baldur-sensors=2 baldur-dp=2 baldur-haptics=2 baldur-charge=2 baldur-sd=1 baldur-light=1 baldur-video=2 baldur-mic=2 baldur-gpurecover=2 baldur-drivers=8 baldur-drivers-gap=3 baldur-shots=0"
 
 [os_overrides."macos-27.3-26C5035r".payload.adt]
 chip_id = "6050"
-# 12 GiB of the high bank (0x8c0000000..0xc00000000), one run without holes; 0x200000000 (8 GiB) is what y700g5-macos uses.
-owned_memory_size = "0x300000000"
+# The high bank from 0x8c0000000 up, 12.98 GiB. UEFI still holds pieces near its top, so the loader fills a table of ranges the
+# kernel leaves alone; it needs window-auto=0 in kernel_args (else the loader picks a window size by itself).
+owned_memory_size = "0x33ee00000"
+owned_memory_floor = "0x8c0000000"
+owned_memory_excluded_ranges = 64
+loader_inputs = true
 
 [os_overrides."macos-27.3-26C5035r".bootimg.image]
 ramdisk_compression = "uefi-chunks"

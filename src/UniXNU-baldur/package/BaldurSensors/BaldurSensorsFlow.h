@@ -29,6 +29,8 @@ public:
         owed_ = false;
     }
     bool owed() const {return owed_;}
+    // One of these for each of our ports: two may be owed at the same time.
+    static uint32_t toPort(const uint8_t *packet, uint32_t length) {return length < QCOM_QRTR_HEADER ? 0 : word(packet + 28);}
 
     // A received packet, before the router gets it. True when it asked for a confirmation: call answer() once it has been dealt with.
     bool take(uint8_t *packet, uint32_t length)

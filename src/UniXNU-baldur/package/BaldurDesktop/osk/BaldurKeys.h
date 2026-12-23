@@ -6,8 +6,13 @@
 #import <AppKit/AppKit.h>
 #include "BaldurOskFocus.h"
 
-void baldurKeysPrepare(void (*log)(const char *format, ...), void (^closed)(void));     // closed: by its own key
-void baldurKeysShow(CGPoint finger, bool hasFinger);        // finger: what was just tapped must stay visible (desktop, from the top left)
+void baldurKeysPrepare(void (*log)(const char *format, ...), void (^closed)(void), void (^changed)(void));
+    // closed: by its own key; changed: another size or form, by the user
+void baldurKeysShow(CGPoint finger, bool hasFinger);        // finger: the small nine-key one takes a corner that leaves it visible (desktop, from the top left)
+bool baldurKeysWide(void);                                  // it takes the whole width, at the bottom (BaldurRoom.h)
+CGRect baldurKeysFrame(double *top);                        // from the top left; top: the menu bar's lower edge
+void baldurKeysToTop(void);                                 // until it is hidden: the field at the bottom cannot be moved
+void baldurKeysDigits(void);                                // shown for a code: it starts with the digits
 void baldurKeysHide(void);
 bool baldurKeysShown(void);
 bool baldurKeysAt(CGPoint p);

@@ -1,0 +1,20 @@
+{
+  "comment": "IOSurface's exported functions in Apple's kernelcache of macOS 27.3 (26C5035r); the kernel link does not see other extensions, so build-baldur-video.py binds these",
+  "kernelcache_sha256": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+  "collection_slide": "0x1f000000000",
+  "functions": {
+    "__ZN13IOSurfaceRoot13lookupSurfaceEjP4task": "0xfffffe000aef3e80",
+    "__ZN9IOSurface17deviceLockSurfaceEj": "0xfffffe000aee5b9c",
+    "__ZN9IOSurface19deviceUnlockSurfaceEj": "0xfffffe000aee5bfc",
+    "__ZNK9IOSurface12getAllocSizeEv": "0xfffffe000aedf3d8",
+    "__ZNK9IOSurface13getPlaneCountEv": "0xfffffe000aee27b0",
+    "__ZNK9IOSurface13getPlaneWidthEj": "0xfffffe000aee2a74",
+    "__ZNK9IOSurface14getAllocOffsetEv": "0xfffffe000aee27bc",
+    "__ZNK9IOSurface14getPixelFormatEv": "0xfffffe000aee2744",
+    "__ZNK9IOSurface14getPlaneHeightEj": "0xfffffe000aee2b40",
+    "__ZNK9IOSurface14getPlaneOffsetEj": "0xfffffe000aee28dc",
+    "__ZNK9IOSurface19getMemoryDescriptorEv": "0xfffffe000aee2648",
+    "__ZNK9IOSurface19getPlaneBytesPerRowEj": "0xfffffe000aee2da4",
+    "__ZNK9IOSurface25getCompressionTypeOfPlaneEj": "0xfffffe000aee991c"
+  }
+}

@@ -42,3 +42,12 @@
 0114-baldur-wifi-dma-normal-nc.patch
 # A hook for package/BaldurIdle: what an idle core does instead of WFI.
 0115-baldur-cpuidle-hook.patch
+# From onepluspad-2pro-macos (work/drivers/sweep/sweep.md).
+# libdispatch's owner probe: locationd, mds_stores and others no longer crash while a serial queue drains.
+0120-kqueue-discover-only-owner-probe.patch
+0121-persona-pidinfo-audit-token.patch
+0122-work-interval-releases-thread-group.patch
+0123-clofork-at-syscalls.patch
+# Electron and Chromium programs start (VS Code).
+0124-user-va-16k-alignment.patch
+0125-volfs-union-fallback.patch

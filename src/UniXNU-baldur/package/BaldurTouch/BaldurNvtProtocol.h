@@ -11,6 +11,7 @@
 #define NVT_READ_MAX        4096u
 #define NVT_MAX_FINGERS     10u
 #define NVT_COORD_BUF_LEN   65u
+#define NVT_FRAME_LEN       79u   // with the pen's block behind the fingers (PenReport.h)
 
 #define NVT_ERR_BUS         (-5)
 #define NVT_ERR_PARAM       (-22)
@@ -99,5 +100,7 @@ int nvt_identify_nt36536(struct nvt_chip *c, int eng_reset);
 int nvt_download_firmware_nt36536(struct nvt_chip *c, const struct nvt_fw *fw);
 int nvt_get_fw_info_nt36536(struct nvt_chip *c, struct nvt_fw_info *info);
 int nvt_read_coords_nt36536(struct nvt_chip *c, struct nvt_finger out[NVT_MAX_FINGERS], unsigned *out_count, uint8_t raw[NVT_COORD_BUF_LEN]);
+// The same with length bytes (NVT_COORD_BUF_LEN or NVT_FRAME_LEN) in one transfer: fingers and pen of one moment.
+int nvt_read_frame_nt36536(struct nvt_chip *c, struct nvt_finger out[NVT_MAX_FINGERS], unsigned *out_count, uint8_t *raw, size_t length);
 
 #endif

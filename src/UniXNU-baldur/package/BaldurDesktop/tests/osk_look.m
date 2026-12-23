@@ -34,6 +34,19 @@ static void record(CGEventRef e) {
 static void recordOrder(bool in) { visible = in; }
 static void noLayout(bool on) { (void)on; }
 static bool secret(void) { return secretNow; }
+static int clicks;
+static void countClick(int kind) { (void)kind; ++clicks; }
+static void nothing(const char *format, ...) { (void)format; }
+static void putAt(int f, double x, double y);
+static void up(int f);
+static CGPoint at[OskSlots];
+static OskContact fingers[OskSlots];
+static void drag(double fromX, double fromY, double right, double lower) {      // from a place on the keyboard, by desktop points, in steps
+    putAt(0, fromX, fromY);
+    const CGPoint start = at[0];
+    for (int i = 1; i <= 10; ++i) { at[0] = CGPointMake(start.x + right * i / 10, start.y + lower * i / 10); baldurKeysTouches(at, fingers); }
+    up(0);
+}
 static NSRect screen(bool all) { NSRect r = screenAll; if (!all) r.size.height -= 25; return r; }
 
 static void idle(double seconds) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]]; }
@@ -83,6 +96,35 @@ static bool quiet(void) {       // nothing held, nothing on
     for (int f = 0; f < OskFingers; ++f) if (gContact[f].role == RoleKey || gContact[f].timer || gHand.finger[f].down) return false;
     for (int m = 0; m < OskMods; ++m) if (gMods[m].on || gMods[m].fingers) return false;
     return !gCursor && !gMenu && !gExpanded;
+}
+
+static bool near(double a, double b, double by) { return fabs(a - b) <= by; }
+static void sizes(void) {           // dragged higher and lower, floating, moved, by the corners, and back
+    baldurKeysShow(CGPointZero, false);
+    language(false, false);
+    const NSRect plain = gPanel.frame;
+    const double middle = gBoard.grip.x + gBoard.grip.w / 2;
+    drag(middle, 20, 0, 90);
+    check("docked: lower by 90 points", near(NSHeight(gPanel.frame), NSHeight(plain) - 90, 2) && NSMinY(gPanel.frame) == NSMinY(plain) && NSWidth(gPanel.frame) >= NSWidth(plain) && NSWidth(gPanel.frame) <= NSWidth(plain) + 2);
+    type("hello"); expect("and it types", @"hello");
+    drag(gBoard.grip.x + gBoard.grip.w / 2, 20, 0, 400); check("not smaller than it can be", near(NSHeight(gPanel.frame), NSHeight(plain) * 0.6, 3) && gScale[Docked] == kSize[Docked].least);
+    drag(gBoard.grip.x + gBoard.grip.w / 2, 20, 0, -600); check("nor higher", near(NSHeight(gPanel.frame), NSHeight(plain) * 1.15, 3));
+    for (int i = 0; i < 2; ++i) { putAt(0, gBoard.grip.x + gBoard.grip.w / 2, 20); up(0); } check("two taps: the usual size", NSEqualRects(gPanel.frame, plain));
+    expect("a handle types nothing", @"");
+    tap(find(OskFloat, NULL, -1)); check("floating", gMode.floating && gBoard.block && NSWidth(gPanel.frame) < NSWidth(plain) * 0.6 && NSContainsRect(screen(false), gPanel.frame) && !baldurKeysWide());
+    NSRect was = gPanel.frame;
+    drag(gBoard.width / 2, gBoard.height - 8, 150, -200); check("it follows the strip", near(NSMinX(gPanel.frame), NSMinX(was) + 150, 1) && near(NSMinY(gPanel.frame), NSMinY(was) + 200, 1) && NSEqualSizes(gPanel.frame.size, was.size));
+    was = gPanel.frame; drag(gBoard.width - 10, gBoard.height - 10, 100, 40); check("right corner: larger, the upper left stays", near(NSWidth(gPanel.frame), NSWidth(was) + 100, 2) && near(NSMinX(gPanel.frame), NSMinX(was), 1) && near(NSMaxY(gPanel.frame), NSMaxY(was), 1));
+    was = gPanel.frame; drag(10, gBoard.height - 10, 120, -90); check("left corner: smaller, the upper right stays", NSWidth(gPanel.frame) < NSWidth(was) - 100 && near(NSMaxX(gPanel.frame), NSMaxX(was), 1.5) && near(NSMaxY(gPanel.frame), NSMaxY(was), 1));
+    drag(gBoard.width / 2, gBoard.height - 8, -3000, 3000); check("stays on the screen", NSContainsRect(screenAll, gPanel.frame));
+    type("ok"); down(1, find(OskModifier, NULL, OskShift)); type("a"); idle(0.55); up(1); expect("and it types", @"okA");
+    language(true, false); type("nihao"); settle(); check("floating, composing", gMode.composing && gMode.floating && gBoard.width == OskFloatWidth); type(" "); expect("Pinyin", @"你好");
+    tap(find(OskLayout, NULL, -1)); check("nine keys, not floating 26", gMode.nine && !gMode.floating); was = gPanel.frame;
+    drag(gBoard.width - 10, gBoard.height - 10, -60, -60); check("nine keys: smaller", NSWidth(gPanel.frame) < NSWidth(was) - 40 && near(NSMinX(gPanel.frame), NSMinX(was), 1));
+    for (int i = 0; i < 2; ++i) { putAt(0, gBoard.width / 2, gBoard.height - 8); up(0); } check("two taps: the usual size", near(NSWidth(gPanel.frame), NSWidth(was), 1));
+    tap(find(OskLayout, NULL, -1)); check("back to the floating one", gMode.floating); tap(find(OskFloat, NULL, -1)); check("docked again", !gBoard.block && NSEqualRects(gPanel.frame, plain));
+    baldurKeysDigits(); check("for a code: digits", gMode.page == OskNumbers); type("123456"); expect("a code", @"123456"); page(OskLetters);
+    language(false, false); baldurKeysHide(); expect("nothing else sent", @""); check("quiet after all that", quiet());
 }
 
 static void play(void) {
@@ -138,8 +180,9 @@ static void play(void) {
     putAt(5, 300, 300); { const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); baldurKeysShow(CGPointZero, false); NSBitmapImageRep *b = [gView bitmapImageRepForCachingDisplayInRect:gView.bounds];
       [gView cacheDisplayInRect:gView.bounds toBitmapImageRep:b]; printf("     shown and drawn in %.1f ms\n", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from) / 1e6); }
     language(false, false); putAt(5, 320, 300); up(5); expect("a finger that was down before", @""); down(4, find(OskText, "k", 0)); up(4); expect("the fingers that were down when it hid", @"k"); language(true, false); baldurKeysHide();
-    baldurKeysShow(CGPointMake(700, 800), true); check("a field at the bottom: at the top edge", dockedAtTop() && NSContainsRect(screen(false), gPanel.frame)); type("nihao"); settle(); baldurKeysHide(); expect("hidden while composing", @"");
+    baldurKeysShow(CGPointMake(700, 800), true); check("a field at the bottom: still at the bottom", !dockedAtTop()); { double top; const CGRect f = baldurKeysFrame(&top); check("its frame from the top", fabs(CGRectGetMaxY(f) - NSHeight(screen(true))) < 2 && top >= 0 && top < 60); } baldurKeysToTop(); check("moved to the top edge", dockedAtTop() && NSContainsRect(screen(false), gPanel.frame)); type("nihao"); settle(); baldurKeysHide(); expect("hidden while composing", @"");
     settle();
+    sizes();
     baldurKeysShow(CGPointZero, false); settle(); check("starts empty", !gReading && !gMode.composing); baldurKeysHide(); check("quiet", quiet());
 }
 
@@ -181,7 +224,9 @@ static void pictures(NSString *folder) {
             settle(); language(true, true); take(@"9-pinyin");
             type("64426"); take(@"9-composing");
             [gPinyin edit:BaldurDrop otherwise:nil]; settle();
+            language(true, false); tap(find(OskFloat, NULL, -1)); take(@"float-pinyin"); type("nihao"); take(@"float-composing"); [gPinyin edit:BaldurDrop otherwise:nil]; settle(); tap(find(OskFloat, NULL, -1));
             if (!s) {
+                gScale[Docked] = 0.65; place(); take(@"26-small"); gScale[Docked] = 1; place();
                 language(false, false); take(@"26-english");
                 page(OskNumbers); take(@"26-english-123"); page(OskSymbols); take(@"26-english-symbols"); page(OskLetters);
                 tap(find(OskModifier, NULL, OskShift)); tap(find(OskModifier, NULL, OskCommand)); take(@"26-english-shift"); tap(find(OskModifier, NULL, OskCommand)); tap(find(OskModifier, NULL, OskShift)); release();
@@ -205,7 +250,7 @@ int main(int argc, char **argv) {
         NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
         setvbuf(stdout, NULL, _IOLBF, 0);
         sent = [NSMutableString string];
-        gSystem = (__typeof__(gSystem)){record, recordOrder, noLayout, secret, screen};
+        gSystem = (__typeof__(gSystem)){record, recordOrder, noLayout, secret, screen, countClick};
         screenAll = NSMakeRect(0, 0, 1520, 952);
         gPinyin = [[BaldurPinyin alloc] initWithFolder:[NSURL fileURLWithPath:@(argv[1]) isDirectory:YES] learning:NO send:^(NSString *s) { sendText(s); } changed:^(BaldurReading *r) { reading(r); }];
         makePanel();
@@ -214,6 +259,7 @@ int main(int argc, char **argv) {
         while (state < 0) idle(0.01);
         if (!state) return puts("no conversion library"), 1;
         gStore = nil;
+        gLog = nothing;
         play();
         if (argc > 2) pictures(@(argv[2]));
         puts(failures ? "FAILED" : "all passed");

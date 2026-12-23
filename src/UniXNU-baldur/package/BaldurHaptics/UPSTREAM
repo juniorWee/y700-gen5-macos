@@ -1,0 +1,12 @@
+BaldurHaptics was written for the TB323FU (baldur). Licence: BSD-2-Clause-Patent. What it builds on:
+
+- Read from this tablet: the device tree (haptic_hv_l@5A, haptic_hv_r@5B, i2c@a98000, vib_reset_l/_r) and what Android's driver says about itself
+  in /sys/class/leds/vibrator_*: AW86937 twice, 8500 mV at most, gain 0x80. Lengths of Android's own five short waves (6 to 16 ms), not the waves.
+- joonhoekim/tb323fu-linux, kernel/patches 0217 to 0245 for Linux drivers/input/misc/aw86927.c (GPL-2.0, tested on this tablet by its authors),
+  Linux aw86927.c, gcc-kaanapali.c, pinctrl-kaanapali.c (GPL-2.0): facts only, no code: register numbers and bits of the AW86937, the analog
+  settings, the order of filling its memory, that it can stay armed between clicks, clock offsets, pin functions.
+- K1ym/UniXNU-wuji, scripts/wuji_aw86937.c and wuji_haptics_hw.c (BSD-2-Clause-Patent, sister tablet with the same two chips): cross-check of the
+  same facts; its author compared them with Lenovo's haptic.ko. No code taken.
+- package/BaldurAudio/BaldurAudioI2c.cpp (from UniXNU-wuji's WujiAudioI2c.c, BSD-2-Clause-Patent): HapticsBus.cpp follows its order for clocks and
+  engine. The transfer engine is GeniI2c.c of package/BaldurQcom.
+- The waves, their counter part and the heat budget are our own.

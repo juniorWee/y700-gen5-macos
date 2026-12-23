@@ -52,9 +52,9 @@ static_assert(sizeof(Head) <= kHeadBlocks * kBlock, "header blocks");
 IOLock *gLock, *gWriteLock;   // readers and events; the head and the region
 Head *gHead;
 uint8_t *gStage;
-uint32_t gLab, gApps = 1, gShotEvery = 10, gShotsUntil = 0, gRegion, gNextBlock = kFirstReport, gStageUsed, gWritten;
+uint32_t gLab, gCollect = 125, gApps = 1, gShotEvery = 10, gShotsUntil = 0, gRegion, gNextBlock = kFirstReport, gStageUsed, gWritten;
 bool gReportOpen, gReportBad, gModeSent;
-uint32_t gCollect, gServed;
+uint32_t gAsked, gServed;
 char gText[48];
 uint32_t gTextLength, gTextAt;
 void *gNodes[2];
@@ -152,8 +152,8 @@ void shotThread(void *, wait_result_t)
 void collect()
 {
     IOLockLock(gLock);
-    ++gCollect;
-    IOLockWakeup(gLock, &gCollect, false);
+    ++gAsked;
+    IOLockWakeup(gLock, &gAsked, false);
     IOLockUnlock(gLock);
 }
 
@@ -173,7 +173,7 @@ void timeThread(void *, wait_result_t)
         }
     }
     // The reports take about 75 s; the drivers that wait for baldur-drivers-late start after them, so one that stops the machine costs none.
-    while (seconds() + 125 < gLab) IOSleep(1000);
+    while (seconds() + gCollect < gLab) IOSleep(1000);
     collect();
     while (seconds() < gLab) IOSleep(1000);
     IOLog("BALDUR Lab: %u seconds are over, restarting\n", gLab);
@@ -274,11 +274,11 @@ int labRead(dev_t dev, struct uio *uio, int)
             gModeSent = true;
             gTextLength = uint32_t(snprintf(gText, sizeof gText, "mode %u\n", gApps ? gLab : 0));
             gTextAt = 0;
-        } else if (gServed != gCollect) {
-            gServed = gCollect;
+        } else if (gServed != gAsked) {
+            gServed = gAsked;
             gTextLength = uint32_t(snprintf(gText, sizeof gText, "collect %u\n", seconds()));
             gTextAt = 0;
-        } else if (IOLockSleep(gLock, &gCollect, THREAD_ABORTSAFE) != THREAD_AWAKENED) {
+        } else if (IOLockSleep(gLock, &gAsked, THREAD_ABORTSAFE) != THREAD_AWAKENED) {
             error = EINTR;
         }
     }
@@ -323,6 +323,7 @@ void startThread(void *, wait_result_t)
 void baldur_lab_start(void)
 {
     (void)PE_parse_boot_argn("baldur-lab", &gLab, sizeof gLab);
+    (void)PE_parse_boot_argn("baldur-lab-collect", &gCollect, sizeof gCollect);     // seconds before that restart in which the reports are made
     (void)PE_parse_boot_argn("baldur-lab-apps", &gApps, sizeof gApps);
     (void)PE_parse_boot_argn("baldur-shots", &gShotEvery, sizeof gShotEvery);
     (void)PE_parse_boot_argn("baldur-shots-until", &gShotsUntil, sizeof gShotsUntil);

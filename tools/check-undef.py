@@ -20,7 +20,11 @@ def scan(path):
     return d, w, u
 kernel = set()
 for obj in (root + '/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped', root + '/kernel/kernel.macho'):
-    if os.path.exists(obj): kernel |= {l.split()[-1] for l in nm(obj) if '(undefined)' not in l and l.split()}
+    if not os.path.exists(obj): continue
+    inside = True   # kernel.macho also lists every Apple extension; the kernel link sees none of those
+    for l in nm(obj):
+        if l.startswith('Symbols for '): inside = l.startswith('Symbols for com.apple.kernel:')
+        elif inside and '(undefined)' not in l and l.split(): kernel.add(l.split()[-1])
 given = [os.path.realpath(p) for p in sys.argv[1:]]
 others = [p for p in glob.glob(root + '/tree/build/*/*.a') if os.path.realpath(p) not in given]
 provided, multi, strong = {}, {}, {}

@@ -10,3 +10,5 @@
 0009-ath12k-no-11d-offload-scan.patch
 0010-ath12k-ring-index-guards.patch
 0011-ath12k-awdl-reinject-amsdu-subframes.patch
+0012-ath12k-station-txpower-per-vdev.patch
+0013-ath12k-no-asynchronous-sbs.patch

@@ -50,7 +50,11 @@ exercise() {
     launchctl asuser "$uid" sudo -H -u "$user" open -a TextEdit
     sleep 5
     launchctl asuser "$uid" sudo -H -u "$user" notifyutil -p org.baldur.osk.toggle      # the on-screen keyboard, for the pictures
-    sleep 35
+    sleep 6
+    launchctl asuser "$uid" sudo -H -u "$user" notifyutil -p org.baldur.osk.room-test    # does a covered window make room, and come back
+    sleep 29
+    launchctl asuser "$uid" sudo -H -u "$user" notifyutil -p org.baldur.osk.hide
+    sleep 2
     for change in "BaldurIdleDark yes" "BaldurIdleDark no" "BaldurTurn 270" "BaldurTurn 90"; do
         launchctl asuser "$uid" sudo -H -u "$user" /Applications/Y700.app/Contents/MacOS/Y700 --tell $change
         sleep 20
@@ -74,6 +78,9 @@ collect() {
     report crashes.tar.gz 20 'boot=$(sysctl -n kern.bootsessionuuid)
         find /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports -name "*.ips" -exec grep -li "$boot" {} + 2>/dev/null |
             head -60 | tar czf - -T - 2>/dev/null'
+    [ -x /private/var/ngpu/bin/baldur-video-test ] && report video.txt 170 '/private/var/ngpu/bin/baldur-video-test --limit 150'
+    # Says whether a place was found and how exactly, never the place. With Location Services off it ends at once.
+    [ -x /private/var/ngpu/bin/baldur-location ] && report location.txt 75 '/private/var/ngpu/bin/baldur-location test 60'
     report log.txt.gz 100 'log show --last boot --info --debug --style compact | gzip -1'
 }
 

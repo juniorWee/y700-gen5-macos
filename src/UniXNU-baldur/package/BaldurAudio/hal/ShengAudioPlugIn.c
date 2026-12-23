@@ -4,9 +4,9 @@
 // the output stream (3), the output volume (5) and the output mute (7).
 //
 // UniXNU-sheng's hal/ShengAudioPlugIn.c (sheng is a Xiaomi tablet; "i5xx" and "run32" are its test runs), reduced to what this tablet's
-// macOS uses: no microphone stream (4, 6), no iOS code (setting CoreAudio's clock constant, watching VirtualAudio.plugin). New: sheng's
-// service exists before the audio server starts; this tablet's comes when the speakers can play, up to minutes later or never. So the
-// plug-in waits for it, and there is no device until then.
+// macOS uses: no microphone stream in this device (4, 6: the microphones are a device of their own, Microphone.h), no iOS code (setting
+// CoreAudio's clock constant, watching VirtualAudio.plugin). New: sheng's service exists before the audio server starts; this tablet's
+// comes when the speakers can play, up to minutes later or never. So the plug-in waits for it, and there is no device until then.
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
@@ -68,6 +68,7 @@ static int mapType(uint32_t type, void **out) {
     *out = (void *)(uintptr_t)address;
     return 0;
 }
+static void micExpect(void);
 static int connectService(void) {
     if (gControl) {
         syncMutedState();
@@ -95,6 +96,7 @@ static int connectService(void) {
     diag->volume_milli = (UInt32)(gVolume * 1000.0f);
     __atomic_store_n(&gControl, c, __ATOMIC_RELEASE);   // last: from here on there is a device
     syncMutedState();
+    micExpect();
     return 0;
 }
 static Boolean haveDevice(void) {return __atomic_load_n(&gControl, __ATOMIC_ACQUIRE) != NULL;}
@@ -117,6 +119,8 @@ static UInt32 periodFrames(void) {return gControl && gControl->period_frames ? g
 // the play position: DSP, I2S, amplifier.
 static UInt32 outputLatencyFrames(void) {return periodFrames();}
 static UInt32 outputSafetyOffsetFrames(void) {return gControl && gControl->lead_frames ? gControl->lead_frames : 3 * periodFrames();}
+
+#include "Microphone.h"
 
 // ---- IUnknown --------------------------------------------------------------------------------------------------------------------
 static HRESULT QueryInterface(void *self, REFIID uuid, LPVOID *out);
@@ -207,7 +211,7 @@ static void trace(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 k
 
 static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t pid, const AudioObjectPropertyAddress *a, Boolean *out) {
     (void)d; (void)pid;
-    *out = (o == kVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
+    *out = micSettable(o, a->mSelector) || (o == kVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
            (o == kMute && a->mSelector == kAudioBooleanControlPropertyValue) ||
            (o == kOutStream && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat ||
                                 a->mSelector == kAudioStreamPropertyIsActive)) ||
@@ -227,6 +231,7 @@ static Float32 gain(void) {
 
 static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 size, const void *data) {
     if (o != kPlugIn && !haveDevice()) return kAudioHardwareBadObjectError;
+    if (o >= kMicDevice) return micSet(o, a, size, data);
     if (o == kDevice && a->mSelector == SHENG_AUDIO_EFFECTS_PROPERTY) {
         if(size != sizeof(CFPropertyListRef) || !data) return kAudioHardwareBadPropertySizeError;
         CFPropertyListRef value=*(CFPropertyListRef const *)data;
@@ -312,6 +317,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
                              UInt32 *outDataSize, void *outData) {
     const AudioObjectPropertySelector s = a->mSelector;
     if (o != kPlugIn && !haveDevice()) return kAudioHardwareBadObjectError;
+    if (o >= kMicDevice) return micProperty(o, a, inDataSize, outDataSize, outData);
     if(o==kDevice && s==SHENG_AUDIO_EFFECTS_PROPERTY) {
         if(inDataSize<sizeof(CFPropertyListRef))return kAudioHardwareBadPropertySizeError;
         int mode=0; // Only the retired generic effects' bypass state; no Dolby capability claim.
@@ -342,10 +348,11 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioObjectPropertyOwnedObjects:
         case kAudioPlugInPropertyDeviceList: {
             if (inDataSize < sizeof(AudioObjectID) || !haveDevice()) {*outDataSize = 0; return 0;}
-            ((AudioObjectID *)outData)[0] = kDevice; *outDataSize = sizeof(AudioObjectID); return 0;
+            return micList((const AudioObjectID[]){kDevice, kMicDevice}, haveMic() ? 2 : 1, inDataSize, outDataSize, outData);
         }
         case kAudioPlugInPropertyTranslateUIDToDevice: {
             CFStringRef uid = qs >= sizeof(CFStringRef) ? *(const CFStringRef *)q : NULL;
+            if (haveMic() && uid && CFStringCompare(uid, CFSTR(kMicUID), 0) == kCFCompareEqualTo) REPLY(AudioObjectID, kMicDevice);
             REPLY(AudioObjectID, haveDevice() && uid && CFStringCompare(uid, CFSTR(kDeviceUID), 0) == kCFCompareEqualTo ? kDevice : kAudioObjectUnknown);
         }
         case kAudioPlugInPropertyResourceBundle: REPLY_STR("");
@@ -511,6 +518,7 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
 // ---- IO ----------------------------------------------------------------------------------------------------------------------------
 static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)d; (void)client;
+    if (o == kMicDevice) return micStart();
     if (o != kDevice) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
     OSStatus r = 0;
@@ -532,6 +540,7 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
 }
 static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)d; (void)client;
+    if (o == kMicDevice) return micStop();
     if (o != kDevice) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
     if (gIoUsers && --gIoUsers == 0) (void)call(ShengAudioStopOutput);
@@ -539,7 +548,8 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
     return 0;
 }
 static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client, Float64 *sampleTime, UInt64 *hostTime, UInt64 *seed) {
-    (void)d; (void)o; (void)client;
+    (void)d; (void)client;
+    if (o == kMicDevice) return micZero(sampleTime, hostTime, seed);
     if (!gControl) return kAudioHardwareNotRunningError;
     uint32_t seq;
     uint64_t anchor;
@@ -554,8 +564,8 @@ static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, 
     return 0;
 }
 static OSStatus WillDoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client, UInt32 op, Boolean *will, Boolean *inPlace) {
-    (void)d; (void)o; (void)client;
-    *will = op == kAudioServerPlugInIOOperationWriteMix;
+    (void)d; (void)client;
+    *will = op == (o == kMicDevice ? kAudioServerPlugInIOOperationReadInput : kAudioServerPlugInIOOperationWriteMix);
     *inPlace = true;
     return 0;
 }
@@ -601,8 +611,12 @@ static SpeakerEffect *effect(void) {
 // Quantization uses a deterministic per-frame seed; IO contexts share no PRNG state.
 static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, AudioObjectID stream, UInt32 client, UInt32 op, UInt32 frames,
                               const AudioServerPlugInIOCycleInfo *info, void *main, void *secondary) {
-    (void)d; (void)o; (void)client; (void)secondary;
+    (void)d; (void)client; (void)secondary;
     if (!gControl) return 0;
+    if (o == kMicDevice) {
+        if (op == kAudioServerPlugInIOOperationReadInput && stream == kInStream && haveMic()) micRead(frames, info, main);
+        return 0;
+    }
     // The play position now, on the timeline GetZeroTimeStamp gives the audio server.
     const uint64_t host = mach_absolute_time(), anchor = gControl->out_anchor_host;
     const int64_t nowFrames = host > anchor ? (int64_t)((Float64)(host - anchor) / gHostTicksPerFrame) : 0;

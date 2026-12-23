@@ -7,6 +7,7 @@
 //   baldur-sensors-flip=1       90 and 270 swapped
 //   baldur-sensors-hz=N         samples a second, 5 to 50 (default 10)
 //   baldur-sensors-session=N    the DSP's FastRPC session, 3 to 5 (default 3)
+//   baldur-light=1 to 3         also streams the light sensor; what for: BaldurLight.cpp. Needs baldur-sensors=2
 // The DSP is BaldurAudio's: it starts it and is alone on its link (baldur-audio=2 or 3). Without it there is no sensor. Its thread calls
 // baldur_sensors_link/service/pace (BaldurSensors.h), which only copy messages; the work is done in two threads here:
 //   files   the DSP's sensor domain reads its configuration and this tablet's calibration through us (SensorsRpc.c), read only. Until it
@@ -24,6 +25,7 @@
 #include <stdarg.h>
 
 #include "BaldurAudio/BaldurAudioBoard.h"
+#include "BaldurLight.h"
 #include "BaldurSensors.h"
 #include "BaldurSensorsFlow.h"
 #include "BaldurSensorsHub.h"
@@ -48,7 +50,7 @@ using namespace baldur_sensors;
 
 constexpr uint32_t kFatal = 1;                                      // bit of the DSP's "slave-kernel" word
 constexpr uint32_t kRouterBytes = 2048, kFileBytes = 512, kIntents = 20;
-constexpr uint32_t kOurNode = 1, kOurPort = 0x4e01;
+constexpr uint32_t kOurNode = 1, kOurPort = 0x4e01, kLightPort = 0x4e02;     // a client of the hub each
 constexpr uint32_t kProcess = 1;                                    // Linux's first FastRPC client
 constexpr uint32_t kSession = 3;                                    // compute-cb@1, reg 3: streams 0x1003/0x80 and 0x1043/0x20
 constexpr uint32_t kPublishMs = 3000;
@@ -117,7 +119,7 @@ struct Flag {                                                       // set by on
 };
 
 struct Sensors {
-    uint32_t level, hz, session;                                    // boot arguments
+    uint32_t level, hz, session, light;                             // boot arguments
     bool pack;
 
     // The link, all under gLock.
@@ -140,16 +142,16 @@ struct Sensors {
 
     // The sensor.
     QcomQrtr qrtr;
-    Flow flow;
+    Flow flow, lightFlow;                                           // the DSP counts for each of our ports
     uint32_t reports, failures, milestone;
-    Hub hub;
+    Hub hub, lightHub;
     Turn turn;
     uint32_t node, port, announced;
     Flag streaming;
     uint32_t turned, turns, faults;
-    Hub::Sample last;
+    Hub::Sample last, lastLight;
     uint64_t firstAt, publishedAt;
-    char text[256];
+    char text[300];
 } *g;
 
 IOLock *gLock;
@@ -419,6 +421,7 @@ void report(const char *why)
 void routerData(void *, QcomQrtr *, uint32_t port, uint32_t, uint32_t, const uint8_t *data, uint32_t length)
 {
     if (port == kOurPort) g->hub.receive(data, length, now());
+    if (port == kLightPort) g->lightHub.receive(data, length, now());
 }
 void routerService(void *, QcomQrtr *, uint32_t service, uint32_t instance, uint32_t node, uint32_t port, int added)
 {
@@ -429,6 +432,7 @@ void routerService(void *, QcomQrtr *, uint32_t service, uint32_t instance, uint
     g->node = added ? node : 0;
     g->port = added ? port : 0;
     g->hub.service(added != 0);
+    g->lightHub.service(added != 0);
 }
 
 bool hubSend(const uint8_t *data, uint32_t length) {return !qcom_qrtr_send_data(&g->qrtr, kOurPort, g->node, g->port, data, length);}
@@ -453,6 +457,15 @@ void hubSample(const Hub::Sample &s, uint64_t ms)
 }
 const Hub::Ops kHub = {hubSend, hubLog, hubSample};
 
+bool lightSend(const uint8_t *data, uint32_t length) {return !qcom_qrtr_send_data(&g->qrtr, kLightPort, g->node, g->port, data, length);}
+void lightLog(const char *what, int64_t detail) {slog("hub, light: %s (%lld)", what, static_cast<long long>(detail));}
+void lightSample(const Hub::Sample &s, uint64_t)
+{
+    g->lastLight = s;
+    baldur_light_sample(s.x);
+}
+const Hub::Ops kLight = {lightSend, lightLog, lightSample};
+
 const char *stateName()
 {
     static const char *const kNames[] = {"waiting for the sensor hub", "looking for the accelerometer", "accelerometer idle", "streaming", "given up"};
@@ -469,6 +482,10 @@ void publish(uint64_t ms)
     snprintf(text, sizeof text, "%s; x %d y %d z %d (0.1 m/s2); turn %u, %u turns, %u samples; files %u opened %u missing; "
              "requests %u, answers %u, confirmed %u of %u", stateName(), x, y, z, g->turned, g->turns, g->hub.samples, g->core.status.opens,
              g->core.status.missing, g->hub.requests, g->hub.answers, g->flow.sent, g->flow.asked);
+    if (g->light) {
+        const size_t used = strlen(text);
+        snprintf(text + used, sizeof text - used, "; light %d lux, %u values", g->lastLight.x / 1000, g->lightHub.samples);
+    }
     if (!strncmp(text, g->text, sizeof text)) return;
     g->publishedAt = ms;
     strlcpy(g->text, text, sizeof g->text);
@@ -533,12 +550,15 @@ void sensorThread(void *, wait_result_t)
     qcom_qrtr_set_data_hook(&g->qrtr, routerData, nullptr);
     qcom_qrtr_set_service_hook(&g->qrtr, routerService, nullptr);
     g->flow.begin(kOurNode, routerQueue);
+    g->lightFlow.begin(kOurNode, routerQueue);
     g->hub.begin(&kHub, g->hz);
+    g->lightHub.begin(&kLight, 5, &kLightSensor);
     bool greeted = false, told = false;
     uint64_t linkedAt = 0;
+    uint32_t rest = 500;
     static uint8_t packet[kRouterBytes];
     while (!g->dead) {
-        sleep(g->sensorEvent, g->hub.waiting() || g->hub.streaming() ? 250 : 500);
+        sleep(g->sensorEvent, rest < 250 ? rest : g->hub.waiting() || g->lightHub.waiting() || g->hub.streaming() ? 250 : 500);
         const uint64_t ms = now();
         if (g->linked && !linkedAt) {
             linkedAt = ms;
@@ -556,10 +576,12 @@ void sensorThread(void *, wait_result_t)
             slog("router closed");
             greeted = false;
             g->flow.begin(kOurNode, routerQueue);
+            g->lightFlow.begin(kOurNode, routerQueue);
             qcom_qrtr_init(&g->qrtr, kOurNode, routerSend, nullptr);
             qcom_qrtr_set_data_hook(&g->qrtr, routerData, nullptr);
             qcom_qrtr_set_service_hook(&g->qrtr, routerService, nullptr);
             g->hub.service(false);
+            g->lightHub.service(false);
         }
         for (;;) {
             uint32_t length = 0;
@@ -572,20 +594,28 @@ void sensorThread(void *, wait_result_t)
             }
             IOLockUnlock(gLock);
             if (!length) break;
-            const bool confirm = g->flow.take(packet, length);
+            Flow &flow = Flow::toPort(packet, length) == kLightPort ? g->lightFlow : g->flow;
+            const bool confirm = flow.take(packet, length);
             (void)qcom_qrtr_receive(&g->qrtr, packet, length);
             if (!confirm) continue;
-            g->flow.answer();
-            if (g->flow.asked <= 3) slog("router: the DSP asks for confirmation %u: %s", g->flow.asked, g->flow.owed() ? "the link refuses, again later" : "sent");
+            flow.answer();
+            if (flow.asked <= 3) slog("router: the DSP asks for confirmation %u: %s", flow.asked, flow.owed() ? "the link refuses, again later" : "sent");
         }
-        if (g->routerUp) g->flow.answer();                          // one that was refused
+        if (g->routerUp) {                                          // one that was refused
+            g->flow.answer();
+            g->lightFlow.answer();
+        }
         if (g->level >= 2 && g->serving) {
             const bool lit = baldur_screen_lit();
             if (!lit) g->turn.forget();
             g->hub.tick(now(), lit);                                // not ms: samples have come since, and turning the picture takes half a second
             if (g->hub.failures != g->failures && g->reports++ < 8) report("trouble");
             g->failures = g->hub.failures;
-            g->streaming = g->hub.streaming();
+            if (g->light) {
+                g->lightHub.tick(now(), lit);
+                rest = baldur_light_tick(now(), lit && g->lightHub.alive());
+            }
+            g->streaming = g->hub.streaming() || g->lightHub.streaming();
         }
         uint64_t address = 0;
         uint32_t status = 0;
@@ -620,6 +650,8 @@ extern "C" void baldur_sensors_start(void)
         s->turn.flip = PE_parse_boot_argn("baldur-sensors-flip", &value, sizeof value) && value;
         slog("level %u: %u samples a second, session %u%s", level, s->hz, s->session, s->turn.flip ? ", turned over" : "");
         s->pack = checkPack();
+        s->light = baldur_light_level();
+        if (s->light && level < 2) slog("baldur-light needs baldur-sensors=2: no light");
         g = s;
         thread_t t = nullptr;
         if (kernel_thread_start(sensorThread, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);

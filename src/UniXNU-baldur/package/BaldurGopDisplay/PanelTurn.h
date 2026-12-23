@@ -62,48 +62,51 @@ inline void columns4(const uint8_t *r0, const uint8_t *r1, const uint8_t *r2, co
     out[3] = (Pixels4)__builtin_shufflevector(ab1, cd1, 1, 3);
 }
 
+// One tile of a band: up to 16 x 16 pixels of the picture from (x0, y0) on. in: the picture's row y0.
+__attribute__((always_inline)) inline void turnTile(const Job &j, const uint8_t *in, uint32_t x0, uint32_t rows, uint32_t columns, uint32_t panelX)
+{
+    const bool left = j.turn == 90;                         // rows run left to right on the panel, columns from its lower edge up
+    alignas(64) Pixels4 tile[kTile][4];
+    if (rows == kTile && columns == kTile) {
+        for (uint32_t r = 0; r < kTile; r += 4) {
+            const uint8_t *row[4];
+            for (uint32_t k = 0; k < 4; ++k) row[k] = in + uint64_t(left ? r + k : kTile - 1 - r - k) * j.pictureStride + uint64_t(x0) * 4;
+            for (uint32_t c = 0; c < kTile; c += 4) {
+                Pixels4 turned[4];
+                columns4(row[0] + c * 4, row[1] + c * 4, row[2] + c * 4, row[3] + c * 4, turned);
+                for (uint32_t k = 0; k < 4; ++k) tile[c + k][r / 4] = turned[k];
+            }
+        }
+    } else {
+        for (uint32_t c = 0; c < columns; ++c)
+            for (uint32_t r = 0; r < rows; ++r)
+                __builtin_memcpy((uint32_t *)tile[c] + r, in + uint64_t(left ? r : rows - 1 - r) * j.pictureStride + uint64_t(x0 + c) * 4, 4);
+    }
+    for (uint32_t c = 0; c < columns; ++c) {
+        const uint64_t panelY = left ? j.width - 1 - (x0 + c) : x0 + c;
+        uint8_t *out = j.panel + panelY * j.panelStride + uint64_t(panelX) * 4;
+        if (rows == kTile) {
+            // The panel memory only accepts what fits its alignment: whole vectors when the line allows it, pixels otherwise.
+            if (!((uintptr_t)out & 15)) {
+                volatile Pixels4 *line = (volatile Pixels4 *)out;
+                line[0] = tile[c][0];
+                line[1] = tile[c][1];
+                line[2] = tile[c][2];
+                line[3] = tile[c][3];
+                continue;
+            }
+        }
+        volatile uint32_t *pixel = (volatile uint32_t *)out;
+        for (uint32_t r = 0; r < rows; ++r) pixel[r] = ((const uint32_t *)tile[c])[r];
+    }
+}
+
 inline void band(const Job &j, uint32_t index)
 {
     const uint32_t y0 = index * kTile, rows = j.height - y0 < kTile ? j.height - y0 : kTile;
-    const bool left = j.turn == 90;                         // rows run left to right on the panel, columns from its lower edge up
-    const uint32_t panelX = left ? y0 : j.height - y0 - rows;
+    const uint32_t panelX = j.turn == 90 ? y0 : j.height - y0 - rows;
     const uint8_t *in = j.picture + uint64_t(y0) * j.pictureStride;
-    alignas(64) Pixels4 tile[kTile][4];
-    for (uint32_t x0 = 0; x0 < j.width; x0 += kTile) {
-        const uint32_t columns = j.width - x0 < kTile ? j.width - x0 : kTile;
-        if (rows == kTile && columns == kTile) {
-            for (uint32_t r = 0; r < kTile; r += 4) {
-                const uint8_t *row[4];
-                for (uint32_t k = 0; k < 4; ++k) row[k] = in + uint64_t(left ? r + k : kTile - 1 - r - k) * j.pictureStride + uint64_t(x0) * 4;
-                for (uint32_t c = 0; c < kTile; c += 4) {
-                    Pixels4 turned[4];
-                    columns4(row[0] + c * 4, row[1] + c * 4, row[2] + c * 4, row[3] + c * 4, turned);
-                    for (uint32_t k = 0; k < 4; ++k) tile[c + k][r / 4] = turned[k];
-                }
-            }
-        } else {
-            for (uint32_t c = 0; c < columns; ++c)
-                for (uint32_t r = 0; r < rows; ++r)
-                    __builtin_memcpy((uint32_t *)tile[c] + r, in + uint64_t(left ? r : rows - 1 - r) * j.pictureStride + uint64_t(x0 + c) * 4, 4);
-        }
-        for (uint32_t c = 0; c < columns; ++c) {
-            const uint64_t panelY = left ? j.width - 1 - (x0 + c) : x0 + c;
-            uint8_t *out = j.panel + panelY * j.panelStride + uint64_t(panelX) * 4;
-            if (rows == kTile) {
-                // The panel memory only accepts what fits its alignment: whole vectors when the line allows it, pixels otherwise.
-                if (!((uintptr_t)out & 15)) {
-                    volatile Pixels4 *line = (volatile Pixels4 *)out;
-                    line[0] = tile[c][0];
-                    line[1] = tile[c][1];
-                    line[2] = tile[c][2];
-                    line[3] = tile[c][3];
-                    continue;
-                }
-            }
-            volatile uint32_t *pixel = (volatile uint32_t *)out;
-            for (uint32_t r = 0; r < rows; ++r) pixel[r] = ((const uint32_t *)tile[c])[r];
-        }
-    }
+    for (uint32_t x0 = 0; x0 < j.width; x0 += kTile) turnTile(j, in, x0, rows, j.width - x0 < kTile ? j.width - x0 : kTile, panelX);
 }
 
 // Four pixels from four neighbours each: (b * w[1] + c * w[2] - a * w[0] - d * w[3]) / 128 for every byte, kept within 0..255. With vector

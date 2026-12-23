@@ -21,6 +21,19 @@ in the package. mac80211, cfg80211, MHI and QRTR are GPL-2.0: a kernel with this
 | `baldur-awdl` | 0/absent: no awdl0, the radio core never hears of AWDL. 1: awdl0 for AirDrop (needs `baldur-wifi=2`). Other values: as 0 |
 
 Order for a first test: 1, 3, 4, 2. The start function returns at once; a line `next: ...` is flushed to storage before each step that can hang.
+| `baldur-wifi-mhz` | For tests: joins only access points on this frequency, for example 5240 |
+| `baldur-wifi-debug` | For tests: the core's debug mask (0x212: commands, joins, rules). The log then holds the network's name and addresses |
+
+## Joined, but nothing comes in
+
+Tests 32, 33 and 36 joined the access point at 5240 MHz, sent requests for an address, received not one packet and lost the link after about 12 s
+(reason 4). The one at 5805 MHz, of the same network, always worked. ath12k writes the power limit that an access point announces (Power Constraint,
+Country) for the whole radio, and the WCN7860 hears nothing after that. `ath12k/0012` gives the limit to the link, as the vendor driver does; it follows
+denialwm/linux-perpetua pull request 252, which describes exactly this on a OnePlus 15. `ath12k/0013` takes away the firmware's leave to put both radios
+into the 5 GHz band on its own (that project's pull request 264, first in yzddmr6/linux-sm8750-erhai), as Android does here with `enable_sbs=0`.
+
+Whatever the cause: an access point that has not sent a single packet 5 s after the join is left for another one of the same network, and is not chosen
+again for 10 minutes.
 
 ## Kernel patch (required)
 
@@ -79,7 +92,7 @@ start-up is ignored once, because this macOS never had a radio and may have "off
 system keychain and read it back without an error; no log shows a restart after that yet. The Y700-5th-Gen port needed a password file because its
 own daemon read the keychain (-25293); ours never asks for a password there.
 
-## AirDrop (awdl0), not tried on the tablet
+## AirDrop (awdl0)
 
 `BaldurWifiAwdl.cpp` (requests, packets), `BaldurWifiAwdlEther.cpp` (the interface), `WifiAwdlCore.h` (sheng's request layouts). The protocol is the
 core's `nw_awdl_*.c`: a second device in the firmware (P2P device) that visits channels 6, 44 and 149 with remain-on-channel, a few milliseconds at

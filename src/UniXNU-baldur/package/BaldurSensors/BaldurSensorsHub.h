@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The accelerometer's life at the DSP's sensor hub (QMI service 400): find it, stream it while it is wanted, switch it off. One request at a
+// A sensor's life at the DSP's sensor hub (QMI service 400): find it, stream it while it is wanted, switch it off. One request at a
 // time; each has two seconds, failures wait longer and longer and end after a while. No kernel: tests/logic_host.cpp runs it against a model.
 #pragma once
 #include <stdint.h>
@@ -8,10 +8,19 @@
 
 namespace baldur_sensors {
 
+struct Kind {
+    const char *type;                                               // as the hub calls it
+    const char *found, *missing;                                    // for the log
+    uint8_t least;                                                  // numbers in a sample
+    bool onChange;                                                  // it speaks when its value changes: once it has, silence is no failure
+};
+constexpr Kind kAccelerometer = {"accel", "accelerometer found, sensors of that kind", "no accelerometer yet, searches", 3, false};
+constexpr Kind kLightSensor = {"ambient_light", "light sensor found, sensors of that kind", "no light sensor yet, searches", 1, true};
+
 class Hub {
 public:
     enum State : uint8_t {Absent, Unknown, Known, On, GaveUp};
-    struct Sample {int32_t x, y, z;};                               // mm/s2
+    struct Sample {int32_t x, y, z;};                               // mm/s2; of the light sensor: x, millilux
     struct Ops {
         bool (*send)(const uint8_t *data, uint32_t length);
         void (*log)(const char *what, int64_t detail);
@@ -25,9 +34,11 @@ private:
     static constexpr uint32_t kFailuresMost = 24;                   // in a row: two minutes of searching, or a quarter of an hour of the rest
 
     const Ops *ops_ = nullptr;
+    const Kind *kind_ = &kAccelerometer;
     State state_ = Absent;
     Request pending_ = None;
     bool dirty_ = false;                                            // the hub may still stream although it is not wanted or not known
+    bool fed_ = false;                                              // a sample has come since the last start
     uint16_t transaction_ = 0;
     uint32_t hz_ = 10, failures_ = 0, searches_ = 0;
     uint64_t sentAt_ = 0, notBefore_ = 0, lastSample_ = 0;
@@ -51,13 +62,15 @@ private:
         uint8_t payload[48], message[128], frame[160];
         uint32_t length = 0, id = SSC_MSG_DISABLE_REQ;
         if (what == Find) {
-            length = ssc_build_suid_req(payload, sizeof payload, "accel", 1, 1);
+            length = ssc_build_suid_req(payload, sizeof payload, kind_->type, 1, 1);
             id = SSC_MSG_SUID_REQ;
+        } else if (what == Start && kind_->onChange && !(failures_ & 1)) {     // has no payload; after a failure asked for by a rate instead
+            id = SSC_MSG_ON_CHANGE_CONFIG;
         } else if (what == Start) {
             length = ssc_build_sensor_config(payload, sizeof payload, sfx_float_from_ratio(hz_, 1));
             id = SSC_MSG_SENSOR_CONFIG;
         }
-        if (what != Stop && !length) return false;
+        if (!length && (id == SSC_MSG_SUID_REQ || id == SSC_MSG_SENSOR_CONFIG)) return false;
         length = ssc_build_request(message, sizeof message, what == Find ? &ssc_suid_lookup : &sensor_, id, SSC_DELIVERY_WAKEUP, payload, length, -1);
         if (length) length = ssc_build_qmi_request(frame, sizeof frame, ++transaction_ ? transaction_ : ++transaction_, message, length, -1);
         if (!length || !ops_->send(frame, length)) {
@@ -66,7 +79,10 @@ private:
         }
         pending_ = what;
         sentAt_ = ms;
-        if (what == Start) dirty_ = true;
+        if (what == Start) {
+            dirty_ = true;
+            fed_ = false;
+        }
         ++requests;
         return true;
     }
@@ -102,7 +118,7 @@ private:
         state_ = Known;
         failures_ = 0;
         notBefore_ = ms;
-        ops_->log("accelerometer found, sensors of that kind", list.count);
+        ops_->log(kind_->found, list.count);
     }
 
     void event(const SscEvent &e, uint64_t ms)
@@ -119,12 +135,13 @@ private:
             if (others++ < kOthersLogged) ops_->log("an event other than a sample, id", e.msg_id);
             return;
         }
-        if (ssc_parse_sensor_event(e.payload, e.length, &v) || v.count < 3) return;
+        if (ssc_parse_sensor_event(e.payload, e.length, &v) || v.count < kind_->least) return;
         if (!dirty_) return;                                        // a late one of a stream that is off
         lastSample_ = ms;
         failures_ = 0;
         ++samples;
-        ops_->sample({sfx_milli(v.data[0]), sfx_milli(v.data[1]), sfx_milli(v.data[2])}, ms);
+        fed_ = true;
+        ops_->sample({sfx_milli(v.data[0]), v.count > 1 ? sfx_milli(v.data[1]) : 0, v.count > 2 ? sfx_milli(v.data[2]) : 0}, ms);
     }
 
 public:
@@ -132,14 +149,17 @@ public:
     uint32_t answers = 0, events = 0, others = 0, lastEvent = 0, failures = 0;    // for the log
     uint16_t lastAnswer = 0;                                        // the transaction; requests counts ours
 
-    void begin(const Ops *ops, uint32_t hz)
+    void begin(const Ops *ops, uint32_t hz, const Kind *kind = &kAccelerometer)
     {
         ops_ = ops;
+        kind_ = kind;
         hz_ = hz < 5 ? 5 : hz > 50 ? 50 : hz;
     }
     State state() const {return state_;}
     bool waiting() const {return pending_ != None;}
     bool streaming() const {return state_ == On;}
+    // What it said last can still be believed. A sample may come before the answer to the request: not the same as streaming.
+    bool alive() const {return state_ != Absent && state_ != GaveUp;}
 
     // The service came, went or moved: the hub has forgotten this client.
     void service(bool there)
@@ -191,7 +211,7 @@ public:
             if (what == Stop && state_ == On) state_ = Known;
             failed("no answer to request", what, ms);
         }
-        if (state_ == On && wanted && ms > lastSample_ && ms - lastSample_ > kFirstMs) {
+        if (state_ == On && wanted && !(fed_ && kind_->onChange) && ms > lastSample_ && ms - lastSample_ > kFirstMs) {
             state_ = Known;                                         // the first events can get lost: off and on again (seen on the Pad 8 Pro)
             failed("no samples, switched off and on again; so far", samples, ms);
         }
@@ -203,7 +223,7 @@ public:
         if (!wanted) return;
         if (state_ == Unknown) {
             if (searches_++) {
-                failed("no accelerometer yet, searches", searches_ - 1, ms);
+                failed(kind_->missing, searches_ - 1, ms);
                 if (state_ == GaveUp) return;
             }
             (void)request(Find, ms);

@@ -138,3 +138,56 @@ their 1.8 V (`pmh0101_l12`, whose only user is the panel). Sources, licence (BSD
 `package/BaldurAudio/tests/run.sh` (about 2 minutes): parameter file and filter; amplifier logic with thousands of broken transfers; the whole sound path in
 virtual time, macOS's plug-in included, 27 situations and 600 random ones, every sample compared; packets against the original; firmware reader and
 DSP start with copies of the modem partitions, if they are in `local/audio-fw` (`modem_a.img`, `modem_b.img`, `gpt-lun4.bin`; deleted again).
+
+## Microphones
+
+Off unless `baldur-mic` says otherwise. Nothing of this has run on the tablet.
+
+Two analogue microphones (AMIC1 with bias 1, AMIC4 with bias 4) on the WCD9395 codec; its transmitting half is on SoundWire master 2. From there the
+LPASS TX macro (decimators 0 and 1) and `TX_CODEC_DMA_TX_3` lead into the DSP: 48 kHz, 16 bit, stereo. That is Android's "speaker-mic"; Android's noise
+suppression and tuning files are Lenovo's and Qualcomm's and are not used. `BaldurAudioMicHw.c` switches the hardware, `BaldurAudioMic.cpp` runs the stream
+in a thread of its own, `hal/Microphone.h` is the device "Microphone" in the same plug-in (its own device, so recording does not start the speakers).
+
+- The converters run only while a program records, plus 0.3 s in which nothing is kept. Then the codec goes into reset; the ring and the DSP's buffers are cleared.
+  At the start of macOS the codec is looked for once (a few ms on the bus, no bias, no converter); only then does the device appear.
+- The log and the statistics get levels, never samples. The direct part is removed (30 Hz). The input level goes from -12 to +36 dB, in the middle +12 dB
+  (guessed); above -3 dBFS it is bent, not cut.
+- 1.8 V (`L15B_E0`), 1.2 V (`L1G_E0`) and the bias supply (`B1B_E0`) get a vote that is never withdrawn: other drivers use the same ones.
+- A failure of the microphones never stops the speakers: three tries a second apart, then no recording until the next boot (programs hear silence). When the DSP
+  crashes, no LPASS register is touched any more. Restart: off within 0.3 s, the codec's reset line goes low in any case.
+
+| argument | meaning |
+|---|---|
+| `baldur-mic=0/1/2` | nothing (default) / look: reset pin and names of the supplies, change nothing / on; 2 needs `baldur-audio=2` or `3` |
+| `baldur-mic-stop=1..5` | with 2: at the start go up to 1 supplies and reset, 2 bus and codec found, 3 codec set, 4 data port, 5 decimators; hold 2 s, take it back, no input device |
+| `baldur-mic-test=1..30` | with 2: at the start listen that many seconds and log each one's levels; nothing is kept |
+| `baldur-mic-bus=1` | the sister board's port, interval, lane and converter mode instead of this tablet's |
+
+First boots, each only when the one before was good: `baldur-audio=2 baldur-mic=1`; then `baldur-mic=2 baldur-mic-stop=1`, 2, 3, 4, 5; then
+`baldur-mic=2 baldur-mic-test=5` (quiet, then speak); then `baldur-mic=2` alone and a recording in QuickTime Player, then one while music plays.
+
+| line (`BALDUR Audio: mic: ...`) | meaning |
+|---|---|
+| `looked: codec reset pin 161=.../..., supplies L15B_E0 0, L1G_E0 0, B1B_E0 0` | -2: that name is not in the command database; the first two are needed |
+| `the DSP does not hold the clocks of its codec block` | the speakers' votes for the LPASS were refused; nothing was touched |
+| `the codec's reset line stays low` | pin 161 is not ours, or is held |
+| `the SoundWire link does not come up`, `SoundWire master version ...` | clock or pins of the bus; or the block has no power |
+| `the codec does not appear on the bus: devices 0` | supply, reset or data lines; `first id` shows another device, if one is there |
+| `codec on SoundWire as device N after N ms, id ..., variant ...` | codec found |
+| `codec register ... does not take ...`, `step 4 failed`, `a decimator does not take its setting` | steps 3, 4, 5 |
+| `step N of 5 reached; holding it for 2 s`, `after 2 s: still in order` | `baldur-mic-stop` |
+| `the DSP refuses 0x...`, `does not answer` | the capture graph; the number is the command |
+| `ready; off until a program records` | the device is announced |
+| `test: left -N dB (peak, dc, dead), right ..., alike N%` | quiet room: about -60 dB or lower, louder when somebody speaks. `dead` = buffers in which no bit moved: that channel has no data. |
+| | Both at -99 dB and all dead: port or lane, try `baldur-mic-bus=1`. `alike 100%`: both decimators take the same converter. About -47 dB in silence: the tuning block is missing |
+| `run N: listening after N ms` | a program records |
+| `run N ended: ... early, bad, late, strays, slipped, resynced` | `slipped` is the clock correction in frames. `resynced`, `bad`, `late` should be near 0 |
+| `run N ABORTED: <reason>`, `third failure: off until the next boot` | the reason says which part |
+
+Known: when a program starts to play in the 0.1 s in which the previous playback is being shut down (5 s after the last sound), up to about 0.1 s of its beginning is
+silent. The speakers' driver does that by itself; while the microphones or the accelerometer make its thread look every few ms, the next run begins at once instead of
+up to 0.25 s later, so the gap lies inside the run (test scenario `again`).
+
+Tests: `tests/run.sh` also runs a model of codec, SoundWire and macros with the capture graph, next to playback, with 27 situations and in every second random
+run. It checks every recorded frame's place in time, that no converter runs and no sample stays when nobody records, and that no LPASS register is touched
+without its clock.

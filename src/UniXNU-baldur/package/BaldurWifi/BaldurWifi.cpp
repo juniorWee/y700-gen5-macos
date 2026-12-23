@@ -41,6 +41,10 @@ FIRMWARE(amss) FIRMWARE(m3) FIRMWARE(aux) FIRMWARE(bdf) FIRMWARE(regdb) FIRMWARE
 #undef FIRMWARE
 }
 
+// The core's own variables (scripts/build-baldur-wifi.py puts nwk_ before its names).
+extern "C" unsigned int nwk_ath12k_debug_mask;
+extern "C" void nwk_nw_wifi_htt_stats(int kind);
+
 namespace baldur_wifi {
 
 void step(const char *what)
@@ -54,6 +58,7 @@ namespace {
 enum Level : unsigned {Off, Look, Full, LinkOnly, ScanOnly};
 unsigned gLevel;
 bool gVerbose;                                                  // boot argument log-wifi=1: the core's debug lines and firmware statistics
+unsigned gDebugMask;                                            // boot argument baldur-wifi-debug: ath12k's debug categories (debug.h), 0x212: WMI, MAC, rules
 volatile uint32_t gDead;                                        // the core must not be entered any more
 thread_t gWorker;
 
@@ -130,7 +135,7 @@ void coreLog(int level, const char *line)
     const bool warning = level <= 4, ours = contains(text, "wifi-net:"), airdrop = contains(text, "awdl:");
     const unsigned scale = gVerbose ? 4 : 1;                    // the whole log holds 512 KiB, for every driver
     unsigned &count = warning ? warnings : ours ? requests : airdrop ? awdl : infos;
-    if (inSecond >= 40 || count >= (warning ? 500u : ours ? 800u : 400u) * scale) {
+    if (inSecond >= (gDebugMask ? 400u : 40u) || count >= (warning ? 500u : ours ? 800u : 400u) * scale) {
         ++gDropped;
         return;
     }
@@ -463,13 +468,19 @@ void firstScan(uint64_t now, const nw_control_stats &control)
 void watchReceive(uint64_t now, uint32_t state)
 {
     static uint32_t frames, sent;
-    static uint64_t quietSince, left;
+    static uint64_t quietSince, left, asked;
     const uint32_t framesNow = nw_wifi_stats.frames, sentNow = baldur_wifi_net_sent();
     if (state != NW_STA_UP || framesNow != frames || !quietSince) {
         frames = framesNow;
         sent = sentNow;
         quietSince = now;
         return;
+    }
+    if (gDebugMask && sentNow != sent && now - quietSince >= 5000 && asked != quietSince) {   // what the radio itself counted: sent, heard, errors, rates
+        asked = quietSince;
+        logReceive("5 s of silence");
+        static const int kinds[] = {1, 2, 5, 9, 37};
+        for (const int kind : kinds) nwk_nw_wifi_htt_stats(kind);
     }
     if (sentNow - sent < 12 || now - quietSince < 20000 || now - left < 60000) return;
     WLOG("%u frames sent and none received in %llu s: leaving the network", sentNow - sent, (now - quietSince) / 1000);
@@ -591,6 +602,7 @@ void run()
         pcieStop("the core did not start");
         return;
     }
+    nwk_ath12k_debug_mask = gDebugMask;                         // the core's start cleared it
     WLOG("the core runs: stage %u, %llu ms", nw_wifi_stats.stage, since(gBegan));
     uint64_t activeAt = nowMs(), sliceStart = activeAt;
     for (;;) {
@@ -616,7 +628,8 @@ void worker(void *, wait_result_t)
     gBegan = nowMs();
     unsigned verbose = 0;
     (void)PE_parse_boot_argn("log-wifi", &verbose, sizeof verbose);
-    gVerbose = verbose != 0;
+    (void)PE_parse_boot_argn("baldur-wifi-debug", &gDebugMask, sizeof gDebugMask);
+    gVerbose = verbose != 0 || gDebugMask != 0;
     WLOG("start, level %u; firmware %u bytes (%08x), board file %u (%08x), regdb %u (%08x), phy %u, aux %u", gLevel, baldur_wifi_fw_amss_len[0],
          baldur_wifi_fw_amss_len[1], baldur_wifi_fw_bdf_len[0], baldur_wifi_fw_bdf_len[1], baldur_wifi_fw_regdb_len[0], baldur_wifi_fw_regdb_len[1],
          baldur_wifi_fw_m3_len[0], baldur_wifi_fw_aux_len[0]);

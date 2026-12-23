@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""The accelerometer of the TB323FU: build/baldur-sensors/libBaldurSensors.a.
+"""The accelerometer and the light sensor of the TB323FU: build/baldur-sensors/libBaldurSensors.a.
 
   build-baldur-sensors.py                  the archive (run by the image build in the tree)
   build-baldur-sensors.py --pack OUT       only the pack of sensor files, to look at it (also done by the tests)
@@ -108,13 +108,15 @@ def main() -> None:
     from baldur_archive_util import (
         build_compile_cmd,
         coalesce_weak_for_fixup_chains,
+        defer_constructor,
         load_compile_record,
         load_helper,
         pack_archive_and_invalidate,
         resolve_context,
     )
+    from baldur_light_abi import emit_light_slots
 
-    device, tree, framework, _ = resolve_context()
+    device, tree, framework, lock = resolve_context()
     target = load_helper("kernel_target", framework / "scripts/kernel_target.py")
     cxx = load_compile_record(tree, "iokit/DEVELOPMENT/IOPlatformExpert.cpo.json")
     c = load_compile_record(tree, "bsd/DEVELOPMENT/bsd_init.o.json")
@@ -123,6 +125,7 @@ def main() -> None:
 
     output = tree / "build/baldur-sensors"
     output.mkdir(parents=True, exist_ok=True)
+    emit_light_slots(framework, device, lock, output / "BaldurLightSlots.h")
     rows = "\n".join(",".join(str(b) for b in data[i:i + 32]) + "," for i in range(0, len(data), 32)) or "0,"
     (output / "BaldurSensorsPack.c").write_text(
         "#include <stdint.h>\n"
@@ -138,6 +141,7 @@ def main() -> None:
         *((c, SOURCE / f"{name}.c") for name in ("SensorsArena", "SensorsFixed", "SensorsPack", "SensorsPb", "SensorsRpc", "SensorsSsc")),
         (c, output / "BaldurSensorsPack.c"),
         (cxx, SOURCE / "BaldurSensors.cpp"),
+        (cxx, SOURCE / "BaldurLight.cpp"),
     ):
         obj, c_only = output / (path.stem + ".o"), record is c
         command = build_compile_cmd(record, path, obj, includes, c_flags if c_only else cxx_flags, c_only=c_only)
@@ -146,6 +150,10 @@ def main() -> None:
         if result.returncode:
             raise SystemExit(f"{path.name} compile failed:\n{result.stdout[-6000:]}")
         target.check_object(obj.read_bytes(), path.name)
+        if path.stem == "BaldurLight":                      # its class is registered when the first light value comes
+            late = output / "BaldurLight.late.o"
+            defer_constructor(obj, late, "__GLOBAL__sub_I_BaldurLight.cpp")
+            obj = late
         if b"__mod_init_func" in obj.read_bytes() or b"__init_offsets" in obj.read_bytes():
             raise SystemExit(f"{path.name} has a static constructor: it would run before the kernel is ready for it")
         objects.append(obj)

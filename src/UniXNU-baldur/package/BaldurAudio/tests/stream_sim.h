@@ -28,9 +28,34 @@ int16_t sim_hal_sample(uint64_t frame, int channel, float value);   /* what that
 void sim_hal_volume(float scalar);
 unsigned sim_hal_offset(void), sim_hal_period(void);
 int sim_hal_properties(void);                       /* walks everything the plug-in lists; the number of wrong answers */
+void sim_hal_timer(void);
+int sim_hal_mic(void);                              /* the plug-in lists the microphones */
+unsigned sim_hal_mic_offset(void);
+int sim_hal_mic_start(void), sim_hal_mic_stop(void);
+void sim_hal_mic_time(double *sample, uint64_t *host, uint64_t *seed);
+void sim_hal_mic_read(double sample, unsigned frames, float *to);
+void sim_hal_mic_level(float scalar, int muted);
+unsigned sim_hal_mic_misses(void);
+/* stream_codec.c: from the microphones to the DSP's codec DMA */
+struct sim_codec {
+    unsigned rails, wiring, stubborn;               /* supplies on; which bus setting is the right one; a register that does not change */
+    int missingRail, held, absent, noLink, second, busError;
+    const char *why;                                /* why sim_codec_hears said no */
+};
+extern struct sim_codec sim_codec;
+void *sim_codec_map(uint64_t pa, uint64_t bytes);
+int sim_codec_pin(unsigned function, unsigned pull, unsigned milliamps, int out);
+void sim_codec_pin_read(uint32_t *control, uint32_t *io);
+int sim_codec_hears(int channel), sim_codec_live(void), sim_codec_reset(void), sim_codec_clean(void);
+/* stream_mic.cpp: inside BaldurAudioMic.cpp */
+struct sim_mic {int exists, up, running, ready, runs, faults, early, bad, late, strays, resyncs, slipped, taken, dead; const char *why;};
+struct sim_mic sim_mic(void);
+int sim_mic_ring_silent(void);
 /* stream_host.cpp */
 uint64_t sim_ticks(void);
-int sim_pin(unsigned pin, unsigned function, unsigned pull, unsigned milliamps, int out);    /* every pin but the reset pins */
+int sim_pin(unsigned pin, unsigned function, unsigned pull, unsigned milliamps, int out);    /* every pin but the amplifiers' reset pins */
+void sim_wrong(const char *what, int i);
+int sim_lpass_clocked(void);                        /* the DSP lives and holds the votes and the macros' clock */
 void sim_devices_changed(void);                     /* the plug-in tells the audio server */
 int sim_service_there(void);
 void *sim_service_memory(uint32_t type);

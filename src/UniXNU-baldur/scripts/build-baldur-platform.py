@@ -29,6 +29,7 @@ SOURCES = (
     ("BaldurPowerOff.cpp", False),
     ("BaldurBattery.cpp", False),
     ("BaldurSmartBattery.cpp", True),
+    ("BaldurSmc.cpp", True),
     ("BaldurButtons.cpp", False),
     ("BaldurScreen.cpp", False),
     ("BaldurSysCfg.cpp", True),

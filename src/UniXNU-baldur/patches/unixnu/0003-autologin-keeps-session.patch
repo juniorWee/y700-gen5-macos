@@ -1,0 +1,63 @@
+Subject: [PATCH] autologin add-on: leave a session alone that is already there
+
+The job killed loginwindow whenever it had written something, also after loginwindow had logged the user in by itself: in 10 of 13 starts of
+the TB323FU, about 16 s each, and every program of the session started twice. It restarts loginwindow only when nobody is logged in 20 s
+later, or when the session is locked.
+---
+diff --git a/scripts/make-macos-autologin-addon.py b/scripts/make-macos-autologin-addon.py
+--- a/scripts/make-macos-autologin-addon.py
++++ b/scripts/make-macos-autologin-addon.py
+@@ -41,31 +41,46 @@ fi
+ fi
+ /usr/bin/pmset -a displaysleep 0 sleep 0 || /usr/bin/logger -t UniXNUAutoLogin 'pmset failed'
+ /usr/bin/sudo -H -u "$user" /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0 || /usr/bin/logger -t UniXNUAutoLogin 'Screensaver preference failed'
+-changed=0
++changed=
+ if ! /usr/bin/cmp -s "$base/kcpassword" /private/etc/kcpassword; then
+     /usr/bin/install -o root -g wheel -m 600 "$base/kcpassword" /private/etc/kcpassword
+-    changed=1
++    changed="$changed kcpassword"
+ fi
+ current=$(/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null || :)
+ if [ "$current" != "$user" ]; then
+     /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser -string "$user"
+-    changed=1
++    changed="$changed user"
+ fi
+ locked=$(/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUserScreenLocked 2>/dev/null || :)
+ if [ "$locked" != 0 ]; then
+     /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow autoLoginUserScreenLocked -bool false
+-    changed=1
++    changed="$changed locked"
+ fi
+ /usr/bin/logger -t UniXNUAutoLogin "Automatic login configured for $user"
+-/bin/echo "Automatic login configured for $user; changed=$changed"
++/bin/echo "Automatic login configured for $user; changed=${changed:- nothing}"
+ /usr/bin/pmset -g custom || :
+ /usr/bin/pmset -g batt || :
+ /sbin/ifconfig || :
+ /usr/sbin/sysadminctl -autologin status 2>&1 || :
+ /usr/bin/defaults read /Library/Preferences/com.apple.loginwindow 2>&1 || :
+ /usr/bin/defaults read /Library/Preferences/com.apple.screensaver 2>&1 || :
+-if [ "$changed" = 1 ]; then
+-    /usr/bin/killall -TERM loginwindow 2>/dev/null || :
++if [ -n "$changed" ]; then
++    # loginwindow logs in by itself at its first start, usually before this job is done. Restarting it then would end a session that is
++    # already there, with every program of it: only when the user has none after 20 s, or a locked one.
++    waited=0
++    while [ "$(/usr/bin/stat -f %Su /dev/console)" != "$user" ] && [ "$waited" -lt 20 ]; do
++        /bin/sleep 1
++        waited=$((waited + 1))
++    done
++    if [ "$(/usr/bin/stat -f %Su /dev/console)" != "$user" ]; then
++        reason='no session'
++    elif /usr/sbin/ioreg -n Root -d 1 -w 0 | /usr/bin/grep -q '"CGSSessionScreenIsLocked"=Yes'; then
++        reason='the session is locked'
++    else
++        reason=
++    fi
++    /bin/echo "Waited $waited s; login window: ${reason:-left alone}"
++    if [ -n "$reason" ]; then /usr/bin/killall -TERM loginwindow 2>/dev/null || :; fi
+ fi
+ /bin/sleep 60
+ /bin/echo "Login state boot=$(/usr/sbin/sysctl -n kern.bootsessionuuid)"
