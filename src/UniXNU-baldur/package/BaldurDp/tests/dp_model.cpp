@@ -39,7 +39,7 @@ void dp_flush(void) {}
 struct Sink {
     std::map<uint32_t, uint8_t> dpcd;
     std::vector<uint8_t> edid;
-    unsigned worksRate = 3, worksLanes = 4, needVoltage = 2, needEmphasis = 1, defers = 1, segment = 0, offset = 0;
+    unsigned worksRate = 3, worksLanes = 4, needVoltage = 2, needEmphasis = 1, worksPattern = 4, defers = 1, segment = 0, offset = 0;
     bool never = false, dead = false, clockNever = false;
 };
 
@@ -178,7 +178,7 @@ struct Model {
         cr = cr && (set & 3) >= sink.needVoltage && !sink.clockNever;
         const unsigned state = r[kLink + kState], pattern = sink.dpcd[0x102] & 0xf;
         if (!(sink.dpcd[0x102] & 0xf) && state == 0x80) return;     // trained and showing: stays
-        const bool eq = cr && lanes <= sink.worksLanes && (set >> 3 & 3) >= sink.needEmphasis &&
+        const bool eq = cr && lanes <= sink.worksLanes && (set >> 3 & 3) >= sink.needEmphasis && (pattern == 7 ? 4 : pattern) <= sink.worksPattern &&
                         ((pattern == 7 && state == 8) || (pattern == 3 && state == 4) || (pattern == 2 && state == 2));
         const uint8_t each = uint8_t((cr ? 1 : 0) | (eq ? 6 : 0));
         const uint8_t wish = uint8_t(sink.needVoltage | (cr ? sink.needEmphasis : 0) << 2);
@@ -605,6 +605,14 @@ static void badDays()
         x.report(3, true);
         x.run(9000);
         CHECK(x.drawing && x.e->link.lanes == 2 && x.e->link.rate == 1 && x.sizes.back().first == 1920);
+        x.pull(), x.run(1000), x.same();
+    }
+    for (unsigned most : {3u, 2u}) {                                // says it knows pattern 4, but only a simpler one works: no slower link for that
+        Machine x;
+        x.m.sink.worksPattern = most;
+        x.report(3, true);
+        x.run(9000);
+        CHECK(x.drawing && x.e->link.lanes == 4 && x.e->link.rate == 3 && x.e->link.which == most);
         x.pull(), x.run(1000), x.same();
     }
     {   // the clock is never recovered: three times, then quiet

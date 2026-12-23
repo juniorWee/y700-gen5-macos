@@ -48,6 +48,12 @@ So it was the fades of the brightness that made small animations stutter. Two mo
 (pictures in a row raise the GPU's clock only when it is that busy). `patches/nm/0003-windowserver-texture-pool.patch` keeps WindowServer's blur textures for
 30 s instead of 1.5 s, so a second tap finds them; it is on.
 
+**Not measured yet: a second refresh for heavy pictures.** WindowServer has one refresh, 6 ms at 165 Hz, from the start of the drawing to the panel. With Core
+Animation's own option CA_FORCE_TRIPLE_BUFFERED_LATENCY it has two, and everything comes one refresh later. UniXNU's Metal plug-in switches it on for every
+tablet since 5a3b1bf; here `patches/nm/0006-windowserver-triple-buffering.patch` makes it a switch for a running system, off at the start:
+`notifyutil -s org.baldur.triple 1 -p org.baldur.triple`, and 0 for off. A lab image with `baldur-pace=1` measures the buttons and the change to full screen both ways
+(smooth-triple.txt and full-triple.txt beside smooth.txt and full.txt).
+
 ## WindowServer waits for the display
 
 WindowServer looks for displays once, 0.1 s after its start. When the display driver was not registered by then, macOS drew on a virtual display and the

@@ -451,6 +451,7 @@ struct Link {
                s[1] >> 4, s[2] & 1, s[4], s[5]);
     }
 
+    unsigned which = 0, patternLimit = 4;                           // the equalizer's training pattern: used last, highest allowed
     enum Trained {kTrained, kClockFailed, kEqualizeFailed, kStopped};
     Trained trainOnce(uint8_t *s)
     {
@@ -472,7 +473,7 @@ struct Link {
             if (voltage != was) same = 0;
             rc = sendLevels();
         }
-        const unsigned which = dpcd[3] & 0x80 ? 4 : dpcd[2] & 0x40 ? 3 : 2;
+        which = dpcd[3] & 0x80 && patternLimit >= 4 ? 4 : dpcd[2] & 0x40 && patternLimit >= 3 ? 3 : 2;
         if (!rc && !pattern(which)) return kEqualizeFailed;
         if (!rc) rc = writeDpcd(0x102, which == 4 ? 0x07 : which == 3 ? 0x23 : 0x22);
         for (round = 1; !rc && round <= 6; ++round) {
@@ -518,11 +519,13 @@ struct Link {
         lanes = mostLanes();
         const unsigned top = rate;
         sinkTouched = true;
-        for (unsigned attempt = 1; attempt <= 12; ++attempt) {
+        patternLimit = 4;
+        for (unsigned attempt = 1; attempt <= 14; ++attempt) {
             if (attempt > 1) lower();
             if (left()) return false;
             dp_log("training: attempt %u, %s on %u lane%s", attempt, kRateName[rate], lanes, lanes > 1 ? "s" : "");
             uint8_t s[6] = {};
+            which = 0;
             Trained result = kEqualizeFailed;
             if (phyFull() && linkClocksOn()) {
                 mainLinkOn();
@@ -544,7 +547,8 @@ struct Link {
             if (result == kStopped || left()) return false;
             dp_log("training: attempt %u failed (%s)", attempt, result == kClockFailed ? "clock recovery" : "equalizer");
             (void)writeDpcd(0x102, 0);
-            if (rate) --rate;
+            if (result == kEqualizeFailed && which > 2) patternLimit = which - 1;      // the same link with the simpler pattern first (Lenovo's driver, MiaM1ku)
+            else if (rate) --rate;
             else if (lanes > 1) lanes /= 2, rate = top;
             else break;
         }

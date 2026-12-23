@@ -1,0 +1,22 @@
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -9249,6 +9249,19 @@
+             }
+         };
+ 
++        // rig: the mock transport stops short of the packets; the A8XX emitter gets every batch here too.
++        #[cfg(feature = "host-mock")]
++        {
++            unsafe extern "C" {
++                fn rig_batch(bytes: *const u8, len: usize, as_gen: u64, chip: u32, dwords: u32, refs: u32, relocs: u32, segments: u32, oq: *const NmPm4OqConfig) -> i32;
++            }
++            let oq = build_nm_pm4_oq_config(oq_scratch);
++            let rc = unsafe {
++                rig_batch(frozen.batch_bytes.as_ptr(), frozen.batch_bytes.len(), as_gen, d.chip_id,
++                    DESKTOP_MAX_DWORDS_PER_IB, DESKTOP_MAX_BO_REFS_PER_IB, DESKTOP_MAX_RELOCS_PER_IB, 128, oq.as_ref().map_or(core::ptr::null(), |o| o as *const _))
++            };
++            if rc != 0 { return NM_V2_ERR_PLAN; }
++        }
+         #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
+         struct BorrowedPm4Guard(NmPm4SegmentedResult, Pm4Route);
+         #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]

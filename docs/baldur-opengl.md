@@ -32,12 +32,28 @@ Do not set `baldur-gl=1` with a bundle without nm/0005: `glGenerateMipmap` then 
 
 ## How it was checked
 
-- `tests/rig.sh`: our plug-in as an Adreno 840 with its mock transport, under Apple's own OpenGL renderer on the Mac. Calls, shader compiles and A8XX packets are real, the picture is not.
-- 2.1, 3.2 and 4.1 contexts come up. `tests/gl-wide.c` (41 features, all fine on the Mac's own GPU): 4 abort without nm/0005, none with it. No unknown selector, no refused packet stream.
+- `experiments/opengl-rig/rig.sh`: our plug-in as an Adreno 840 with its mock transport, under Apple's own OpenGL renderer on the Mac. Calls, shader compiles and A8XX packets are real, the picture is not.
+- 2.1, 3.2 and 4.1 contexts come up. `gl-wide.c` (41 features, all fine on the Mac's own GPU): 4 abort without nm/0005, none with it. No unknown selector, no refused packet stream.
 - The packets of the draws have OpenGL's depth range (-1 to 1) and the picture the right way up.
 - The renderer's code is the same in 27.3 (26C5035r) and 27.2, instruction for instruction. Its shader libraries were built anew; those of 27.3 were not tried.
 - 0001 compiles with build-baldur-adreno840.py (placeholder firmware): 0 missing symbols, same imports as before, check-pac clean. 0002 builds with build-baldur-desktop-tools.py. nm/0005 compiles with the bundle's flags; the whole bundle was not built.
 - `baldur-gl-test` on the Mac: right on its GPU and on the software renderer, reports a crash, a hang and wrong pictures, and ends after 19 s even if everything hangs.
+
+### Windows (24 December)
+
+`experiments/opengl-rig/rig-window.cpp` answers the plug-in's surface calls in place of the kernel, with the rules of UniXNU's `NativeAdrenoPublish.cpp`. `baldur-gl-window` then
+opens a window the way games do (NSOpenGLContext on a view: GLFW, SDL) and one with NSOpenGLView, draws ten frames in each and changes the size in between. Through
+our plug-in: right sizes before and after, every framebuffer complete, both pictures given back at the end, nothing refused, nothing crashes. The colours are only
+checked on a real device.
+
+What macOS 27 does for such a window, read from its calls and code, in case it stays black on the tablet:
+
+1. SkyLight opens the accelerator with type 0x20 in the program's own process, gives the surface its number (method 7) and its size (9). WindowServer has no part in it.
+2. The renderer binds a drawable to that number: the plug-in asks for the size (broker method 20) and hands in two IOSurfaces (21).
+3. At every flush AppKit draws the finished picture, in a second OpenGL context, into a surface of its own and queues that for Core Animation. The renderer finds
+   the picture by the window's number in user space; the kernel is not asked. The surface lock calls (0, 1, 3, 4) are not used on this way.
+
+MiaM1ku's v0.2.5 (0a96f51) adds the same parts for its older plug-in. There was nothing in it that ours lacks.
 
 ## Slow, but should work
 
@@ -50,12 +66,13 @@ Do not set `baldur-gl=1` with a bundle without nm/0005: `glGenerateMipmap` then 
 2. `opengl.txt`: the last line should be `verdict: OpenGL works ON THE GPU`. "ON THE PROCESSORS" with `registry` showing the name: CGL did not find the accelerator, or the renderer refused our device.
 3. windowserver-sample.txt: no GLEngine and no AppleMetalOpenGLRenderer.
 4. crashes.tar.gz: nothing new from Safari, Chess, Photos, Photo Booth. In the log: `GLDRendererMetal command buffer completion error`, `AIR compile failed`, GPU recoveries.
-5. The report adds up to 20 s to the collection (normally about 2): `baldur-lab-collect` must leave room.
+5. `opengl-window.txt`: the last line should be `verdict: windows work`; a frame with a wrong corner says which one and which way.
+6. The report adds up to 20 s to the collection (normally about 2): `baldur-lab-collect` must leave room.
 
 By hand: `/private/var/ngpu/bin/baldur-gl-test` in a Terminal, `--software` for comparison.
 
 ## Not verified
 
 - Pictures from the Adreno, speed, and whether WindowServer names our accelerator to CGL (it does on other ports; an Adreno 740 port with the same plug-in family records OpenGL 4.1 on the GPU).
-- **Windows.** NSOpenGLView and CAOpenGLLayer were not tried anywhere; the test tool only draws offscreen and into an IOSurface. The parts for it exist (`newGLDrawable` in the plug-in, the surface broker in the kernel driver). Try a program with an OpenGL window after the tool passes.
+- **Windows on the tablet.** On the Mac they work through our plug-in, see below.
 - Whether the sandbox lets sandboxed OpenGL programs open the accelerator (`iceland-gpu-clients`).

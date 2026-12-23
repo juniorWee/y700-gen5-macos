@@ -49,6 +49,7 @@ def main():
           (f'-I{SOURCE / "osk"}',), SOURCE / 'osk/entitlements.plist')
     build([SOURCE / 'pace/baldur-smooth.m'], out / 'bin/baldur-smooth', 'org.baldur.smooth', ('AppKit', 'Foundation', 'CoreGraphics'))
     build([SOURCE / 'gl/baldur-gl-test.c'], out / 'bin/baldur-gl-test', 'org.baldur.gl-test', ('OpenGL', 'IOSurface', 'IOKit', 'CoreFoundation'))
+    build([SOURCE / 'gl/baldur-gl-window.m'], out / 'bin/baldur-gl-window', 'org.baldur.gl-window', ('AppKit', 'Foundation', 'OpenGL'))
     build([SOURCE / 'memory/baldur-membench.c'], out / 'bin/baldur-membench', 'org.baldur.membench', ())
     build([SOURCE / 'disk/baldur-diskbench.c'], out / 'bin/baldur-diskbench', 'org.baldur.diskbench', ())
     build([SOURCE / 'threads/baldur-threads.c'], out / 'bin/baldur-threads', 'org.baldur.threads', ())

@@ -161,6 +161,8 @@ def main():
     tree(drivers / 'platform/host', out / 'experiments/platform-tests', ['work/drivers/platform/host/build/'])
     edit(out / 'experiments/platform-tests/run.sh', re.escape('$H/../../../../src'), '$H/../../src')
     tree(drivers / 'sleep/public', out / 'experiments/sleep-test')
+    tree(drivers / 'opengl/tests', out / 'experiments/opengl-rig')
+    edit(out / 'experiments/opengl-rig/rig.sh', re.escape('$here/../../../..'), '$here/../..')
     # PinnedExtentsTable.h says where the macOS file lies on ONE tablet's flash: with another tablet's table the driver would write into foreign data.
     upstream_patch(LAB / 'src/ShengUfs', out / 'patches/ShengUfs.patch', 'https://github.com/UniXNU/ShengUfs', {'PinnedExtentsTable.h'})
     check(out)

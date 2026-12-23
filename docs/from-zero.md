@@ -230,6 +230,11 @@ With this line there is no sound, no network and no rotation, and the desktop sh
 The page of each driver in `docs/` lists its levels and what the log should say. What drives rails and amplifiers deserves most care: audio, USB,
 camera.
 
+**The 12 GB model [not tried].** One number is different: `owned_memory_size` in the section `[os_overrides."macos-27.3-26C5035r".payload.adt]`. The
+memory macOS gets starts at 0x8c0000000 and ends 18 MB below the end of the memory. On the 16 GB model that is `"0x33ee00000"`; with 4 GB less it should be
+`"0x23ee00000"`. UEFI finds the memory's real end by itself, but nothing checks this number for you: with the 16 GB value a 12 GB tablet hangs early.
+MiaM1ku, whose port for the same tablet offers both, uses rounder numbers (12.75 and 8.75 GiB): if ours fails, try `"0x230000000"`.
+
 For the very first start add `"data-reset=1",` to `kernel_args` in the section `[os_overrides."macos-27.3-26C5035r".payload]`. It makes the store for
 your volume. **Take it out again afterwards** (step 13): with it, every start throws away what macOS has saved.
 

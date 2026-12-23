@@ -17,6 +17,9 @@ these faults found in rarer paths and changed, on the hardware model only:
 - A second choice of a mode while the first was still carried out let macOS draw too early, for the wrong size.
 - A monitor that drops its line whenever its link is trained again would have gone round for ever. After two such drops the next mode keeps the link.
 
+- 24 December: a monitor on which the equalizer fails with training pattern 4 gets the same link once more with pattern 3, then 2, and only then a slower
+  one. Lenovo's driver does the same; the idea comes from MiaM1ku's v0.2.5, whose other four fixes for unplugging were here already.
+
 The monitor goes away once about three seconds after it is plugged in and comes back; it does the same on a Mac.
 
 **Sizes between the monitor's own** (new, not tried yet): macOS may draw up to 5120 x 2880 for the monitor, half to twice the mode's size, so that a 4K

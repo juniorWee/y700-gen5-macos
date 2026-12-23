@@ -32,6 +32,11 @@ console_user() {
     [ "$uid" -ge 500 ]
 }
 
+triple() {   # 1 or 0
+    notifyutil -s org.baldur.triple "$1" -p org.baldur.triple
+    sleep 1
+}
+
 exercise() {
     n=0
     while ! pgrep -qx Dock; do
@@ -42,14 +47,22 @@ exercise() {
     sleep 15
     console_user || return
     # Before anything else opens: how evenly the pictures come while a window's round buttons grow (baldur-pace=1). Times only.
-    [ -c /dev/baldurpace ] && [ -x /private/var/ngpu/bin/baldur-smooth ] &&
+    if [ -c /dev/baldurpace ] && [ -x /private/var/ngpu/bin/baldur-smooth ]; then
         report smooth.txt 45 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid"
+        # Again with two refreshes instead of one for every picture of WindowServer (patches/nm/0006).
+        triple 1
+        report smooth-triple.txt 45 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid"
+        triple 0
+    fi
     for app in "System Settings" TextEdit Safari Chess; do
         launchctl asuser "$uid" sudo -H -u "$user" open -a "$app"
         sleep 20
         # A window to full screen and back, five times, and Safari's.
         if [ "$app" = Safari ] && [ -c /dev/baldurpace ]; then
             report full.txt 60 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --full 5 --user $uid"
+            triple 1
+            report full-triple.txt 60 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --full 5 --user $uid"
+            triple 0
             # Once more with somebody looking over the shoulder of those who work then.
             report full-samples.txt.gz 60 "{ for p in WindowServer Dock; do sample \$p 5 2 -mayDie -file /private/var/tmp/s-\$p.txt >/dev/null 2>&1 & done
                 /private/var/ngpu/bin/baldur-threads 5 0 & launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --full 1 --user $uid; wait
@@ -175,6 +188,9 @@ collect() {
     # Does OpenGL work, and does the GPU do it (baldur-gl=1)? No window; ends by itself within 20 s. The last line is the verdict.
     [ -x /private/var/ngpu/bin/baldur-gl-test ] && console_user &&
         report opengl.txt 30 "launchctl asuser $uid sudo -H -u $user /private/var/ngpu/bin/baldur-gl-test"
+    # The same in windows, as games open them: a small one for about two seconds.
+    [ -x /private/var/ngpu/bin/baldur-gl-window ] && console_user &&
+        report opengl-window.txt 25 "launchctl asuser $uid sudo -H -u $user /private/var/ngpu/bin/baldur-gl-window --colours"
     # Says whether a place was found and how exactly, never the place. With Location Services off it ends at once.
     [ -x /private/var/ngpu/bin/baldur-location ] && report location.txt 75 '/private/var/ngpu/bin/baldur-location test 60'
     last=boot
