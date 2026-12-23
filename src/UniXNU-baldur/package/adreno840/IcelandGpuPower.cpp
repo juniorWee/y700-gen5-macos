@@ -1458,6 +1458,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
     uint32_t down = 0, hold = 0;
     uint32_t thermalTop = topMax;
     uint64_t lastThermalT = lastT, lastLogT = lastT;
+    uint64_t heldNs = 0, heldMHzMs = 0, heldHighNs = 0;     // baldur: for the log, what clock the time since the last line went by at
     auto floorRow = [&](uint32_t mhz) {const uint32_t l = gpuRowAtMost(mhz, topMax); return l > minLevel ? l : minLevel;};
     const uint32_t thermalFloor = floorRow(967u); // sustained gaming floor (902 MHz here)
     const uint32_t warmFloor    = floorRow(826u); // warm cool-down floor
@@ -1556,6 +1557,9 @@ static void gpuDcvsThread(void *, wait_result_t) {
         uint64_t ns = 0, sinceSubmit = 0;
         absolutetime_to_nanoseconds(t - lastT, &ns);
         if (!ns) continue;
+        heldNs += ns;
+        heldMHzMs += ns / 1000u * (ihf_gpu_levels[cur].khz / 1000u) / 1000u;
+        if (ihf_gpu_levels[cur].khz >= 900000u) heldHighNs += ns;
         const uint64_t busyDelta = (busy - lastBusy) * 625 / 12;
         const uint64_t busyNs = busyDelta < ns ? busyDelta : ns;
         lastBusy = busy;
@@ -1696,12 +1700,14 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 uint32_t curBw = (cur < IHF_GPU_LEVELS) ? ihf_gpu_levels[cur].bw : 11u;
                 if (curBw < minBw) curBw = minBw;
                 if (curBw < 3u) curBw = 3u;
-                IOLog("[iceland-gpu] live L%u(%uMHz) bw=%u busy=%u%% cap=L%u(%uMHz) g=%d.%dC c=%d.%dC b=%d.%dC\n",
+                IOLog("[iceland-gpu] live L%u(%uMHz) bw=%u busy=%u%% cap=L%u(%uMHz) g=%d.%dC c=%d.%dC b=%d.%dC, since the last line %u MHz on average, %u%% at 902 and up\n",
                       cur, ihf_gpu_levels[cur].khz / 1000, curBw, smoothBusy,
                       top, ihf_gpu_levels[top].khz / 1000,
                       lastGpuT / 10, (lastGpuT < 0 ? -lastGpuT : lastGpuT) % 10,
                       lastSocT / 10, (lastSocT < 0 ? -lastSocT : lastSocT) % 10,
-                      lastBattT / 10, (lastBattT < 0 ? -lastBattT : lastBattT) % 10);
+                      lastBattT / 10, (lastBattT < 0 ? -lastBattT : lastBattT) % 10,
+                      uint32_t(heldMHzMs * 1000000u / (heldNs ? heldNs : 1u)), uint32_t(heldHighNs * 100u / (heldNs ? heldNs : 1u)));
+                heldNs = heldMHzMs = heldHighNs = 0;
             }
         }
         if (__atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE))

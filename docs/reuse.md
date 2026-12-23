@@ -111,7 +111,10 @@ Reasons are given; the word "tried" is used only where somebody else says so in 
 
 ## Testing one alone
 
-**On the Mac, without a tablet.** These ran from a fresh clone of this repository on an Apple silicon Mac with Xcode; none needs a kernel build.
+**On the Mac, without a tablet.** All of them, about nine minutes: `bash src/UniXNU-baldur/scripts/run-host-tests.sh`. With a part of a name behind it,
+only those: `run-host-tests.sh BaldurDp`. It says what it leaves out and why. Or one by one:
+
+These ran from a fresh clone of this repository on an Apple silicon Mac with Xcode; none needs a kernel build.
 "Skips" means the part that needs a private file is left out and says so.
 
 | Package | Command, from `src/UniXNU-baldur` | From a fresh clone |

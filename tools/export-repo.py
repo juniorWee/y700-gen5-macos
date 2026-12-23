@@ -19,7 +19,7 @@ SKIP_NAMES = {'.DS_Store', '__pycache__', '.cache', '.git'}
 # Not finished, or only of use for the iPadOS port of the sister tablet this board repository started from.
 SKIP_BOARD = ('package/.gitkeep', 'firmware/mu-silicium/make-binaries-wuji.py')
 BOARD_FILES = ['board.toml', 'feeds.toml', 'unixnu.lock', 'upstream.lock.json', 'local.toml.example', '.gitignore',
-               'tools/pinned-extents-header.py', 'dts/baldur.dts',
+               'tools/pinned-extents-header.py', 'dts/baldur.dts', 'scripts/run-host-tests.sh',
                'scripts/baldur_archive_util.py', 'scripts/baldur_hid_abi.py', 'scripts/baldur_light_abi.py', 'scripts/legacy-display-26C5035r.json', 'scripts/net-ether-26C5035r.json']
 BOARD_TREES = ['package', 'configs', 'firmware', 'soc', 'patches/unixnu']
 TOOLS_SKIP = {'pinfile'}

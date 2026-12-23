@@ -30,7 +30,8 @@ struct IONotifier;
 enum {THREAD_UNINT = 0, kMillisecondScale = 1000000};
 enum {kIODirectionInOut = 3, kIOMemoryPhysicallyContiguous = 0x10, kIOMemoryKernelUserShared = 0x10000};
 enum {kIOMapAnywhere = 1, kIOMapInhibitCache = 0x100, kIOMapWriteCombineCache = 0x400, kIOMemoryMapperNone = 0x800};
-enum {kIOMessageSystemWillPowerOff = 0x250, kIOMessageSystemWillRestart = 0x310};
+enum {kIOMessageSystemWillPowerOff = 0x250, kIOMessageSystemWillSleep = 0x280, kIOMessageSystemWillNotSleep = 0x290, kIOMessageSystemHasPoweredOn = 0x300,
+      kIOMessageSystemWillRestart = 0x310};
 struct SimTask;
 extern SimTask *const kernel_task;
 

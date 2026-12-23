@@ -1,0 +1,68 @@
+#!/bin/bash
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Every package's host tests on this Mac: no tablet, no kernel.   scripts/run-host-tests.sh [PART OF A NAME]
+# One line per test, the end of its output where it fails; exit code 1 if any did. All of it takes about nine minutes.
+# Tests that need files of the tablet (local/, see tools/pull-firmware.sh) leave out that part and say so.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+only=${1:-}; lab=$PWD/../..; out=$(mktemp -d "${TMPDIR:-/tmp}/baldur-tests.XXXXXX"); trap 'rm -rf "$out"' EXIT
+export TMPDIR=$out; bad=0; good=0; left=0
+desk=package/BaldurDesktop; panel=package/BaldurGopDisplay
+c="xcrun clang -Wall -Wextra -fsanitize=address,undefined"; cpp="xcrun clang++ -std=c++20 -O1 -Wall -Wextra -fsanitize=address,undefined"
+
+result() {                                                      # NAME CODE SECONDS
+    if [ "$2" = 0 ]; then good=$((good + 1)); printf 'ok      %-40s %3s s\n' "$1" "$3"
+    else bad=$((bad + 1)); printf 'FAILED  %-40s\n' "$1"; tail -15 "$out/log" | cut -c1-220 | sed 's/^/        /'; fi
+}
+wanted() { case $1 in *"$only"*) return 0;; *) return 1;; esac; }
+runner() {                                                      # PACKAGE: it has a run.sh of its own
+    wanted "$1" || return 0
+    local from=$SECONDS code again=; bash "package/$1/tests/run.sh" >"$out/log" 2>&1; code=$?
+    if [ $code != 0 ]; then                                     # some keep time with the clock on the wall: a busy Mac can be late
+        again=" (at the second try)"; bash "package/$1/tests/run.sh" >"$out/log" 2>&1; code=$?
+    fi
+    result "$1/run.sh$again" $code $((SECONDS - from))
+}
+one() {                                                         # NAME "COMPILER WITH FLAGS AND FILES" [ARGUMENTS]
+    local name=$1 build=$2 from=$SECONDS code; shift 2
+    wanted "$name" || return 0
+    $build -o "$out/test" >"$out/log" 2>&1 && "$out/test" "$@" >>"$out/log" 2>&1; code=$?
+    result "$name" $code $((SECONDS - from)); rm -rf "$out/test" "$out/test.dSYM"
+}
+skip() { wanted "$1" || return 0; left=$((left + 1)); printf 'left    %-40s %s\n' "$1" "$2"; }
+
+for p in BaldurAudio BaldurBluetooth BaldurCamera BaldurDp BaldurHaptics BaldurSd BaldurSensors BaldurVideo; do runner $p; done
+if [ -d "${BALDUR_ATH12K_DIR:-$lab/work/drivers/wifi/Ath12kWifi}" ]; then runner BaldurWifi; else skip BaldurWifi/run.sh "needs tools/setup-sources.sh"; fi
+
+one BaldurBacklight/backlight_host "$cpp package/BaldurBacklight/tests/backlight_host.cpp"
+one BaldurClock/clock_host "$c package/BaldurClock/tests/clock_host.c"
+for t in panel_color panel_night panel_timing quiet_bar panel_pace panel_tiles panel_turn; do one BaldurGopDisplay/$t "$cpp -I$panel $panel/tests/$t.cpp"; done
+one BaldurGopDisplay/panel_turn_ways "$cpp -I$panel/tests/stub $panel/tests/panel_turn_ways.cpp"
+one BaldurGopDisplay/panel_hold "$cpp -DBALDUR_HOLD_API -I$panel/tests/stub_hold $panel/tests/panel_hold.cpp"
+one BaldurIdle/idle_policy "$cpp -Ipackage/BaldurIdle package/BaldurIdle/tests/idle_policy.cpp"
+one BaldurPlatform/power_key "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/power_key.cpp"
+one BaldurPlatform/goodbye "$c -std=gnu11 -Ipackage/BaldurQcom package/BaldurPlatform/tests/goodbye.c package/BaldurQcom/QcomGlink.c"
+for t in load_policy memory_policy; do one BaldurPower/$t "$cpp -Ipackage/BaldurPower package/BaldurPower/tests/$t.cpp"; done
+one BaldurTouch/touch_latch "$cpp package/BaldurTouch/tests/touch_latch.cpp"
+firmware=$(ls "$lab"/local/touch-fw/*.bin 2>/dev/null | head -1)
+if [ -n "$firmware" ]; then
+    xcrun clang -c -Wall -Wextra package/BaldurTouch/BaldurNvtProtocol.c -o "$out/nvt.o" &&
+        one BaldurTouch/touch_host "$cpp package/BaldurTouch/tests/touch_host.cpp $out/nvt.o" "$firmware"
+else skip BaldurTouch/touch_host "needs local/touch-fw"; fi
+one BaldurUsb/usb_model "$cpp -DBALDUR_USB_MODEL -Ipackage/BaldurUsb package/BaldurUsb/tests/usb_model.cpp"
+one adreno840/gpu_turn_packets "$cpp package/adreno840/tests/gpu_turn_packets.cpp"
+skip adreno840/gpu_turn_driver "built on UniXNU's own test, see its first lines"
+
+for t in osk_focus osk_keys osk_room; do one BaldurDesktop/$t "$c -I$desk/osk $desk/tests/$t.c"; done
+one BaldurDesktop/osk_pinyin "$c -fobjc-arc -I$desk/osk $desk/tests/osk_pinyin.m $desk/osk/BaldurPinyin.m -framework Foundation" "$(mktemp -d)"
+for t in pace_stats gpu_times; do one BaldurDesktop/$t "$c -O1 $desk/tests/$t.c"; done
+one BaldurDesktop/panel_profile "$c -fobjc-arc -I$desk/menu $desk/tests/panel_profile.m -framework AppKit -framework ColorSync"
+one BaldurDesktop/rotate_follow "$c -I$desk/rotate $desk/tests/rotate_follow.c -framework CoreFoundation"
+one BaldurDesktop/rotated_agent "$c -fobjc-arc -fblocks -I$desk $desk/tests/rotated_agent.m -framework Foundation -framework CoreGraphics -framework IOKit"
+if wanted BaldurDesktop/pace_rehearsal; then
+    from=$SECONDS; python3 -I $desk/tests/pace_rehearsal.py >"$out/log" 2>&1; result BaldurDesktop/pace_rehearsal $? $((SECONDS - from))
+fi
+skip BaldurDesktop/osk_look "draws pictures to look at, see its first lines"
+
+echo "$good passed, $bad failed, $left left out"
+[ $bad = 0 ]

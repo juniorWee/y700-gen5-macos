@@ -2,6 +2,7 @@
 // PanelTurn.cpp itself, with threads, a panel of three buffers and a GPU made up for it: whatever way a picture takes, and whatever the GPU does
 // wrong, the buffer that is handed to the panel holds the picture. Every scenario runs in a process of its own.
 //   xcrun clang++ -std=c++20 -O2 -Wall -Wextra -Ipackage/BaldurGopDisplay/tests/stub package/BaldurGopDisplay/tests/panel_turn_ways.cpp -o /tmp/ways && /tmp/ways
+#include <algorithm>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <atomic>
@@ -163,7 +164,7 @@ struct World {
     {
         // After the picture before, or as it was two pictures ago: what blinks comes back to what some buffer still holds.
         const auto &before = surface[(&s - surface + (rng() % 3 ? 2 : 1)) % 3];
-        s = std::vector<uint32_t>(before);
+        std::copy(before.begin(), before.end(), s.begin());         // in place: a late GPU may still read it, and the driver keeps the memory for it
         const uint32_t n = rng() % 20 == 0 ? kW * kH : rng() % 4000, at = rng() % (kW * kH);
         for (uint32_t i = 0; i < n; ++i) s[(at + i) % (kW * kH)] = n == kW * kH ? rng() : 0xff00ff00 + swap;
     }
