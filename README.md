@@ -32,7 +32,7 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 | --- | --- | --- |
 | UEFI, UniXNU, XNU | Verified | Mu-Silicium platform package `baldurPkg` |
 | Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition |
-| Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, one picture pixel per panel pixel |
+| Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, one picture pixel per panel pixel. No notch: the menu bar runs across the whole width |
 | Colours | Verified | White is set to D65 from the factory calibration that the tablet carries, or from the vendor's typical values; it can be switched off in the Y700 menu. The menu app installs a colour profile with the panel's real primaries (about P3), and macOS converts sRGB pictures to it |
 | Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves. Small animations of windows run at 164 pictures a second with about 1 % of them late |
 | Automatic rotation | Verified | The accelerometer turns the picture over when the tablet is held the other way round, with a short animation. The Y700 menu in the menu bar locks it. Upright too, once "Allow Portrait" is chosen there: all four directions passed in an automatic test, 0.2 to 0.5 s each; nobody has used it by hand yet |

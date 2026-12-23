@@ -56,7 +56,7 @@ there, ten seconds at most. Log: `baldur: WindowServer waited ... ms for the dis
 The profile's Mac17,11 has a camera notch and an OLED panel, so macOS drew a black pill into the middle of the menu bar and shrank an upright desktop to
 leave room for it. `partially-occluded-display = 0`, `oled-display = 0` and `supports-burnin-mitigation = 0` in board.toml did **not** change that (seen by
 hand on 2026-12-23). The other two places are `artwork-device-subtype` (1986 in the profile, the height of a phone's screen with a notch or island; now 0)
-and `has-round-cornered-mac-display` (now 0). macOS keeps no copy of these answers ("No persisted cache on this platform" in its log). Not checked by eye yet.
+and `has-round-cornered-mac-display` (now 0). macOS keeps no copy of these answers ("No persisted cache on this platform" in its log). Checked by eye on 2026-12-23: the pill is gone from the menu bar.
 
 ## Recovery after a hang
 
