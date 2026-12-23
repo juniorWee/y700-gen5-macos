@@ -149,6 +149,8 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
     void *fit;                                                      // for pictures of another size; copy thread only
     uint64_t fitTicks;
     uint32_t fitted;
+    uint32_t stuck, resized, lastW, lastH;                          // for the log
+    bool fresh;
 
     // ---- the family's calls ------------------------------------------------------------------------------------------------------------
 public:
@@ -247,7 +249,10 @@ public:
         setProperty("DisplayHeight", uint64_t(m.h), 32);
         setProperty("DPTimingModeId", timing, 32);
         (void)native_legacy_set_refresh_properties(this);
-        baldur_dp_request_mode(int(index));
+        IOLockLock(lock);
+        held = true;                                                // again: the mode before this one may just have been released
+        baldur_dp_request_mode(int(index));                         // together: hold() looks at both
+        IOLockUnlock(lock);
         return kIOReturnSuccess;
     }
     // There is no hardware behind these; the picture is shown as macOS drew it. An error makes the window server ask again for ever.
@@ -528,6 +533,7 @@ public:
     }
     uint64_t present(const Job &j, const char *&why)                        // when it was shown; 0: it was not, for this reason
     {
+        const uint64_t began = mach_absolute_time();
         uint8_t *frame = baldur_dp_frame(drawInto);
         const uint64_t stride = uint64_t(j.width) * 4, bytes = stride * j.height;
         if (bytes > kFrameBytes) {
@@ -564,9 +570,20 @@ public:
             why = "the monitor is going";
             return 0;
         }
+        const uint64_t drawn = mach_absolute_time();
         for (unsigned i = 0; i < 100 && !baldur_dp_shown(); ++i) IODelay(i < 20 ? 100 : 500);
+        if (!baldur_dp_shown() && stuck++ < 6) say("the display controller does not take a picture up in time");
         drawInto ^= 1;
-        if (++frames == 1) say("first picture from macOS, %ux%u of %ux%u%s", j.source[2], j.source[3], j.width, j.height, j.half ? ", half float" : "");
+        ++frames;
+        if (fresh || lastW != j.source[2] || lastH != j.source[3]) {        // the first one after a plug, a new mode or a new size from macOS
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(drawn - began, &ns);
+            if (fresh || resized++ < 20)
+                say("%spicture from macOS, %ux%u of %ux%u%s, made in %llu us", frames == 1 ? "first " : fresh ? "first new " : "", j.source[2], j.source[3], j.width, j.height,
+                    j.half ? ", half float" : "", ns / 1000);
+            fresh = false;
+            lastW = j.source[2], lastH = j.source[3];
+        }
         return mach_absolute_time();
     }
 
@@ -814,6 +831,8 @@ public:
             self->drawInto = 1;
             self->frames = self->late = self->refused = self->lost = self->failed = self->fitted = 0;
             self->fitTicks = 0;
+            self->stuck = self->resized = 0;
+            self->fresh = true;
             self->plugged = true;
         } else {
             self->plugged = false;
@@ -854,8 +873,12 @@ public:
     }
     void hold(bool on)
     {
+        if (!on) {
+            fresh = true;                                           // what goes wrong now is told again
+            failed = refused = lost = 0;
+        }
         IOLockLock(lock);
-        held = on;
+        held = on || baldur_dp_mode_waits();                        // asked for another one meanwhile: the pictures are already for that
         IOLockUnlock(lock);
         if (!on) {
             if (IOWorkLoop *loop = getWorkLoop()) loop->runAction(kickAction, this);

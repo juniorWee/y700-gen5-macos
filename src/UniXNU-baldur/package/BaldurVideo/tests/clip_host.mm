@@ -13,8 +13,30 @@ using namespace sm8750video;
 static int failures;
 #define CHECK(c, ...) do { if (!(c)) { std::printf("FAIL line %d: %s: ", __LINE__, #c); std::printf(__VA_ARGS__); std::printf("\n"); ++failures; } } while (0)
 
-static void clip(const char *path)
+// The pictures of a .mov, or of a .clip (userland/make-clips: VP9 and AV1, which macOS cannot write).
+static NSArray *samplesOf(const char *path)
 {
+  NSMutableArray *samples = [NSMutableArray array];
+  if ([@(path).pathExtension isEqual:@"clip"]) {
+    NSDictionary *clip = [NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfFile:@(path)] options:0 format:nullptr error:nil];
+    const char *kind = [clip[@"codec"] UTF8String];
+    CMVideoFormatDescriptionRef about = nullptr;
+    NSDictionary *more = @{(__bridge NSString *)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: @{clip[@"atom"]: clip[@"config"]}};
+    CHECK(!CMVideoFormatDescriptionCreate(nullptr, CMVideoCodecType(kind[0] << 24 | kind[1] << 16 | kind[2] << 8 | kind[3]), [clip[@"width"] intValue],
+              [clip[@"height"] intValue], (__bridge CFDictionaryRef)more, &about), "%s", path);
+    for (NSData *picture in clip[@"pictures"]) {
+      CMBlockBufferRef block = nullptr;
+      CMSampleBufferRef sample = nullptr;
+      const size_t bytes = picture.length;
+      CMBlockBufferCreateWithMemoryBlock(nullptr, nullptr, bytes, nullptr, nullptr, 0, bytes, kCMBlockBufferAssureMemoryNowFlag, &block);
+      CMBlockBufferReplaceDataBytes(picture.bytes, block, 0, bytes);
+      CHECK(!CMSampleBufferCreateReady(nullptr, block, about, 1, 0, nullptr, 1, &bytes, &sample), "%s", path);
+      [samples addObject:CFBridgingRelease(sample)];
+      CFRelease(block);
+    }
+    CFRelease(about);
+    return samples;
+  }
   AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path)] options:nil];
   dispatch_semaphore_t done = dispatch_semaphore_create(0);
   __block AVAssetTrack *track = nil;
@@ -27,12 +49,20 @@ static void clip(const char *path)
   AVAssetReaderTrackOutput *output = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track outputSettings:nil];
   [reader addOutput:output];
   CHECK([reader startReading], "%s", path);
+  for (CMSampleBufferRef sample; (sample = [output copyNextSampleBuffer]);) [samples addObject:CFBridgingRelease(sample)];
+  return samples;
+}
+
+static void clip(const char *path)
+{
   static codec::Config config;
   unsigned pictures = 0, keys = 0, bytes = 0, largest = 0;
   vtcontract::FormatReport report;
-  for (CMSampleBufferRef sample; (sample = [output copyNextSampleBuffer]);) {
+  config = codec::Config{};
+  for (id one in samplesOf(path)) {
+    CMSampleBufferRef sample = (__bridge CMSampleBufferRef)one;
     CMBlockBufferRef data = CMSampleBufferGetDataBuffer(sample);
-    if (CMSampleBufferGetNumSamples(sample) != 1 || !data) { CFRelease(sample); continue; }
+    if (CMSampleBufferGetNumSamples(sample) != 1 || !data) continue;
     if (!pictures) {
       CMBlockBufferRef block = nullptr;
       CHECK(!CMVideoFormatDescriptionCopyAsBigEndianImageDescriptionBlockBuffer(nullptr, CMSampleBufferGetFormatDescription(sample),
@@ -59,7 +89,6 @@ static void clip(const char *path)
     bytes += unsigned(in.size());
     largest = unsigned(in.size()) > largest ? unsigned(in.size()) : largest;
     ++pictures;
-    CFRelease(sample);
   }
   session::Layout layout;
   const uint32_t align = config.codecAlign();

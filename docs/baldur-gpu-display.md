@@ -40,6 +40,9 @@ later for it. In test 41 it had slept only once per start: the driver took the l
 | 42 | light sensor with the filter (`baldur-light-calm`, see baldur-light.md) | 165 a second, 0.6 % later, first one after 19 ms |
 | 46 | macOS has no light sensor | 164 a second, 1.0 % later, first one after 16 ms |
 
+With `baldur-gpu-calls=1` the graphics driver keeps the time of every call programs make (`package/adreno840/GpuCalls.h`), and `baldur-smooth --full` prints
+which of them fell into the longest gap, and whose. For images made to measure: the record takes 8 MB, and any program may read those times.
+
 So it was the fades of the brightness that made small animations stutter. Two more things were tried and changed nothing we can measure, so they are off:
 `baldur-turn-async=1` (a thread of its own turns the pictures; `2` alternates every 512 pictures for a comparison) and `iceland-gpu-burst-busy=<percent>`
 (pictures in a row raise the GPU's clock only when it is that busy). `patches/nm/0003-windowserver-texture-pool.patch` keeps WindowServer's blur textures for

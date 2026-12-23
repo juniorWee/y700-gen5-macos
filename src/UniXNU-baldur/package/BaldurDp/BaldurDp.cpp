@@ -113,10 +113,10 @@ void disconnectDisplay(void *)
 
 void holdDisplay(void *)
 {
+    baldur_dp_display_hold(true);                                   // first: a picture under way is still shown, or it would be lost
     IOLockLock(gShow);
     gLive = false;
     IOLockUnlock(gShow);
-    baldur_dp_display_hold(true);
 }
 void releaseDisplay(void *)
 {
@@ -179,12 +179,16 @@ extern "C" void baldur_dp_display_class(void) {constructDisplayClass();}
 // ---- for the display ------------------------------------------------------------------------------------------------------------------
 
 extern "C" void baldur_dp_request_mode(int index) {__atomic_store_n(&gEngine.wantedMode, index, __ATOMIC_RELEASE);}
+extern "C" bool baldur_dp_mode_waits(void) {return __atomic_load_n(&gEngine.wantedMode, __ATOMIC_ACQUIRE) >= 0;}
 extern "C" uint8_t *baldur_dp_frame(unsigned which) {return gFrame[which & 1];}
 extern "C" bool baldur_dp_show(unsigned which)
 {
     IOLockLock(gShow);
     const bool live = gLive;
-    if (live) gEngine.scan.show(uint32_t(kFrame[which & 1]));
+    if (live) {
+        gEngine.scan.show(uint32_t(kFrame[which & 1]));
+        gEngine.onScreen = which & 1;
+    }
     IOLockUnlock(gShow);
     return live;
 }

@@ -72,6 +72,20 @@ static inline void pace_gaps(const PaceList *list, uint64_t from, uint64_t to, u
     if (shown) printf("\n");
 }
 
+// Where the longest gap inside a movement begins; 0 without one. *length: its microseconds.
+static inline uint64_t pace_longest(const PaceList *list, uint64_t from, uint64_t to, uint32_t *length)
+{
+    uint64_t before = 0, begins = 0;
+    *length = 0;
+    for (uint32_t i = 0; i < list->count; ++i) {
+        const uint64_t us = list->at[i].us;
+        if (us < from || us >= to) continue;
+        if (before && us - before <= PaceApart && us - before > *length) *length = (uint32_t)(us - before), begins = before;
+        before = us;
+    }
+    return begins;
+}
+
 static inline void pace_add(PaceSum *to, PaceSum s)
 {
     to->pictures += s.pictures, to->moving += s.moving, to->first += s.first, to->late120 += s.late120, to->late60 += s.late60;

@@ -15,6 +15,7 @@
 #include <stdatomic.h>
 #include <time.h>
 #include <unistd.h>
+#include "GpuTimes.h"
 #include "PaceStats.h"
 
 static int gPace = -1;
@@ -150,7 +151,13 @@ static PaceSum movement(const char *what)
     collect(&list);
     const PaceSum s = pace_sum(&list, start, start + 2000000);
     pace_print(what, s);
-    if (s.longest > 25000) pace_gaps(&list, start, start + 2000000, 25000);
+    if (s.longest > 25000) {
+        uint32_t length = 0;
+        const uint64_t begins = pace_longest(&list, start, start + 2000000, &length);
+        pace_gaps(&list, start, start + 2000000, 25000);
+        if (gpu_times("    graphics calls: ", start * 1000, (start + 2000000) * 1000, 3000))
+            (void)gpu_times("    graphics calls in the longest gap: ", begins * 1000, (begins + length) * 1000, 500);
+    }
     if (list.lost) printf("%-22s %llu pictures were not read in time\n", "", list.lost), list.lost = 0;
     fflush(stdout);
     return s;

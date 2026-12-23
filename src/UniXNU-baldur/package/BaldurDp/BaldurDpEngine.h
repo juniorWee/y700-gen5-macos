@@ -33,8 +33,10 @@ struct Engine {
     uint8_t usedLanes;
     State state;
     unsigned level, chosen, failures, testMs, restarts;
+    unsigned onScreen;                                              // which of the two pictures in memory is read: baldur_dp_show() notes it
     int wantedMode;                                                 // asked for by the display; -1: none
-    uint64_t nextAt, tellAt, shownAt;
+    uint64_t nextAt, tellAt, shownAt, trainedAt;                    // trainedAt: when the link was last trained for another mode; 0: long ago
+    unsigned leaves;                                                // how often in a row the monitor left right after that
     uint32_t lastFrames, toldUnderruns, lastBase;
 
     Window plugSide;                                                // GPIO 60: high when the plug is upside down
@@ -101,6 +103,9 @@ struct Engine {
     }
     void allOff()
     {
+        if (trainedAt && now.display && !now.hpd && dp_ms() - trainedAt < 2000 && ++leaves == 2)
+            dp_log("the monitor leaves whenever its link is trained again: from now on a new mode keeps the link");
+        trainedAt = 0;
         pictureOff();
         if (used) {
             link.down();
@@ -144,7 +149,8 @@ struct Engine {
         dp_log("no usable EDID: three common sizes are offered");
     }
 
-    bool showMode(unsigned index)
+    // keep: the size is the one before, so the pictures in memory still fit. macOS draws a still picture only once: cleared, it would stay black.
+    bool showMode(unsigned index, bool keep = false)
     {
         const Mode &m = list.mode[index];
         dp_log("starting mode %u: %ux%u at %u.%02u Hz", index, m.w, m.h, m.millihertz / 1000, m.millihertz % 1000 / 10);
@@ -155,9 +161,9 @@ struct Engine {
             for (unsigned t = 0; t < testMs && !gone(); t += 50) dp_pause(50000);
         }
         if (gone()) return false;
-        if (!display.clear(display.context, m)) return false;
+        if (!keep && !display.clear(display.context, m)) return false;
         next("display path");
-        if (!scan.start(m, uint32_t(kFrame[0]), m.w * 4)) return false;
+        if (!scan.start(m, uint32_t(kFrame[onScreen]), m.w * 4)) return false;
         link.handOver();
         const uint32_t before = scan.frames();
         const uint64_t from = dp_ms();
@@ -170,8 +176,8 @@ struct Engine {
         }
         const uint32_t frames = scan.frames() - before, ms = uint32_t(dp_ms() - from), late = scan.underruns - base, expected = m.millihertz / 1000 * ms / 1000;
         dp_log("first frames: %u in %u ms (%u expected), %u of 8 looks saw an underrun", frames, ms, expected, late);
-        toldUnderruns = lastBase = scan.underruns;
-        lastFrames = scan.frames();
+        toldUnderruns = scan.underruns;
+        lastBase = lastFrames = scan.frames();
         return frames && frames >= expected / 2 && late < 6;
     }
 
@@ -188,11 +194,24 @@ struct Engine {
     bool inPlace(unsigned index)
     {
         if (!connected) return false;
+        const bool same = list.mode[index].w == list.mode[chosen].w && list.mode[index].h == list.mode[chosen].h;
         display.hold(display.context);
         link.idle();
         scan.stop();
-        link.linkDown();                                            // Linux too trains again for every mode
-        if (gone() || !link.train() || !showMode(index)) return false;
+        bool kept = false;
+        if (leaves >= 2 && index != chosen) {                       // or macOS would see plugs and ask for its mode for ever
+            link.stopStream();
+            kept = showMode(index, same) && link.holds();
+            if (!kept) {
+                link.idle();
+                scan.stop();
+            }
+        }
+        if (!kept) {
+            trainedAt = dp_ms();
+            link.linkDown();                                        // Linux too trains again for every mode
+            if (gone() || !link.train() || !showMode(index, same)) return false;
+        }
         shows(index);
         display.release(display.context);
         dp_log("mode %u is shown, macOS goes on", index);
@@ -216,6 +235,7 @@ struct Engine {
                 dp_log("no mode of this monitor fits");
                 return false;
             }
+            onScreen = 0;                                           // the display starts with the other one
             if (showMode(unsigned(index))) {
                 if (gone()) return false;
                 chosen = unsigned(index);
@@ -319,6 +339,10 @@ struct Engine {
         const uint64_t t = dp_ms();
         if (t < nextAt) return;
         nextAt = t + 1000;
+        if (trainedAt && t - trainedAt >= 2000) {
+            trainedAt = 0;
+            if (leaves < 2) leaves = 0;
+        }
         if (!link.displayAwake()) return failed("the display controller's clock");
         const uint32_t frames = scan.frames(), late = scan.late();
         if (frames == lastFrames) return again("no frames for a second");

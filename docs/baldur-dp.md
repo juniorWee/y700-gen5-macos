@@ -9,11 +9,20 @@ Status 2026-12-23: with a 4K monitor (Xiaomi Mi 27 NU) on a USB-C cable the link
   first choice, applies the user's choice, sees the next plug, and so on: 3840 x 2160 and 2560 x 1440 in turn, every 0.7 s. The mode is now changed in
   place: macOS keeps the display, the link is trained again, and pictures wait (up to 4.5 s) until the monitor shows the new mode.
 
+Read through once more against Linux on the evening of the same day (paths, mixers, both pipes' addresses, blend stages, flush and timing are as there), with
+these faults found in rarer paths and changed, on the hardware model only:
+
+- When the same mode was started again (the monitor lost step, no frames for a second), both pictures in memory were blackened. macOS draws a still picture only
+  once, so the screen stayed black until something moved. The picture stays now, and it is the one shown last.
+- A second choice of a mode while the first was still carried out let macOS draw too early, for the wrong size.
+- A monitor that drops its line whenever its link is trained again would have gone round for ever. After two such drops the next mode keeps the link.
+
 The monitor goes away once about three seconds after it is plugged in and comes back; it does the same on a Mac.
 
 **Sizes between the monitor's own** (new, not tried yet): macOS may draw up to 5120 x 2880 for the monitor, half to twice the mode's size, so that a 4K
 monitor can also "look like" 2560 x 1440 with two pixels a point. `BaldurDpFit.h` mixes every pixel from its four neighbours, on the processor with
-vector registers: 8.6 ms for 5120 x 2880 to 3840 x 2160 on an M3, the tablet's own time is logged after 100 pictures (`is fitted to`). The plain
+vector registers: 8.6 ms for 5120 x 2880 to 3840 x 2160 on an M3, the tablet's own time is logged with the first picture of each size (`picture from macOS, ... made in N us`; more
+than 16700 means every second refresh) and after 100 pictures (`is fitted to`). The plain
 2560 x 1440 with one pixel a point is still there; the monitor scales it up itself and it looks soft.
 
 Package `package/BaldurDp`, archive `libBaldurDp.a`, build `scripts/build-baldur-dp.py`. Firmware: none. User space: nothing to install.

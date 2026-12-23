@@ -97,6 +97,7 @@ extern "C" IOService *native_adreno_published_service();
 extern "C" void native_adreno_set_restart(NativeAdrenoRestart restart, void *cookie);
 // baldur: NativeAdrenoSubmit calls this before it writes a single word of the ring (the build script's patch).
 extern "C" {extern void (*native_adreno_board_wake)(void);}
+extern "C" void baldur_gpu_calls_start(void);                 // GpuCalls.cpp
 extern "C" uint32_t native_adreno_publish_stats(uint32_t *closed);
 extern "C" {
 struct NativeAdrenoMetalDiag {
@@ -2332,6 +2333,7 @@ void publishMetal() {
     // without the name programs get Apple's software renderer. Only OpenGL.framework (libGFXShared) reads this key, never Metal. Default 0.
     unsigned openGL = 0;
     (void)PE_parse_boot_argn("baldur-gl", &openGL, sizeof openGL);
+    baldur_gpu_calls_start();
     if (openGL) accelerator->setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
     static constexpr uint32_t kQualcommVendorId = 0x5143u;
     if (OSData *vid = OSData::withBytes(&kQualcommVendorId, sizeof kQualcommVendorId)) {

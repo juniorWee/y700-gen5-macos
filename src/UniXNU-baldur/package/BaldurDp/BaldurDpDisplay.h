@@ -17,6 +17,7 @@ bool baldur_dp_fit(void *tables, uint8_t *to, uint64_t toStride, uint32_t toW, u
 // BaldurDp.cpp
 void baldur_dp_display_class(void);                                 // registers BaldurDpDisplay: its file's constructor, held back by the build script
 void baldur_dp_request_mode(int index);
+bool baldur_dp_mode_waits(void);                                    // one is asked for and not begun yet
 uint8_t *baldur_dp_frame(unsigned which);                           // two of them, write-combined, kFrameBytes each
 bool baldur_dp_show(unsigned which);                                // from the next refresh on; false: there is no picture now
 bool baldur_dp_shown(void);                                         // the last baldur_dp_show() has happened

@@ -20,7 +20,7 @@ for t in ${@:-$all}; do
     clips=${BALDUR_VIDEO_CLIPS:-$here/../../../../work/drivers/video/clips}
     ls "$clips"/*.mov >/dev/null 2>&1 || { echo "skip  clip_host: no clips in $clips"; continue; }
     if xcrun clang++ -std=c++20 -fobjc-arc $flags $inc "$here/tests/clip_host.mm" -framework Foundation -framework AVFoundation -framework CoreMedia \
-        -o "$out/$t" 2> "$out/$t.build" && "$out/$t" "$clips"/*.mov > "$out/$t.log" 2>&1; then echo "ok    $t: $(tail -1 "$out/$t.log")"
+        -o "$out/$t" 2> "$out/$t.build" && "$out/$t" "$clips"/*.mov $(ls "$clips"/*.clip 2>/dev/null) > "$out/$t.log" 2>&1; then echo "ok    $t: $(tail -1 "$out/$t.log")"
     else echo "FAIL  $t (see $out/$t.build and $out/$t.log)"; bad=1; fi
     continue
   fi

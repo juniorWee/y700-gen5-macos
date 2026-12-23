@@ -10,6 +10,8 @@
 // The pen (PenReport.h) is a third HID device. Boot argument baldur-pen: 0 or absent off (nothing more is read than before), 1 its block is read
 // and described in the log, 2 it draws and keeps the hand's touches out, 3 as 2 and the controller is told to look for pens, as Android tells it.
 // It wants the panel at 120 Hz (baldur-hz=120): at 164 Hz the controller stops following pens (tb323fu-linux).
+// Boot argument baldur-touch-latch: 1 (default) once the interrupt pin's latch has proved itself, the controller is only read when it has news
+// (TouchLatch.h); 0 always.
 // Boot argument baldur-touch: 0 off, 1 only identify the controller, 2 start with the pointer, 3 start with direct touch (default).
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -35,6 +37,7 @@ extern const uint32_t baldur_touch_fw_len;
 #include "TouchGesture.h"
 #include "TouchNative.h"
 #include "PenReport.h"
+#include "TouchLatch.h"
 #include "../BaldurGopDisplay/PanelTurn.h"
 #include "../BaldurGopDisplay/PanelHold.h"
 
@@ -53,7 +56,8 @@ constexpr uint64_t kCrystalHz = 19200000ull;
 constexpr unsigned kClockDivider = 4u;   // 4.8 MHz
 constexpr unsigned kMaxReloads = 5u;
 
-uint32_t gStarted = 0, gMode = 3, gPen = 0;
+uint32_t gStarted = 0, gMode = 3, gPen = 0, gLatchOn = 1;
+baldur_touch::Latch gLatch;
 static_assert(baldur_pen::kFrame == NVT_FRAME_LEN && baldur_pen::kAt == NVT_COORD_BUF_LEN, "where the pen's block is");
 
 struct Region {
@@ -143,6 +147,15 @@ bool startBus()
         wr32(t.spiPins.va, g * TB_GPIO_STRIDE, cfg);
     }
     wr32(t.irqPin.va, 0, tb_pin_cfg(0u, 0u));
+    if (gLatchOn) {
+        using namespace baldur_touch;
+        const uint32_t was = rd32(t.irqPin.va, kPinInterrupt);
+        wr32(t.irqPin.va, kPinInterrupt, latching(was));
+        wr32(t.irqPin.va, kPinStatus, 0);
+        const uint32_t is = rd32(t.irqPin.va, kPinInterrupt);
+        gLatch.possible = is == latching(was);
+        IOLog("BALDUR Touch: interrupt pin %#x -> %#x, status %#x\n", was, is, rd32(t.irqPin.va, kPinStatus));
+    }
     // Reset: GPIO input with the vendor's pull-up (16 mA code 7). Wait only when this released it.
     const bool wasLow = !(rd32(t.resetPin.va, 4) & 1u);
     wr32(t.resetPin.va, 0, tb_pin_cfg(0u, 7u) | 3u);
@@ -398,6 +411,8 @@ void worker(void *, wait_result_t)
     uint32_t slotFrames[NVT_MAX_FINGERS + 1] = {};
     uint32_t reports = 0, reportErrors = 0, readErrors = 0, sumErrors = 0, sumGood = 0, touches = 0, reloads = 0, lost = 0, errRun = 0;
     bool useSum = true, down = false, dark = false, palm = false;
+    bool testing = false, again = false;                    // again: what was read is not dealt with yet, so read once more whatever the pin says
+    unsigned pace = 4;
     uint64_t lastGoodMs = nowMs(), lastTouchMs = 0;
     uint32_t heldBefore = 0;
     int32_t sentX[NVT_MAX_FINGERS + 1] = {}, sentY[NVT_MAX_FINGERS + 1] = {};
@@ -452,13 +467,37 @@ void worker(void *, wait_result_t)
     IOLog("BALDUR Touch: ready (%s, irq=%u)\n", direct ? "direct touch" : "pointer", rd32(gT->irqPin.va, 4) & 1u);
 
     for (;;) {
-        // The buffer always holds the current state and the interrupt is a short pulse, so it is read every time.
-        uint8_t raw[NVT_FRAME_LEN];
+        // The buffer always holds the current state, and the interrupt is a short pulse: only its latch can tell that there is something new.
+        static uint8_t last[NVT_FRAME_LEN];
+        bool fired = false;
+        if (gLatch.possible) {
+            fired = rd32(gT->irqPin.va, baldur_touch::kPinStatus) & 1u;
+            if (fired) wr32(gT->irqPin.va, baldur_touch::kPinStatus, 0);       // before the report is read: one that comes meanwhile stays announced
+            const bool busy = down || pen.here || palm || dark || lost || errRun || testing || __atomic_load_n(&gTestTap, __ATOMIC_ACQUIRE);
+            if (!gLatch.look(fired, busy, nowMs()) && !again) {
+                IOSleep(gLatch.believed && !busy && baldur_screen_lit && !baldur_screen_lit() ? 20 : pace);
+                continue;
+            }
+            again = false;
+        }
+        uint8_t raw[NVT_FRAME_LEN] = {};
         nvt_finger fingers[NVT_MAX_FINGERS];
         unsigned count = 0;
         const int rc = nvt_read_frame_nt36536(&gT->chip, fingers, &count, raw, gPen ? NVT_FRAME_LEN : NVT_COORD_BUF_LEN);
         const uint64_t now = nowMs();
         lost = !rc && firmwareLost(raw) ? lost + 1u : 0u;
+        if (gLatch.possible && !rc && !lost) {
+            const bool was = gLatch.believed, over = gLatch.ended;
+            gLatch.result(fired, memcmp(raw, last, sizeof raw) != 0);
+            memcpy(last, raw, sizeof last);
+            static uint64_t toldMs = 0;
+            if (gLatch.believed != was || gLatch.ended != over || now - toldMs >= 300000u) {
+                IOLog("BALDUR Touch: announcements %s: %u changes announced, %u not; %u reads, %u spared\n",
+                      gLatch.believed ? "believed" : gLatch.ended ? "not to be relied on" : "on trial", gLatch.announced, gLatch.missed, gLatch.reads,
+                      gLatch.spared);
+                toldMs = now;
+            }
+        }
         errRun = rc ? errRun + 1u : 0u;
         if (rc && ++readErrors <= 5u) IOLog("BALDUR Touch: read error %d\n", rc);
         if (lost >= 5u || errRun >= 50u) {
@@ -493,6 +532,7 @@ void worker(void *, wait_result_t)
             }
         }
         if (!good) {
+            again = true;
             if (down && now - lastGoodMs > 100u) release();
             if (gPen) {
                 baldur_pen::Reports out;
@@ -533,6 +573,7 @@ void worker(void *, wait_result_t)
         static int32_t testX = 0, testY = 0;
         if (const uint64_t tap = __atomic_exchange_n(&gTestTap, 0ull, __ATOMIC_ACQ_REL))
             testX = int32_t(tap & 0xffff), testY = int32_t((tap >> 16) & 0xffff), testUntil = now + (tap >> 32);
+        testing = now < testUntil;
         if (n || now >= testUntil) testUntil = 0;
         else if (testX < deskW && testY < deskH) seen[1] = true, contacts[n++] = {1, false, testX, testY, ++slotFrames[1]};
         for (unsigned i = 0; i <= NVT_MAX_FINGERS; ++i)
@@ -606,6 +647,7 @@ void worker(void *, wait_result_t)
             }
         }
         if (direct && n && down && held == heldBefore && now - lastTouchMs < (moved ? 3u : 16u)) {
+            again = moved;
             IOSleep(2);
             continue;
         }
@@ -626,7 +668,8 @@ void worker(void *, wait_result_t)
             lastTouchMs = now;
         }
         down = n != 0;
-        IOSleep(n || pen.here ? 1 : now - lastTouchMs < 10000u ? 2 : 4);     // a finger must not wait to be seen
+        pace = n || pen.here ? 1 : now - lastTouchMs < 10000u ? 2 : 4;     // a finger must not wait to be seen
+        IOSleep(pace);
     }
 }
 
@@ -645,6 +688,7 @@ extern "C" void baldur_touch_start(void)
 {
     (void)PE_parse_boot_argn("baldur-touch", &gMode, sizeof(gMode));
     (void)PE_parse_boot_argn("baldur-pen", &gPen, sizeof(gPen));
+    (void)PE_parse_boot_argn("baldur-touch-latch", &gLatchOn, sizeof(gLatchOn));
     if (!gMode || __atomic_exchange_n(&gStarted, 1u, __ATOMIC_ACQ_REL)) return;
     thread_t thread = nullptr;
     const kern_return_t kr = kernel_thread_start(worker, nullptr, &thread);

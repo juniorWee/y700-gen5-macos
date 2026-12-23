@@ -308,6 +308,7 @@ def main():
         a840_dir / 'NativeAdrenoTimer.cpp',
         a840_dir / 'NativeAdrenoRing.cpp',
         a840_dir / 'IcelandGpuPower.cpp',
+        a840_dir / 'GpuCalls.cpp',
     ]
     # A connection the driver refuses stayed attached to the accelerator for ever: a restart then waited 30 s for it (m3-log19).
     publish = (adreno_dir / 'NativeAdrenoPublish.cpp').read_text()

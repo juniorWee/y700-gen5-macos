@@ -16,6 +16,10 @@ int main(void)
     s = pace_sum(&l, 2000000, 3000000);
     CHECK(!s.pictures);
     pace_print("nothing", s);
+    uint32_t length = 0;
+    const uint64_t begins = pace_longest(&l, 0, 100000, &length);
+    CHECK(length == 28000 && begins && pace_sum(&l, begins, begins + length + 1).pictures == 2);
+    CHECK(!pace_longest(&l, 2000000, 3000000, &length) && !length);
     PaceSum all = {0};
     pace_add(&all, pace_sum(&l, 0, 100000));
     pace_add(&all, pace_sum(&l, 0, 100000));

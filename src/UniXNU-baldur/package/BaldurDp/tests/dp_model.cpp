@@ -382,7 +382,7 @@ struct Machine {
                       [](void *c) {static_cast<Machine *>(c)->drawing = false, ++static_cast<Machine *>(c)->disconnects;},
                       [](void *c, const Mode &) {CHECK(!static_cast<Machine *>(c)->drawing); ++static_cast<Machine *>(c)->clears; return true;},
                       [](void *c) {static_cast<Machine *>(c)->drawing = false, ++static_cast<Machine *>(c)->holds;},
-                      [](void *c) {static_cast<Machine *>(c)->drawing = true, ++static_cast<Machine *>(c)->releases;}};
+                      [](void *c) {static_cast<Machine *>(c)->drawing = static_cast<Machine *>(c)->e->wantedMode < 0, ++static_cast<Machine *>(c)->releases;}};
         CHECK(e->link.open() && e->scan.open());
         e->begin(&line, level, mode, narrow, test);
         before = settings();
@@ -679,6 +679,55 @@ static void badDays()
         CHECK(x.drawing && x.connects == 1 && x.holds == 1 && x.says("lost step"));
         x.report(3, true, true), x.run(3000);                       // a pulse without a reason
         CHECK(x.connects == 1 && x.holds == 1);
+    }
+    {   // the same mode again: macOS does not draw a still picture twice, so it must still be there, and be the one that was shown last
+        Machine x;
+        x.report(3, true), x.run(8000);
+        x.e->scan.show(uint32_t(kFrame[1])), x.e->onScreen = 1;     // as baldur_dp_show()
+        const unsigned cleared = x.clears;
+        const auto reads = [&](unsigned i) {return x.m.r[kMdp + x.e->scan.dmaAt(x.e->scan.dma[i]) + 0x104c];};
+        x.m.sink.dpcd[0x202] = 0, x.m.sink.dpcd[0x204] = 0;
+        x.report(3, true, true), x.run(9000);
+        CHECK(x.drawing && x.holds == 1 && x.releases == 1 && x.clears == cleared && reads(0) == kFrame[1] && reads(1) == kFrame[1] + 1920 * 4);
+        x.m.frozen = true, x.run(1500), x.m.frozen = false, x.run(9000);
+        CHECK(x.drawing && x.connects <= 2);
+        unsigned i = 0;
+        while (x.e->list.mode[i].h != 720) ++i;
+        const unsigned then = x.clears;
+        x.e->wantedMode = int(i), x.run(3000);                      // another size: the old picture does not fit
+        CHECK(x.drawing && x.clears == then + 1);
+    }
+    {   // another wish while the first is carried out: one hold after the other, nothing is drawn between them
+        Machine x;
+        x.report(3, true), x.run(8000);
+        unsigned i = 0;
+        while (x.e->list.mode[i].h != 720) ++i;
+        bool asked = false;
+        x.m.tick = [&] {
+            if (!asked && x.holds == 1 && !x.e->scan.running) asked = true, x.e->wantedMode = 0;
+            if (asked && x.holds == 1) CHECK(!x.drawing);
+        };
+        x.e->wantedMode = int(i), x.run(4000);
+        CHECK(asked && x.drawing && x.holds == 2 && x.releases == 2 && x.connects == 1 && x.e->chosen == 0);
+        x.m.tick = nullptr;
+        x.pull(), x.run(1000), x.same();
+    }
+    {   // a monitor that drops its line whenever its link is trained again, and a macOS that asks for its own mode after every plug
+        Machine x;
+        unsigned plugs = 0, i = 1;
+        uint64_t back = 0;
+        bool ran = false;
+        x.m.tick = [&] {
+            const bool runs = x.m.running(kCcLink);
+            if (ran && !runs && x.e->connected && !back) x.report(3, false), back = x.m.us + 500000;
+            ran = runs;
+            if (back && x.m.us > back) back = 0, x.report(3, true);
+            if (x.connects > plugs) plugs = x.connects, x.e->wantedMode = int(i);
+        };
+        x.report(3, true), x.run(60000);
+        CHECK(x.connects <= 3 && x.drawing && x.e->chosen == i && x.e->state == Engine::kShowing && x.says("keeps the link"));
+        x.m.tick = nullptr;
+        x.pull(), x.run(1000), x.same();
     }
     {   // an adapter without monitor, then with one, then without again
         Machine x;
