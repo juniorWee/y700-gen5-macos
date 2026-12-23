@@ -57,6 +57,7 @@ def main() -> None:
         (cxx, source / "BaldurHidDevice.cpp", cxx_flags, False),
         (cxx, source / "BaldurTouch.cpp", cxx_flags, False),
         (cxx, device / "package/BaldurPower/BaldurCpuFreq.cpp", cxx_flags, False),
+        (cxx, device / "package/BaldurPower/BaldurMemory.cpp", cxx_flags, False),
     ):
         obj = output / (path.stem + ".o")
         result = subprocess.run(build_compile_cmd(record, path, obj, includes, flags, c_only=c_only), cwd=record["directory"],

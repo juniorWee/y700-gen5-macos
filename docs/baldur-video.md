@@ -1,7 +1,7 @@
 # baldur-video: hardware video decoding on the Y700 Gen 5 under macOS
 
 Status 2026-12-23: **H.264 and HEVC work on the tablet** through VideoToolbox, 8 and 10 bit, up to 4K: four test clips came out bit for bit as from
-software, at 293 to 967 pictures a second. AV1 and VP9 are not done. 18 test programs pass on the Mac against models. Before that, another port ran
+software, at 293 to 967 pictures a second. VP9 and AV1 have not run yet. 18 test programs pass on the Mac against models. Before that, another port ran
 this core with the same firmware file on the same tablet model (MiaM1ku, two pictures of 4K 10-bit HEVC through VideoToolbox; its own status file still
 says "debugging"). Package `package/BaldurVideo`, archive `libBaldurVideo.a`, build `scripts/build-baldur-video.py`. `baldur-video` is 0 unless a boot
 argument says otherwise.
@@ -98,7 +98,8 @@ get "not available now" and decode in software. `ioreg -c BaldurVideo -r -l` has
 HEVC 10-bit 1080p and 4K, 60 pictures each). The program asks for the hardware decoder and compares every sample with macOS's software decoder. Per clip:
 all pictures, speed, a pause of 3 s in the middle (sleep and wake), two sessions at once, a start from the second key picture. Last line:
 `video test: all ok`. On the Mac all of it passes with the Mac's own decoder. `tests/run.sh` also sends the clips through this driver's parsers.
-VP9 and AV1 have no clip: macOS has no encoder for them.
+VP9 and AV1: macOS has no encoder for them, so a Chromium browser makes the clips (`userland/make-clips/`: `get.py` serves `make.html`, `pack.py` writes the `.clip` files). They bring
+the browser's check sum of every picture along; on a Mac with an M3 its own hardware decoder gives the same pictures.
 
 Order: 1. `baldur-video=2 baldur-video-step=5` with the test in `lab.sh`. 2. the same without `step`. 3. a film in QuickTime Player, by hand: seek, pause,
 full screen, sleep.

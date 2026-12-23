@@ -1,0 +1,42 @@
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent. Open through get.py in a Chromium browser; pack.py makes the .clip files from its clips.json. -->
+<!doctype html><meta charset="utf-8"><pre id="out">working</pre><script>
+// Encodes a moving pattern with the browser's own software encoders and decodes it again for the check sums. Result: JSON in <pre>.
+const sha = async parts => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Blob(parts).size ? await new Blob(parts).arrayBuffer() : new ArrayBuffer(0)))).map(b => b.toString(16).padStart(2, '0')).join('');
+const b64 = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
+function draw(g, w, h, i) {
+  const r = g.createLinearGradient(0, 0, w, h); r.addColorStop(0, `hsl(${i * 7},70%,45%)`); r.addColorStop(1, `hsl(${180 + i * 3},60%,30%)`);
+  g.fillStyle = r; g.fillRect(0, 0, w, h);
+  for (let k = 0; k < 24; ++k) { g.fillStyle = `hsl(${k * 40 + i},90%,${30 + k * 2}%)`; g.beginPath(); g.arc((k * 173 + i * (5 + k)) % w, (k * 97 + i * (3 + k % 5)) % h, 12 + k * 3, 0, 7); g.fill(); }
+  g.fillStyle = '#fff'; g.font = `${h / 8 | 0}px sans-serif`; g.fillText('Y700 ' + i, w / 5 + i, h / 2);
+  for (let k = 0; k < 300; ++k) { g.fillStyle = `rgb(${(k * 71 + i * 13) & 255},${(k * 31) & 255},${(k * 17 + i) & 255})`; g.fillRect((k * 59 + i * 2) % w, (k * 83) % h, 5, 5); }
+}
+async function clip(name, codec, w, h, count, bitrate) {
+  const canvas = new OffscreenCanvas(w, h), g = canvas.getContext('2d', {willReadFrequently: true});
+  const chunks = []; let description = null, failed = null;
+  const config = {codec, width: w, height: h, bitrate, framerate: 30, latencyMode: 'quality', hardwareAcceleration: 'prefer-software'};
+  if (!(await VideoEncoder.isConfigSupported(config)).supported) return {name, error: 'encoder not supported'};
+  const enc = new VideoEncoder({output: (c, m) => { const d = new Uint8Array(c.byteLength); c.copyTo(d); if (m?.decoderConfig?.description) description = new Uint8Array(m.decoderConfig.description.slice ? m.decoderConfig.description.slice(0) : m.decoderConfig.description.buffer.slice(0));
+    chunks.push({key: c.type === 'key', t: c.timestamp, d}); }, error: e => failed = String(e)});
+  enc.configure(config);
+  for (let i = 0; i < count; ++i) { draw(g, w, h, i); const f = new VideoFrame(canvas, {timestamp: i * 33333}); enc.encode(f, {keyFrame: i % 30 === 0}); f.close(); while (enc.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 5)); }
+  await enc.flush();
+  const sums = [];
+  const work = [];
+  const dec = new VideoDecoder({output: f => work.push((async () => {
+      const cw = f.codedWidth, bytes = new Uint8Array(f.allocationSize()); const layout = await f.copyTo(bytes); const format = f.format, vw = f.visibleRect.width, vh = f.visibleRect.height, t = f.timestamp; f.close();
+      const y = new Uint8Array(vw * vh), uv = new Uint8Array(vw * Math.ceil(vh / 2));
+      for (let r = 0; r < vh; ++r) y.set(bytes.subarray(layout[0].offset + r * layout[0].stride, layout[0].offset + r * layout[0].stride + vw), r * vw);
+      for (let r = 0; r < Math.ceil(vh / 2); ++r) for (let c = 0; c < vw / 2; ++c) {
+        if (format === 'NV12') { uv[r * vw + 2 * c] = bytes[layout[1].offset + r * layout[1].stride + 2 * c]; uv[r * vw + 2 * c + 1] = bytes[layout[1].offset + r * layout[1].stride + 2 * c + 1]; }
+        else { uv[r * vw + 2 * c] = bytes[layout[1].offset + r * layout[1].stride + c]; uv[r * vw + 2 * c + 1] = bytes[layout[2].offset + r * layout[2].stride + c]; } }
+      sums.push([t, format, await sha([y, uv])]); })()), error: e => failed = failed || 'decoder: ' + e});
+  dec.configure({codec, codedWidth: w, codedHeight: h, hardwareAcceleration: 'prefer-software', ...(description ? {description} : {})});
+  for (const c of chunks) dec.decode(new EncodedVideoChunk({type: c.key ? 'key' : 'delta', timestamp: c.t, data: c.d}));
+  await dec.flush(); await Promise.all(work);
+  sums.sort((a, b) => a[0] - b[0]);
+  return {name, codec, w, h, error: failed, description: description && b64(description), format: sums[0]?.[1], frames: chunks.map(c => ({key: c.key, t: c.t, d: b64(c.d)})), sums: sums.map(s => s[2])};
+}
+(async () => { const out = [];
+  for (const a of [['5-vp9-1080p', 'vp09.00.40.08', 1920, 1080, 60, 4e6], ['6-av1-1080p', 'av01.0.08M.08', 1920, 1080, 60, 3e6]]) { try { out.push(await clip(...a)); } catch (e) { out.push({name: a[0], error: String(e)}); } }
+  document.getElementById('out').textContent = JSON.stringify(out); document.title = 'done'; })();
+</script>

@@ -87,6 +87,7 @@ struct Battery {
 };
 Battery *gBattery;
 int32_t gTemperature = -1000, gOnline = -1;
+int32_t gDraw;                                    // mW, see baldur_battery_draw
 uint32_t gEnding;                                 // baldur-battery-ending: tell the SOCCP that the system goes
 uint32_t gCharge;                                 // baldur-charge: 0 nothing, 1 look, 2 work
 uint32_t gAsked, gFallback;                       // from powerd or a test: percent, and powerd's policy bits << 8; from the boot argument
@@ -543,6 +544,7 @@ void publish()
         limitEvent(b.limiter.reading({raw.percent, get(Status), raw.currentMa, raw.external}, b.completeMs));
     }
     const BaldurBatterySnapshot s = snapshot();
+    __atomic_store_n(&gDraw, int32_t((int64_t(s.inputMv) * s.inputMa - int64_t(s.voltageMv) * s.currentMa) / 1000), __ATOMIC_RELEASE);
     const bool ok = baldur_platform_smart_battery_publish(s);
     const uint64_t now = baldur_platform_ms();
     const bool same = b.published > 5 && s.percent == last.percent && s.external == last.external && s.charging == last.charging &&
@@ -693,6 +695,8 @@ void linkThread(void *, wait_result_t)
 
 }  // namespace
 
+// Milliwatts the whole tablet takes: out of the charger, less what goes into the battery (or more, what comes out of it). 0: not known.
+extern "C" int32_t baldur_battery_draw(void) { return __atomic_load_n(&gDraw, __ATOMIC_ACQUIRE); }
 extern "C" int32_t baldur_platform_battery_temp_deci(void) { return __atomic_load_n(&gTemperature, __ATOMIC_ACQUIRE); }
 extern "C" int baldur_platform_usb_online(void) { return __atomic_load_n(&gOnline, __ATOMIC_ACQUIRE); }
 

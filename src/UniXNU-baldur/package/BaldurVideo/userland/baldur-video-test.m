@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Decodes small clips through VideoToolbox with the hardware decoder required, and compares every picture with macOS's own software
 // decoder: H.264 and HEVC define each sample exactly, so one wrong sample is an error. For a test nobody watches; prints one line per check.
-//   baldur-video-test [--limit S] [--only NAME] [--software] [clip.mov ...]   default: every clip in /Library/Application Support/BaldurVideo
+// VP9 and AV1 are exact as well; those clips (.clip, made by userland/make-clips) bring the check sums of another decoder with them.
+//   baldur-video-test [--limit S] [--only NAME] [--software] [clip ...]   default: every clip in /Library/Application Support/BaldurVideo
 //   baldur-video-test --make DIR                         (on a Mac) encodes the clips from a pattern drawn here
 // Checks per clip: "plain" (all pictures, compared), "speed" (no comparing), "pause" (3 s of nothing in the middle with the session open:
 // the core sleeps and must resume), "two" (two sessions at once), "again" (a new session from the second key picture, if there is one).
@@ -140,6 +141,39 @@ static NSArray *samplesOf(NSURL *url, NSString **why)
     if (!samples.count) *why = [NSString stringWithFormat:@"no pictures (%@)", error ?: reader.error ?: (NSError *)@"no video track"];
     return samples;
 }
+// A .clip: one codec configuration, pictures in the order they are shown, their SHA-256 (luma rows, then chroma pairs).
+static NSArray *samplesOfClip(NSString *path, NSArray<NSData *> **sums, bool *full, NSString **why)
+{
+    NSDictionary *clip = [NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfFile:path] ?: NSData.data options:0 format:NULL error:NULL];
+    NSArray<NSData *> *pictures = clip[@"pictures"];
+    const char *kind = [clip[@"codec"] UTF8String];
+    CMVideoFormatDescriptionRef about = NULL;
+    NSMutableArray *samples = [NSMutableArray array];
+    *why = @"not a clip";
+    if (!pictures.count || !kind || strlen(kind) != 4) return samples;
+    NSDictionary *more = @{(__bridge NSString *)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: @{clip[@"atom"]: clip[@"config"]}};
+    const CMVideoCodecType codec = (CMVideoCodecType)(kind[0] << 24 | kind[1] << 16 | kind[2] << 8 | kind[3]);
+    if (CMVideoFormatDescriptionCreate(NULL, codec, [clip[@"width"] intValue], [clip[@"height"] intValue], (__bridge CFDictionaryRef)more, &about)) return samples;
+    for (NSUInteger i = 0; i < pictures.count; ++i) {
+        CMBlockBufferRef block = NULL;
+        CMSampleBufferRef sample = NULL;
+        const size_t bytes = pictures[i].length;
+        const CMSampleTimingInfo when = {CMTimeMake(1, 30), CMTimeMake((int64_t)i, 30), kCMTimeInvalid};
+        if (!CMBlockBufferCreateWithMemoryBlock(NULL, NULL, bytes, NULL, NULL, 0, bytes, kCMBlockBufferAssureMemoryNowFlag, &block) &&
+            !CMBlockBufferReplaceDataBytes(pictures[i].bytes, block, 0, bytes) && !CMSampleBufferCreateReady(NULL, block, about, 1, 1, &when, 1, &bytes, &sample)) {
+            if (![clip[@"keys"][i] boolValue])
+                CFDictionarySetValue((CFMutableDictionaryRef)CFArrayGetValueAtIndex(CMSampleBufferGetSampleAttachmentsArray(sample, true), 0), kCMSampleAttachmentKey_NotSync,
+                                     kCFBooleanTrue);
+            [samples addObject:CFBridgingRelease(sample)];
+        }
+        if (block) CFRelease(block);
+    }
+    CFRelease(about);
+    *sums = clip[@"sums"];
+    *full = [clip[@"full"] boolValue];
+    if (samples.count != pictures.count) [samples removeAllObjects];
+    return samples;
+}
 static bool isKey(CMSampleBufferRef sample)
 {
     CFArrayRef list = CMSampleBufferGetSampleAttachmentsArray(sample, false);
@@ -176,7 +210,9 @@ static bool test(NSString *path)
 {
     const char *clip = path.lastPathComponent.UTF8String;
     NSString *why = nil;
-    NSArray *samples = samplesOf([NSURL fileURLWithPath:path], &why);
+    NSArray<NSData *> *sums = nil;
+    bool full = false;                                              // the stream's range; another one would be converted, and nothing be equal
+    NSArray *samples = [path.pathExtension isEqual:@"clip"] ? samplesOfClip(path, &sums, &full, &why) : samplesOf([NSURL fileURLWithPath:path], &why);
     if (!samples.count) {
         printf("%s: FAILED: %s\n", clip, why.UTF8String);
         return gOk = false;
@@ -186,7 +222,7 @@ static bool test(NSString *path)
     const uint32_t codec = CMFormatDescriptionGetMediaSubType(about);
     NSNumber *bits = (__bridge NSNumber *)CMFormatDescriptionGetExtension(about, kCMFormatDescriptionExtension_BitsPerComponent);
     const bool deep = bits.intValue > 8 || [path containsString:@"10bit"];
-    const uint32_t format = deep ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    const uint32_t format = deep ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : full ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
     const int count = (int)samples.count;
     const bool hardware = !gSoftware;
     printf("%s: %c%c%c%c %dx%d %s, %d pictures; VTIsHardwareDecodeSupported %d\n", clip, codec >> 24, codec >> 16 & 255, codec >> 8 & 255, codec & 255,
@@ -194,7 +230,14 @@ static bool test(NSString *path)
 
     double seconds = 0;
     Run *reference = newRun(count, true);
-    OSStatus status = decode(samples, 0, false, format, 0, reference, NULL, &seconds);
+    OSStatus status = 0;
+    if (sums) {
+        for (int i = 0; i < count && i < (int)sums.count; ++i) {
+            memcpy(reference->pictures[i].digest, sums[(NSUInteger)i].bytes, CC_SHA256_DIGEST_LENGTH);
+            reference->pictures[i].seen = true;
+            ++reference->arrived;
+        }
+    } else status = decode(samples, 0, false, format, 0, reference, NULL, &seconds);
     if (status || reference->arrived != count) {
         printf("%s software: FAILED: %d of %d pictures, status %d: nothing to compare with\n", clip, reference->arrived, count, (int)status);
         freeRun(reference);
@@ -236,7 +279,8 @@ static bool test(NSString *path)
         while (key < samples.count && !isKey((__bridge CMSampleBufferRef)samples[key])) ++key;
         if (key < samples.count) {
             Run *late = newRun(count, true);
-            decode(samples, key, false, format, 0, late, NULL, NULL);
+            if (sums) memcpy(late->pictures, reference->pictures, (size_t)count * sizeof *late->pictures);
+            else decode(samples, key, false, format, 0, late, NULL, NULL);
             run = newRun(count, true);
             status = decode(samples, key, hardware, format, 0, run, NULL, NULL);
             snprintf(more, sizeof more, "; from key picture %lu", (unsigned long)key);
@@ -361,11 +405,13 @@ int main(int argc, char **argv)
             else [clips addObject:word];
         }
         setvbuf(stdout, NULL, _IOLBF, 0);
+        VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9);     // macOS offers these two only to programs that ask
+        VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_AV1);
         signal(SIGALRM, tooLong);
         alarm(limit);
         if (!clips.count)
             for (NSString *name in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:kClips error:nil] sortedArrayUsingSelector:@selector(compare:)])
-                if ([name.pathExtension isEqual:@"mov"] && (!only || [name containsString:only])) [clips addObject:[kClips stringByAppendingPathComponent:name]];
+                if (([name.pathExtension isEqual:@"mov"] || [name.pathExtension isEqual:@"clip"]) && (!only || [name containsString:only])) [clips addObject:[kClips stringByAppendingPathComponent:name]];
         bool any = false;
         for (NSString *clip in clips) @autoreleasepool {any |= test(clip);}
         registry();

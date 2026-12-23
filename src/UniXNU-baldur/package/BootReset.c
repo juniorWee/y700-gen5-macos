@@ -226,6 +226,9 @@ int boot_reset_watchdog(uint32_t deadline, char *text, unsigned cap) {
   if (boot_reset_wdt_stats[1]) {snprintf(text, cap, "watchdog: prepare %d", boot_reset_wdt_stats[1]); return 2;}
   boot_reset_wdt_stats[2] = inherited ? 0 : (int32_t)smc2(BR_WDT_CONTROL, BR_WDT_ENABLE, 0, NULL);
   if (boot_reset_wdt_stats[2]) {snprintf(text, cap, "watchdog: enable %d", boot_reset_wdt_stats[2]); return 4;}
+  // baldur-lab=<s>: nobody is at the tablet and it restarts itself after that time. Should that fail, no more pings ten minutes later.
+  uint32_t lab = 0;
+  if (!deadline && PE_parse_boot_argn("baldur-lab", &lab, sizeof lab) && lab && lab < 86400) deadline = lab + 600;
   wdt_deadline = deadline;
   thread_t thread;
   if (kernel_thread_start_priority(wdt_thread, NULL, MAXPRI_KERNEL, &thread) != KERN_SUCCESS) {snprintf(text, cap, "watchdog: no thread"); return 3;}

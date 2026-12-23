@@ -69,6 +69,7 @@ enum Why : int { kStillAsleep = 0, kByKey = 1, kByLimit = 2 };
 
 BaldurPlatformWindow gPon, gCounters, gGic;
 bool gKey, gRetain, gNoticed;
+volatile int gBoot = -1;                                // the core that looks
 bool gShaded;                                           // this file turned the panel off, so it turns it on again
 uint32_t gLevel, gMax = 120, gTest, gCount = 1, gGap = 60, gDark, gLines;
 uint64_t gHz, gBegan, gPinged;
@@ -154,10 +155,12 @@ void lines(bool off)
 }
 
 // One core, interrupts masked: returns with one pending. Retention comes back like a function, the core's state is whole.
-void wait(int)
+// The boot core only ever takes WFI: with all eight in a PSCI suspend the hypervisor may hold the whole machine for suspended, its own watchdog
+// included. Suspected after test 54: it did not come back from its rehearsals, and no watchdog restarted it.
+void wait(int cpu)
 {
     __asm__ volatile("dsb sy" ::: "memory");
-    if (gRetain) {
+    if (gRetain && cpu != gBoot) {
         register uint64_t x0 __asm__("x0") = 0xc4000001;                                        // PSCI CPU_SUSPEND
         register uint64_t x1 __asm__("x1") = baldur_idle::kSmallUs.power;
         register uint64_t x2 __asm__("x2") = 0;
@@ -174,6 +177,7 @@ int look(bool first)
 {
     const uint64_t now = counter();
     if (first) {
+        gBoot = cpu_number();
         gBegan = now;
         gSleepKey.begin();
         gUnread = 0;

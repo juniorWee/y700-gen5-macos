@@ -12,6 +12,7 @@
 #include <limits.h>
 #include <mach-o/dyld.h>
 #include <pwd.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <unistd.h>
 #include "PaceStats.h"
@@ -149,6 +150,7 @@ static PaceSum movement(const char *what)
     collect(&list);
     const PaceSum s = pace_sum(&list, start, start + 2000000);
     pace_print(what, s);
+    if (s.longest > 25000) pace_gaps(&list, start, start + 2000000, 25000);
     if (list.lost) printf("%-22s %llu pictures were not read in time\n", "", list.lost), list.lost = 0;
     fflush(stdout);
     return s;
@@ -164,8 +166,26 @@ static PaceSum movement(const char *what)
             char what[40];
             snprintf(what, sizeof what, "%s %u", way ? "back" : "full screen", i + 1);
             collect(&list);
+            // Is it this program itself that keeps the picture waiting? Its main thread is asked every 2 ms whether it is free.
+            __block atomic_bool over = false;
+            const uint64_t asked = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            dispatch_group_t ended = dispatch_group_create();
+            dispatch_group_async(ended, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+                char busy[200] = "";
+                size_t at = 0;
+                while (!atomic_load(&over)) {
+                    const uint64_t before = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                    dispatch_sync(dispatch_get_main_queue(), ^{});
+                    const uint64_t took = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - before;
+                    if (took > 15000000 && at < sizeof busy - 48) at += (size_t)snprintf(busy + at, sizeof busy - at, ", %llu ms at %llu", took / 1000000, (before - asked) / 1000000);
+                    usleep(2000);
+                }
+                if (at) printf("    this window's program busy: %s\n", busy + 2);
+            });
             dispatch_async(dispatch_get_main_queue(), ^{ [self.window toggleFullScreen:nil]; });
             const PaceSum s = movement(what);
+            atomic_store(&over, true);
+            dispatch_group_wait(ended, DISPATCH_TIME_FOREVER);
             if (i) pace_add(way ? &back : &in, s);                  // the first one may still compile
         }
     }

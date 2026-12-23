@@ -57,6 +57,21 @@ static inline PaceSum pace_sum(const PaceList *list, uint64_t from, uint64_t to)
     return s;
 }
 
+// The gaps of at least `least` microseconds inside a movement, each with the time it begins after `from`: at the start, or in the middle?
+static inline void pace_gaps(const PaceList *list, uint64_t from, uint64_t to, uint32_t least)
+{
+    uint64_t before = 0;
+    unsigned shown = 0;
+    for (uint32_t i = 0; i < list->count; ++i) {
+        const uint64_t us = list->at[i].us;
+        if (us < from || us >= to) continue;
+        if (before && us - before >= least && us - before <= PaceApart && shown < 12)
+            printf("%s%.0f ms at %.0f", shown++ ? ", " : "    gaps: ", (double)(us - before) / 1000, (double)(before - from) / 1000);
+        before = us;
+    }
+    if (shown) printf("\n");
+}
+
 static inline void pace_add(PaceSum *to, PaceSum s)
 {
     to->pictures += s.pictures, to->moving += s.moving, to->first += s.first, to->late120 += s.late120, to->late60 += s.late60;

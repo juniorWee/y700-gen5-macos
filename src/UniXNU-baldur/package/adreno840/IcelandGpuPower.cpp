@@ -2328,6 +2328,11 @@ void publishMetal() {
         "WallpaperAgent,WallpaperImageEx,com.apple.WebKit";
     (void)PE_parse_boot_argn("iceland-gpu-clients", sandboxClients, sizeof sandboxClients);
     accelerator->setProperty("NativeSandboxGrantProcess", sandboxClients);
+    // baldur-gl=1: OpenGL on the GPU. macOS draws OpenGL through Metal with a renderer of its own, but only for an accelerator that names it;
+    // without the name programs get Apple's software renderer. Only OpenGL.framework (libGFXShared) reads this key, never Metal. Default 0.
+    unsigned openGL = 0;
+    (void)PE_parse_boot_argn("baldur-gl", &openGL, sizeof openGL);
+    if (openGL) accelerator->setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
     static constexpr uint32_t kQualcommVendorId = 0x5143u;
     if (OSData *vid = OSData::withBytes(&kQualcommVendorId, sizeof kQualcommVendorId)) {
         accelerator->setProperty("vendor-id", vid);
@@ -2349,6 +2354,7 @@ void publishMetal() {
     m.stage = 5;
     IOLog("iceland-gpu: AGXAccelerator published (IOAccelerator, MetalPluginName=NMAdrenoMetal, chip_id=0x%08x)\n",
           gDeviceInfo.chip_id);
+    IOLog("iceland-gpu: OpenGL %s (baldur-gl=%u)\n", openGL ? "through Metal, AppleMetalOpenGLRenderer" : "on the processors", openGL);
 }
 
 void logSummary(const ig_result &r, unsigned have) {

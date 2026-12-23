@@ -50,9 +50,18 @@ exercise() {
         # A window to full screen and back, five times, and Safari's.
         if [ "$app" = Safari ] && [ -c /dev/baldurpace ]; then
             report full.txt 60 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --full 5 --user $uid"
+            # Once more with somebody looking over the shoulder of those who work then.
+            report full-samples.txt.gz 60 "{ for p in WindowServer Dock; do sample \$p 5 2 -mayDie -file /private/var/tmp/s-\$p.txt >/dev/null 2>&1 & done
+                /private/var/ngpu/bin/baldur-threads 5 0 & launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --full 1 --user $uid; wait
+                cat /private/var/tmp/s-*.txt; rm -f /private/var/tmp/s-*.txt; } | gzip -1"
             pkill -x Safari
         fi
     done
+    # How fast the processors reach the memory. The same program runs under Android for comparison.
+    # With baldur-mem=1 to 3 once without requests for the memory's clock, once following the work and once at the highest.
+    [ -x /private/var/ngpu/bin/baldur-membench ] && report memory.txt 80 'b=/private/var/ngpu/bin/baldur-membench
+        was=$(sysctl -n debug.baldur_mem 2>/dev/null) || { $b; exit; }
+        for m in 1 2 3; do echo "baldur_mem=$m"; sysctl debug.baldur_mem=$m >/dev/null; sleep 1; $b; done; sysctl debug.baldur_mem=$was'
     launchctl asuser "$uid" sudo -H -u "$user" afplay -v 0.3 /System/Library/Sounds/Glass.aiff     # the log then has the speakers' figures
     # Dark and lit again, upside down and back: the kernel's log and its pictures say whether that worked.
     launchctl asuser "$uid" sudo -H -u "$user" open -a TextEdit
@@ -83,7 +92,10 @@ exercise() {
 showcase() {
     console_user || return
     me="launchctl asuser $uid sudo -H -u $user"
-    launchctl bootout "gui/$uid/com.apple.notificationcenterui.agent" 2>/dev/null
+    # macOS does not let its agent go. launchd starts it anew every ten seconds at most, and it needs a moment before it draws.
+    busy=/private/var/tmp/baldur-showcase
+    : >"$busy"
+    while [ -e "$busy" ]; do pkill -9 -x NotificationCenter; sleep 0.2; done &
     $me open "x-apple.systempreferences:com.apple.SystemProfiler.AboutExtension"
     sleep 30
     $me open "x-apple.systempreferences:com.apple.Displays-Settings.extension"
@@ -109,6 +121,7 @@ showcase() {
     sleep 3
     $me /private/var/ngpu/bin/baldur-rotated --portrait "$allowed"
     pkill -x "System Settings"
+    rm -f "$busy"
     sleep 5
 }
 
@@ -146,8 +159,8 @@ collect() {
     report processes.txt 10 'ps axo pid,ppid,uid,%cpu,%mem,rss,state,etime,time,command'
     report top.txt 20 'top -l 2 -n 30 -s 4 -o cpu -stats pid,command,cpu,time,threads,mem,state'
     report windowserver-sample.txt 40 'sample WindowServer 3 5 -mayDie -file /dev/stdout'
-    # What the kernel's own threads do with their time: kernel_task took half a core in log 49. Only the kernel, only what runs.
-    report kernel-threads.txt.gz 60 'spindump kernel_task 4 2 -onlyTarget -onlyRunning -noBinary -noFile 2>/dev/null | head -c 3000000 | gzip -1'
+    # What the kernel's own threads do with their time: kernel_task took half a core in log 49.
+    report kernel-threads.txt 20 '/private/var/ngpu/bin/baldur-threads 6 0'
     report ioreg.txt.gz 40 'ioreg -lw0 | gzip -1'
     console_user && report colours.txt 15 "launchctl asuser $uid sudo -H -u $user /Applications/Y700.app/Contents/MacOS/Y700 --colours"
     report hardware.txt 40 'system_profiler SPDisplaysDataType SPAudioDataType SPUSBDataType SPBluetoothDataType SPPowerDataType SPNetworkDataType'
@@ -157,6 +170,9 @@ collect() {
             head -60 | tar czf - -T - 2>/dev/null'
     [ -e /private/var/tmp/baldur-portrait.txt ] && report portrait.txt 5 'cat /private/var/tmp/baldur-portrait.txt'
     [ -x /private/var/ngpu/bin/baldur-video-test ] && report video.txt 170 '/private/var/ngpu/bin/baldur-video-test --limit 150'
+    # Does OpenGL work, and does the GPU do it (baldur-gl=1)? No window; ends by itself within 20 s. The last line is the verdict.
+    [ -x /private/var/ngpu/bin/baldur-gl-test ] && console_user &&
+        report opengl.txt 30 "launchctl asuser $uid sudo -H -u $user /private/var/ngpu/bin/baldur-gl-test"
     # Says whether a place was found and how exactly, never the place. With Location Services off it ends at once.
     [ -x /private/var/ngpu/bin/baldur-location ] && report location.txt 75 '/private/var/ngpu/bin/baldur-location test 60'
     last=boot

@@ -33,6 +33,8 @@ extern "C" bool baldur_idle_times(unsigned long long idle[8], unsigned long long
 extern "C" unsigned baldur_idle_level(void) __attribute__((weak_import));
 extern "C" int baldur_idle_power(void) __attribute__((weak_import));
 extern "C" uint32_t baldur_pace_count(void) __attribute__((weak_import));   // BaldurGopDisplay: pictures shown so far
+extern "C" void baldur_memory_start(void);              // BaldurMemory.cpp
+extern "C" void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit, bool touched, bool moving, bool saving);
 extern "C" volatile uint32_t iceland_pm_lpm;           // macOS's Low Power Mode (BaldurPlatform; else the GPU driver's stand-in, 0)
 extern "C" processor_t cpu_to_processor(int cpu);
 extern "C" processor_t thread_bind(processor_t processor);
@@ -190,7 +192,8 @@ struct Load {
     baldur_load::Governor governor[2];
     unsigned long long idle[8], at, counted;             // of the last look; counted: when the pictures were
     uint32_t pictures;
-    bool known, moving, governed;
+    bool known, moving, governed, fresh;                 // fresh: a finger within the last second
+    uint32_t most[2];                                    // per mille of the busiest core of each cluster in that look
     // since the last report: weighted with the time of each look; temperatures and powers: how many there are, and their sums
     uint64_t span, levels[2], busy[2], top, powers, begun, warm[2];
     uint32_t moves, lines;
@@ -204,7 +207,8 @@ struct Load {
         constexpr uint64_t kSecond = 19200000;
         const uint64_t passed = t - at;
         const bool usable = known && passed > kSecond / 1000 && passed < kSecond;
-        uint32_t most[2] = {};
+        most[0] = most[1] = 0;
+        fresh = t - touched < kSecond;
         if (known && !usable && passed < kSecond) return false;
         for (unsigned n = 0; n < 8; ++n) {
             if (const uint32_t b = baldur_load::busyOf(idle[n], idleNow[n], passed); b > most[n >= 6]) most[n >= 6] = b;
@@ -233,7 +237,7 @@ struct Load {
         if (!span) return;
         const uint32_t l0 = uint32_t(levels[0] * 10 / span), l1 = uint32_t(levels[1] * 10 / span);
         IOLog("BALDUR Load: %llu s %s, idle level %u: levels %u.%u/%u and %u.%u/%u on average, cluster 1 at its limit %llu%% of the time, busiest core %llu and %llu per mille, "
-              "now %d.%d and %d.%d C, on average %llu and %llu, battery gives %lld mW, %u changes\n", span / 19200000, governed ? "by the work" : "at the limit",
+              "now %d.%d and %d.%d C, on average %llu and %llu, the tablet takes %lld mW, %u changes\n", span / 19200000, governed ? "by the work" : "at the limit",
               baldur_idle_level ? baldur_idle_level() : 0, l0 / 10, l0 % 10, top_[0], l1 / 10, l1 % 10, top_[1], top * 100 / span, busy[0] / span, busy[1] / span,
               temperature[0] / 10, temperature[0] % 10, temperature[1] / 10, temperature[1] % 10, warm[0] / (begun ? begun : 1) / 10,
               warm[1] / (begun ? begun : 1) / 10, powers ? milliwatts / int64_t(powers) : 0, moves);
@@ -298,6 +302,7 @@ void worker(void *, wait_result_t)
         (void)thread_terminate(current_thread());
         return;
     }
+    baldur_memory_start();
     uint32_t failures = 0, refusals = 0, moves = 0, battery = 100;   // battery: percent of the top level its temperature allows
     bool rested = false;
     uint32_t set[2] = {now[0], now[1]};                  // now: what the temperature allows; set: what the cluster was given
@@ -346,7 +351,14 @@ void worker(void *, wait_result_t)
         clock_interval_to_deadline(250, NSEC_PER_MSEC, &deadline);
         for (;;) {
             uint32_t want[2] = {now[0], now[1]}, wanted[2];
-            if (load && gLoads.look(top, now, set, !rest, wanted) && gLoads.governed) want[0] = wanted[0], want[1] = wanted[1];
+            const bool seen = load && gLoads.look(top, now, set, !rest, wanted);
+            if (seen || !load) {                         // without a look at the cores (the start, baldur-cpu-load=0) they count as busy
+                constexpr uint32_t kAll[2] = {1000, 1000};
+                const uint32_t mhz[2] = {baldur_load::kShape[0].mhz(set[0]), baldur_load::kShape[1].mhz(set[1])};
+                baldur_memory_look(mhz, seen ? gLoads.most : kAll, !rest, seen && gLoads.fresh, seen && gLoads.moving,
+                                   __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) || now[1] < top[1] / 2);
+            }
+            if (seen && gLoads.governed) want[0] = wanted[0], want[1] = wanted[1];
             else if (load && gLoads.known && gLoads.governed)                       // too soon after the last look: as it is, but never above what is allowed
                 for (unsigned d = 0; d < 2; ++d) want[d] = set[d] < now[d] ? set[d] : now[d];
             for (unsigned d = 0; d < 2; ++d) {

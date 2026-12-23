@@ -41,7 +41,7 @@ def main():
     compile_test(tool, True)
     folder = out / 'Library/Application Support/BaldurVideo'
     folder.mkdir(parents=True, exist_ok=True)
-    for clip in sorted(CLIPS.glob('*.mov')):
+    for clip in sorted([*CLIPS.glob('*.mov'), *CLIPS.glob('*.clip')]):
         shutil.copyfile(clip, folder / clip.name)
     print('video test:', ', '.join(str(p.relative_to(out)) for p in [tool, *sorted(folder.iterdir())]))
 

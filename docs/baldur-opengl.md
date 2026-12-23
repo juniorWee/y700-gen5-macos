@@ -1,0 +1,61 @@
+# OpenGL on the GPU
+
+Sources: this Mac's system (macOS 27.2) and the local 27.3 image, logs lab20 to lab53, our sources, a rig on the Mac. **Nothing here has run on the tablet yet, and no picture drawn by the Adreno has been seen.**
+
+## What happens today
+
+OpenGL works, but the processors draw it (Apple Software Renderer). CGL asks each accelerator for `IOGLBundleName`; ours has none, so CGL never looks for a hardware renderer.
+In the logs Safari, Chess, Photos, Photo Booth, nsattributedstringagent and WallpaperLegacyExtension open Apple's software renderer.
+
+macOS has one hardware renderer, AppleMetalOpenGLRenderer. It draws through any Metal device. Our plug-in (NativeMetal v2, not metal2vulkan) already has what it needs, except for one wrong answer (nm/0005).
+So no wrapper like BaldurMetalGL: that one belongs to the older plug-in and would replace `MetalPluginName` for every program.
+
+## The changes (all merged; the switch is off)
+
+| patch | where (`patch -p1`) | switch | default |
+|---|---|---|---|
+| nm/0005-opengl-mipmaps | goes to patches/nm/, needs a new bundle | `nm-gl-mipmaps=0` switches it off (first boot line; or `NATIVE_METAL_DISABLE_GL_MIPMAPS=1` for one program) | on |
+| 0001-opengl-through-metal | src/UniXNU-baldur | `baldur-gl=1` in `baldur-boot-args` | **off** |
+| 0002-gl-test-in-the-image | src/UniXNU-baldur | none; adds a tool and one report, `opengl.txt` | - |
+
+Do not set `baldur-gl=1` with a bundle without nm/0005: `glGenerateMipmap` then ends the program. The other way round is harmless.
+
+- **0001** sets `IOGLBundleName = AppleMetalOpenGLRenderer` on the accelerator. Off, the accelerator is the same as before.
+- **nm/0005**: our textures answered YES to `canGenerateMipmapLevels`. The renderer then takes a processor path that is only an `abort()` in macOS 27. Apple's driver always answers NO; now ours does too.
+
+## What it can change for programs that do not use OpenGL
+
+- The key's name is in one library of the shared cache only, libGFXShared (OpenGL.framework). Metal, IOGPU and SkyLight do not have it.
+- **It is not only games**: the six programs above start OpenGL by themselves and get the new renderer too. That is why 0001 is off until it was tried.
+- WindowServer: SkyLight can start OpenGL at boot (`CGXInitializeGL`). On the tablet it seems not to: GLEngine is not among WindowServer's images in the samples of lab50 to lab53. Check this again after the first start with the switch.
+- nm/0005 acts in every process, but only on that one question. Metal.framework refers to it as well; I did not find out what for. It gets the answer Apple's driver gives.
+
+## How it was checked
+
+- `tests/rig.sh`: our plug-in as an Adreno 840 with its mock transport, under Apple's own OpenGL renderer on the Mac. Calls, shader compiles and A8XX packets are real, the picture is not.
+- 2.1, 3.2 and 4.1 contexts come up. `tests/gl-wide.c` (41 features, all fine on the Mac's own GPU): 4 abort without nm/0005, none with it. No unknown selector, no refused packet stream.
+- The packets of the draws have OpenGL's depth range (-1 to 1) and the picture the right way up.
+- The renderer's code is the same in 27.3 (26C5035r) and 27.2, instruction for instruction. Its shader libraries were built anew; those of 27.3 were not tried.
+- 0001 compiles with build-baldur-adreno840.py (placeholder firmware): 0 missing symbols, same imports as before, check-pac clean. 0002 builds with build-baldur-desktop-tools.py. nm/0005 compiles with the bundle's flags; the whole bundle was not built.
+- `baldur-gl-test` on the Mac: right on its GPU and on the software renderer, reports a crash, a hang and wrong pictures, and ends after 19 s even if everything hangs.
+
+## Slow, but should work
+
+- Geometry and tessellation shaders, transform feedback, `textureQueryLod`, line stipple, polygon mode "point": the renderer does these on the processors. Our shader compiler lacks vertex input for compute shaders and the LOD query.
+- One small compute job more per draw: the renderer puts the vertices in OpenGL's order itself, because our vendor name selects its NVIDIA table.
+
+## First run on the tablet
+
+1. With `baldur-gl=1` and a lab run. The kernel says `iceland-gpu: OpenGL through Metal, AppleMetalOpenGLRenderer (baldur-gl=1)`.
+2. `opengl.txt`: the last line should be `verdict: OpenGL works ON THE GPU`. "ON THE PROCESSORS" with `registry` showing the name: CGL did not find the accelerator, or the renderer refused our device.
+3. windowserver-sample.txt: no GLEngine and no AppleMetalOpenGLRenderer.
+4. crashes.tar.gz: nothing new from Safari, Chess, Photos, Photo Booth. In the log: `GLDRendererMetal command buffer completion error`, `AIR compile failed`, GPU recoveries.
+5. The report adds up to 20 s to the collection (normally about 2): `baldur-lab-collect` must leave room.
+
+By hand: `/private/var/ngpu/bin/baldur-gl-test` in a Terminal, `--software` for comparison.
+
+## Not verified
+
+- Pictures from the Adreno, speed, and whether WindowServer names our accelerator to CGL (it does on other ports; an Adreno 740 port with the same plug-in family records OpenGL 4.1 on the GPU).
+- **Windows.** NSOpenGLView and CAOpenGLLayer were not tried anywhere; the test tool only draws offscreen and into an IOSurface. The parts for it exist (`newGLDrawable` in the plug-in, the surface broker in the kernel driver). Try a program with an OpenGL window after the tool passes.
+- Whether the sandbox lets sandboxed OpenGL programs open the accelerator (`iceland-gpu-clients`).

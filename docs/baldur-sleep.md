@@ -1,7 +1,8 @@
 # baldur-sleep: a system sleep that switches nothing off
 
-Status 2026-12-23. Written, compiled with the build's own flags, tested on the Mac. **Nothing of it has run on the tablet.** Off without
-`baldur-sleep`.
+Status 2026-12-23. Written, compiled with the build's own flags, tested on the Mac. **First run on the tablet (three rehearsals, level 1): it did not come back**, and
+the hypervisor's watchdog did not restart it either; only the power key helps then. The log is not read yet. Suspected: from the second rehearsal on all eight cores wait in a
+PSCI suspend, and the hypervisor then holds the whole machine for suspended, its watchdog included. Since then the boot core only takes WFI. Not proven. Off without `baldur-sleep`.
 
 ## Decision
 

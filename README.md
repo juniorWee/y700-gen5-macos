@@ -34,19 +34,21 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 | Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition |
 | Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, one picture pixel per panel pixel. No notch: the menu bar runs across the whole width |
 | Colours | Verified | White is set to D65 from the factory calibration that the tablet carries, or from the vendor's typical values; it can be switched off in the Y700 menu. The menu app installs a colour profile with the panel's real primaries (about P3), and macOS converts sRGB pictures to it |
-| Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves. Small animations of windows run at 164 pictures a second with about 1 % of them late |
+| Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves. Small animations of windows run at 165 pictures a second with 0.2 % of them late; a window going to full screen still has one short pause |
 | Automatic rotation | Verified | The accelerometer turns the picture over when the tablet is held the other way round, with a short animation. The Y700 menu in the menu bar locks it. Upright too, once "Allow Portrait" is chosen there: all four directions passed in an automatic test, 0.2 to 0.5 s each; nobody has used it by hand yet |
 | Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm. When it hangs it is restarted: with a hang made on purpose, noticed after 1.4 s and running again 22 ms later, with the desktop and all programs still there |
+| OpenGL | Not tried yet | Today the processors draw it. macOS can draw OpenGL through Metal; what our driver lacked for that is written ([docs/baldur-opengl.md](docs/baldur-opengl.md)), off by default (`baldur-gl`) |
 | Touch | Verified | Published as a native ten-finger touch screen |
 | On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English, opens in text fields or from a button. It stays at the bottom and moves a covered window up. Drag its handle to change the height; it can also float as a small keyboard and be resized at the corners (used by hand). Each key gives a short vibration. It stays away while a USB keyboard is attached |
 | Speakers | Verified | Both amplifiers. For safety 16 to 20 dB below Android's level. The vendor's measured correction for these speakers, when you give the build your own tablet's file |
 | Sound effect | Partly | Runs in the audio service on the tablet; nobody has judged its sound yet. Our own, in place of Android's Dolby processing: virtual bass, wider stage, clearer voices, three-band compressor, limiter. Off, music or film in the Y700 menu |
 | Power and volume keys | Verified | The power key turns the screen off and on, held for a second and a quarter it opens macOS's window with Restart and Shut Down. The volume keys change the volume |
-| Sleep | Partly | Only the screen goes off, also when idle (time chosen in the menu bar). A real sleep in the manner of Linux's s2idle is written ([docs/baldur-sleep.md](docs/baldur-sleep.md)), off by default and not run on the tablet yet |
+| Sleep | Partly | Only the screen goes off, also when idle (time chosen in the menu bar). A real sleep in the manner of Linux's s2idle is written ([docs/baldur-sleep.md](docs/baldur-sleep.md)) and off by default. In its first test the tablet did not wake up again; the suspected cause is changed |
 | Battery | Verified | Level, charging state, voltage, temperature |
 | Date and time | Verified | From the PMIC's counter and Android's stored offset; nothing is written |
 | Screen brightness | Verified | macOS's own brightness control, up to the panel's 600 nits |
-| Processor clocks and temperature | Verified | Full clocks when needed, taken back above 93 C and when the battery gets warm. Clocks that follow the work are written: until now they stood at the highest allowed level all the time, which made the tablet warm |
+| Processor clocks and temperature | Verified | Full clocks when needed, taken back above 93 C and when the battery gets warm. The clocks follow the work: in an automatic test the chip had about 50 C on average instead of 60 C |
+| Memory clock | Not tried yet | Requests that follow the work, as Android makes them, are written ([docs/baldur-memory-clock.md](docs/baldur-memory-clock.md)), off by default (`baldur-mem`) |
 | Wi-Fi (WCN7860) | Verified | Joins networks from macOS's own menu and by itself after a start; 573 Mbit/s link rate seen, an address about 3 s after the radio's start. Access points that announce a power limit now work too |
 | USB host | Partly | On the connector at the short edge: a hub, keyboards and an Ethernet adapter are recognized; not each of them was used |
 | Bluetooth (WCN7860) | Verified | macOS's own bluetoothd runs on it; used by hand with a real device |
@@ -58,7 +60,7 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 | Apple Account | Verified | Signing in works, with password and verification code. macOS's account programs must not see a virtual machine for this (`vmm-hide`), and the serial numbers must be the tablet's own random ones |
 | Vibration | Verified | Two AW86937 motors; used by the on-screen keyboard, can be switched off in the Y700 menu |
 | Ambient light sensor | Verified | macOS sees it as its own light sensor and can adjust the brightness by itself. Small changes are kept from it, because each one started a fade that made animations stutter |
-| Video decoding in hardware | Verified | H.264 and HEVC, 8 and 10 bit, up to 4K, through VideoToolbox. Four test clips came out bit for bit as from software, at 293 to 967 pictures per second. AV1 and VP9 are not done, and protected films do not play |
+| Video decoding in hardware | Verified | H.264 and HEVC, 8 and 10 bit, up to 4K, through VideoToolbox. Four test clips came out bit for bit as from software, at 293 to 967 pictures per second. VP9 and AV1 are in the driver and have test clips now, but have not run yet. Protected films do not play |
 | Microphones | Partly | Both record and appear as an input. Their level in a quiet room is plausible; nobody has judged a recording yet |
 | Cameras | Partly | One front and one rear sensor send whole frames at about 30 per second. macOS lists the camera, but Photo Booth closed at once: the graphics plug-in did not find Core Image's kernel header. That is changed, not yet tried again |
 | microSD | Partly | The driver runs; no card has been tried yet |

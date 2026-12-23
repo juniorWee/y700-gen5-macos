@@ -39,6 +39,7 @@ bool baldur_screen_lit(void);                                                   
 bool baldur_dp_live(void);                                                      // package/BaldurDp, once it has it: an external display is on
 void baldur_cpu_touched(void) __attribute__((weak_import));                     // package/BaldurPower
 void iceland_gpu_sleep(bool entering);                                          // package/adreno840
+int32_t baldur_battery_draw(void) __attribute__((weak_import));                 // package/BaldurPlatform: mW, 0 unknown
 }
 
 #define LOG(format, ...) IOLog("BALDUR Idle: " format "\n", ##__VA_ARGS__)
@@ -286,9 +287,11 @@ void collect(Sum &s)
 uint64_t us(uint64_t ticks) { return gHz ? ticks * 1000000 / gHz : 0; }
 unsigned percent(uint64_t part, uint64_t whole) { return whole ? unsigned((part * 100 + whole / 2) / whole) : 0; }
 
-// Milliwatts out of the battery (negative while it charges), from the published battery; 0 when unknown.
+// Milliwatts the tablet takes; when that is not known, those out of the published battery (negative while it charges); 0: unknown.
 int32_t batteryPower()
 {
+    if (baldur_battery_draw)
+        if (const int32_t draw = baldur_battery_draw()) return draw;
     static IOService *found;
     IOService *battery = __atomic_load_n(&found, __ATOMIC_ACQUIRE);
     if (!battery) {
@@ -330,7 +333,7 @@ void report(uint32_t level)
         at += scnprintf(line + at, sizeof line - at, "; retained %llu/s, too short %u%%, at once %llu, late down %llu/s, denied %llu, refused %llu",
                         (D(count[kRet]) + D(count[kCluster])) / seconds, percent(D(shorts), D(count[kRet]) + D(count[kCluster])), D(quick),
                         D(promoted) / seconds, D(denied), D(refused));
-    if (gPowerSamples) at += scnprintf(line + at, sizeof line - at, "; battery gives %lld mW", gPower / int64_t(gPowerSamples));
+    if (gPowerSamples) at += scnprintf(line + at, sizeof line - at, "; the tablet takes %lld mW", gPower / int64_t(gPowerSamples));
     LOG("%s", line);
     if (IOService *platform = IOService::getPlatform()) platform->setProperty("BaldurIdle", line);
 
