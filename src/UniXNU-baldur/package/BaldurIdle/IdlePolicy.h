@@ -79,4 +79,18 @@ public:
     }
 };
 
+// How long the system may sleep before it wakes by itself, in seconds; 0: for ever. A key that cannot be read must not leave it asleep: then a
+// minute at most, and at once when the key stopped answering on the way.
+inline uint32_t sleepLimit(uint32_t asked, bool key, uint32_t unread, uint32_t tooManyUnread)
+{
+    const uint32_t most = !key ? 60 : unread > tooManyUnread ? 1 : 0;
+    return most && (!asked || asked > most) ? most : asked;
+}
+
+// The interrupt distributor's enable words. Word 0 are the cores' own; 1004 and up stand for the kernel's calls between cores (ArmCpu's
+// armcpu-spi-ipi, not used here) and are never touched.
+constexpr uint32_t kLineWords = 32;
+inline uint32_t lineWords(uint32_t typer) { return typer == UINT32_MAX || !(typer & 0x1f) ? 0 : (typer & 0x1f) + 1; }
+inline uint32_t deviceLines(uint32_t word, uint32_t enabled) { return !word || word >= kLineWords ? 0 : word == 31 ? enabled & 0xfff : enabled; }
+
 }  // namespace baldur_idle

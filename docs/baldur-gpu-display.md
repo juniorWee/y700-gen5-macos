@@ -1,6 +1,6 @@
-# Display turn by the GPU, GPU sleep and GPU recovery
+# Display turn by the GPU, GPU sleep, GPU recovery, even pictures
 
-Three additions to `package/BaldurGopDisplay` and `package/adreno840`. All are off unless a boot argument says otherwise.
+Additions to `package/BaldurGopDisplay` and `package/adreno840`. All are off unless a boot argument says otherwise.
 
 ## Turning the picture
 
@@ -24,6 +24,39 @@ processors take over for the rest of that start.
 
 `baldur-gpupower=1` only measures (`BALDUR GpuPower: <s>s busy=...% gaps=...`), 2 lets the GPU core lose its power between pictures while the panel is
 dark, 3 also while it is lit, 4 also stops its controller on a dark panel. Levels 2 to 4 need `baldur-gpuidle=1` for the panel's state.
+
+Level 3 in tests 45 and 46: the GPU lost its power whenever nothing moved for 0.2 s, was back after 0.2 ms each time (0.24 ms at most), and no picture came
+later for it. In test 41 it had slept only once per start: the driver took the last picture for unfinished work for ever. What it saves is not measured yet.
+
+## Even pictures
+
+`baldur-pace=1` gives root `/dev/baldurpace`, the time at which each picture is handed to the panel. `sudo launchctl asuser 501
+/private/var/ngpu/bin/baldur-smooth --user 501` opens a window, taps ten times on and beside its round buttons and prints how evenly the pictures came;
+`--watch 60` measures whatever moves in the next minute. Times only, no pictures.
+
+| test | what differs | animation of the round buttons, first tap left out |
+|---|---|---|
+| 43 | light sensor without the filter | 96 pictures a second, 56 % later than 1/120 s, first one after 405 ms |
+| 42 | light sensor with the filter (`baldur-light-calm`, see baldur-light.md) | 165 a second, 0.6 % later, first one after 19 ms |
+| 46 | macOS has no light sensor | 164 a second, 1.0 % later, first one after 16 ms |
+
+So it was the fades of the brightness that made small animations stutter. Two more things were tried and changed nothing we can measure, so they are off:
+`baldur-turn-async=1` (a thread of its own turns the pictures; `2` alternates every 512 pictures for a comparison) and `iceland-gpu-burst-busy=<percent>`
+(pictures in a row raise the GPU's clock only when it is that busy). `patches/nm/0003-windowserver-texture-pool.patch` keeps WindowServer's blur textures for
+30 s instead of 1.5 s, so a second tap finds them; it is on.
+
+## WindowServer waits for the display
+
+WindowServer looks for displays once, 0.1 s after its start. When the display driver was not registered by then, macOS drew on a virtual display and the
+panel kept the kernel's text (test 44; the two were never more than half a second apart). XNU patch 0126 holds WindowServer's start until the driver is
+there, ten seconds at most. Log: `baldur: WindowServer waited ... ms for the display`.
+
+## No notch
+
+The profile's Mac17,11 has a camera notch and an OLED panel, so macOS drew a black pill into the middle of the menu bar and shrank an upright desktop to
+leave room for it. `partially-occluded-display = 0`, `oled-display = 0` and `supports-burnin-mitigation = 0` in board.toml did **not** change that (seen by
+hand on 2026-12-23). The other two places are `artwork-device-subtype` (1986 in the profile, the height of a phone's screen with a notch or island; now 0)
+and `has-round-cornered-mac-display` (now 0). macOS keeps no copy of these answers ("No persisted cache on this platform" in its log). Not checked by eye yet.
 
 ## Recovery after a hang
 

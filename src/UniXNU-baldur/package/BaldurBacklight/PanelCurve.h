@@ -42,6 +42,18 @@ constexpr int32_t nitsForCode(uint32_t code)
 
 constexpr uint32_t clampCode(uint32_t code) {return code < kMinCode ? kMinCode : code > kMaxCode ? kMaxCode : code;}
 
+// Dark and lit again by degrees: the next code on the way. Each step is the same share of what is there, which is how the eye counts:
+// from the brightest to the darkest in 16 steps.
+constexpr uint32_t fadeStep(uint32_t now, uint32_t to)
+{
+    if (now > to) {
+        const uint32_t next = now * 199 / 256;
+        return next < to ? to : next;
+    }
+    const uint32_t next = now * 330 / 256 + 1;
+    return next > to ? to : next;
+}
+
 // Zero and negative requests ("display off") give the lowest code as well: this driver never makes the screen dark.
 constexpr uint32_t codeForNits(int32_t nits)
 {

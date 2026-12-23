@@ -4,7 +4,7 @@
 //   baldur-sensors=1            look only: the DSP's state, the sensor files built in, the SMMU, the services the DSP offers. The only thing
 //                               sent is the IPC router's greeting; nothing is asked of a sensor.
 //   baldur-sensors=2            also gives the DSP's sensor domain its files, streams the accelerometer and turns the picture
-//   baldur-sensors-flip=1       90 and 270 swapped
+//   baldur-sensors-flip=1       90 and 270 swapped (with baldur-portrait=1: 2 swaps top and bottom, 3 both)
 //   baldur-sensors-hz=N         samples a second, 5 to 50 (default 10)
 //   baldur-sensors-session=N    the DSP's FastRPC session, 3 to 5 (default 3)
 //   baldur-light=1 to 3         also streams the light sensor; what for: BaldurLight.cpp. Needs baldur-sensors=2
@@ -41,6 +41,8 @@ extern const uint8_t baldur_sensors_pack[];         // made by the build script 
 extern const uint32_t baldur_sensors_pack_len;      // 0: built without them
 bool baldur_screen_lit(void);
 void baldur_panel_turn_request(uint32_t turn, bool fromSensor);
+bool baldur_panel_portrait(void);                       // PanelHold.cpp: four directions, which it shares out between this driver and macOS
+void baldur_panel_held(uint32_t held);
 void boot_log_flush_now(void) __attribute__((weak_import));
 }
 
@@ -452,8 +454,10 @@ void hubSample(const Hub::Sample &s, uint64_t ms)
     const uint32_t turn = g->turn.sample(s.x, s.y, s.z, ms);
     if (!turn || turn == g->turned) return;
     g->turned = turn;
-    if (++g->turns <= 40) slog("held at x %d, y %d, z %d, taken as the panel's %s edge up: turn %u", s.x, s.y, s.z, turn == 90 ? "left" : "right", turn);
-    baldur_panel_turn_request(turn, true);
+    if (++g->turns <= 40) slog("held at x %d, y %d, z %d, taken as the panel's %s edge up: turn %u", s.x, s.y, s.z,
+                               turn == 90 ? "left" : turn == 270 ? "right" : turn == 180 ? "bottom" : "top", turn);
+    if (g->turn.four) baldur_panel_held(turn % 360);
+    else baldur_panel_turn_request(turn, true);
 }
 const Hub::Ops kHub = {hubSend, hubLog, hubSample};
 
@@ -647,7 +651,10 @@ extern "C" void baldur_sensors_start(void)
         s->level = level;
         s->hz = PE_parse_boot_argn("baldur-sensors-hz", &value, sizeof value) ? value : 10;
         s->session = PE_parse_boot_argn("baldur-sensors-session", &value, sizeof value) && value >= 3 && value <= 5 ? value : kSession;
-        s->turn.flip = PE_parse_boot_argn("baldur-sensors-flip", &value, sizeof value) && value;
+        s->turn.four = baldur_panel_portrait();
+        if (!PE_parse_boot_argn("baldur-sensors-flip", &value, sizeof value)) value = 0;
+        s->turn.flip = s->turn.four ? value & 1 : value != 0;
+        s->turn.flipUpright = s->turn.four && (value & 2);
         slog("level %u: %u samples a second, session %u%s", level, s->hz, s->session, s->turn.flip ? ", turned over" : "");
         s->pack = checkPack();
         s->light = baldur_light_level();

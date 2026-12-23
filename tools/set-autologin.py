@@ -46,4 +46,4 @@ fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 os.fchmod(fd, 0o600)
 with os.fdopen(fd, 'w') as f:
     json.dump({'user': name, 'password': password}, f)
-print('密码正确，已保存在本机，自动登录会用到它')
+print('The password is right and is kept on this Mac for the automatic login. 密码正确，已保存在本机，自动登录会用到它')

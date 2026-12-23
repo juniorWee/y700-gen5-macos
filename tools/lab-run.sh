@@ -4,7 +4,7 @@
 # usage: lab-run.sh IMAGE N [tries for fastboot, default 15] [minutes until Android must be back, default 20]
 # Nothing is written to a partition except the test's own data inside the pinned file. Only with the user's go-ahead for reboots.
 set -u
-L=~/Y700-macOS-lab; I=$1; N=$2; TRIES=${3:-15}; MINUTES=${4:-20}
+L=$(cd "$(dirname "$0")/.." && pwd); I=$1; N=$2; TRIES=${3:-15}; MINUTES=${4:-20}
 [ -f "$I" ] || { echo "no image $I"; exit 1; }
 [ -e "$L/logs/m3-log$N.bin" ] && { echo "log $N exists"; exit 1; }
 booted() { [ "$(timeout 8 adb shell -n getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; }

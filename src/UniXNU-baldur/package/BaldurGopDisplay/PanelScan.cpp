@@ -7,7 +7,8 @@
 //
 // Boot arguments: baldur-hz=<rate> (165; 0: as the boot loader left it), baldur-flip=0 (one buffer), baldur-idle=0 (always the full rate),
 // baldur-mdp=0 (do not raise the controller's clock), baldur-white=0 (white as the panel makes it, 7400 K; 1 or absent: D65; a larger number: three
-// bytes of red, green, blue). With baldur-hz=0 and baldur-flip=0 no register is touched at all.
+// bytes of red, green, blue), baldur-night (macOS's Night Shift in the controller's colour matrix; 0 or absent: off, 1: only report what macOS
+// sends, 2: follow it, 3: follow it relative to the first one sent, for a macOS that sends a warm one with Night Shift off). With baldur-hz=0 and baldur-flip=0 no register is touched at all.
 //
 // Registers: Linux drm/msm dpu1 (dpu_hw_sspp_v13.c, dpu_hw_ctl.c, dpu_hw_intf.c, dpu_13_0_kaanapali.h), dispcc-kaanapali.c. Order of the writes:
 // UniXNU-iceland package/IcelandDpuDirect.cpp (same chip), tb323fu-linux patches 0065 and 0110 (same panel).
@@ -21,6 +22,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include "PanelColor.h"
+#include "PanelNight.h"
 #include "PanelPower.h"
 #include "PanelScan.h"
 #include "PanelTiming.h"
@@ -239,25 +241,34 @@ bool startFlips()
     return true;
 }
 
-// ---- white --------------------------------------------------------------------------------------------------------------------------
+// ---- white and Night Shift ----------------------------------------------------------------------------------------------------------
 
-// A diagonal matrix behind each of the two mixers, taken over with a refresh. The boot loader leaves everything there switched off; if it does not,
+// A matrix behind each of the two mixers, taken over with a refresh. The boot loader leaves everything there switched off; if it does not,
 // the colours are left alone.
 constexpr uint32_t kDspp[2] = {0x105000, 0x10d000}, kPcc = 0x1700, kLut = 0x17c0, kGamut = 0x1000, kMixers = 0x130, kDsppFlush = 0x13c;
 constexpr uint32_t kColourFlush = 1u << 29;
 bool gWhiteOk;
 uint32_t gWhite = kAsMade, gWhiteD65 = kD65;
+uint32_t gNight;                                                    // baldur-night
+Colours gNightSent, gNightBase, gNightCoded = kPlain;               // what macOS sent last and first, as linear light; what is shown
+uint32_t gNightCalls, gNightRefused, gNightShown, gNightTold;
+bool gNightNew, gNightBased;
+thread_call_t gNightCall;
 
-bool setWhite(uint32_t gains)
+// The white point's gains (kKeep: as they are) behind macOS's colours (nullptr: as they are).
+constexpr uint32_t kKeep = ~0u;
+bool setWhite(uint32_t gains, const Colours *night = nullptr)
 {
     if (!gWhiteOk) return false;
     {
         Locked lock;
+        if (night) gNightCoded = *night;
+        if (gains == kKeep) gains = gWhite;
         clearOfRefresh();
         for (unsigned side = 0; side < 2; ++side) {
             for (unsigned out = 0; out < 3; ++out)
-                for (unsigned in = 0; in < 3; ++in) put(kDspp[side] + kPcc + pccAt(out, in), pccWord(gains, out, in));
-            put(kDspp[side] + kPcc, gains != kAsMade);
+                for (unsigned in = 0; in < 3; ++in) put(kDspp[side] + kPcc + pccAt(out, in), nightWord(gNightCoded, gains, out, in));
+            put(kDspp[side] + kPcc, gains != kAsMade || !(gNightCoded == kPlain));
             put(gFlushAt - kFlush + kDsppFlush + 4 * side, 1u << 4);
         }
         put(gFlushAt, get(gFlushAt) | kColourFlush);
@@ -268,6 +279,56 @@ bool setWhite(uint32_t gains)
         if (!(get(gFlushAt) & kColourFlush)) return true;
     }
     return false;
+}
+
+// For the log and as a property: what came last, in thousandths, and what the controller has, both halves of the panel.
+void nightReport()
+{
+    Colours sent;
+    uint32_t calls, refused;
+    {
+        Locked lock;
+        sent = gNightSent;
+        calls = gNightCalls;
+        refused = gNightRefused;
+    }
+    char text[420];
+    int n = snprintf(text, sizeof text, "level %u, %u matrices, %u not followed, shown %u times%s; last", gNight, calls, refused, gNightShown,
+                     gNightBased ? ", relative to the first" : "");
+    for (unsigned i = 0; i < 9; ++i) n += snprintf(text + n, sizeof text - size_t(n), "%s%d", i % 3 ? " " : i ? " | " : " ", int(sent.m[i / 3][i % 3] * 1000 / kUnit));
+    for (unsigned side = 0; side < 2; ++side) {
+        n += snprintf(text + n, sizeof text - size_t(n), "; half %u: %x", side, get(kDspp[side] + kPcc) & 1);
+        for (unsigned i = 0; i < 9; ++i) n += snprintf(text + n, sizeof text - size_t(n), "%s%05x", i % 3 ? " " : i ? " | " : " ", get(kDspp[side] + kPcc + pccAt(i / 3, i % 3)));
+    }
+    if (gReport) gReport->setProperty("BaldurNight", text);
+    if (calls != gNightTold) IOLog("BALDUR Night: %s\n", text);
+    gNightTold = calls;
+}
+
+// macOS fades from one matrix to the next with many of them; whoever comes here last shows the newest.
+void nightApply(thread_call_param_t, thread_call_param_t)
+{
+    Colours next;
+    {
+        Locked lock;
+        if (!gNightNew) return;
+        gNightNew = false;
+        next = gNightSent;
+    }
+    if (gNight == 3) {
+        const Colours sent = next;
+        if (!gNightBased) gNightBase = sent, gNightBased = true;
+        if (!relative(sent, gNightBase, next)) return;
+        bool plain = true;
+        for (unsigned i = 0; i < 9; ++i) {
+            const int64_t off = next.m[i / 3][i % 3] - kPlain.m[i / 3][i % 3];
+            plain = plain && off < kUnit / 500 && off > -kUnit / 500;
+        }
+        if (plain) next = kPlain;
+    }
+    const Colours coded = forCodedValues(next);
+    if (gNight >= 2 && !(coded == gNightCoded) && setWhite(kKeep, &coded)) ++gNightShown;
+    if (gNightCalls <= 6) nightReport();
 }
 
 void startWhite()
@@ -284,6 +345,8 @@ void startWhite()
         idle = idle && !(matrix & 1) && !(lut & 1) && !(gamut & 1);
     }
     gWhiteOk = idle;
+    (void)PE_parse_boot_argn("baldur-night", &gNight, sizeof gNight);
+    if (gNight) gNightCall = thread_call_allocate_with_options(nightApply, nullptr, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
     if (wanted > 1) gWhiteD65 = wanted & 0xffffff;
     if (!idle || !wanted) return;
     const bool done = setWhite(gWhiteD65);
@@ -483,6 +546,7 @@ void keep(void *, wait_result_t)
             snprintf(text, sizeof text, "%u Hz, now %u lines, flips %d: %u shown, %u replaced; %u late periods, %u late ticks, slowed %u times", gRate->hz, gLines, gFlips,
                      gFlipped, gRotation.replaced, gUnderruns, gLate, gSlowed);
             if (gReport) gReport->setProperty("BaldurPanel", text);
+            if (gNight) nightReport();
             if (++round == 1 && gReport) gReport->setProperty("BaldurPanelStart", gStory);
             if (round == 4) {
                 char *line = gStory;
@@ -546,6 +610,23 @@ extern "C" bool baldur_panel_white(bool d65)
     const bool done = setWhite(d65 ? gWhiteD65 : kAsMade);
     IOLog("BALDUR Panel: white %s%s\n", d65 ? "D65" : "as made", done ? "" : ", not taken");
     return done;
+}
+
+// macOS's colour matrix (PanelNight.h), from the display's vtable (GopDisplayStart.cpp), inside its command gate: here it is only remembered.
+// true: it is or will be shown, also when it is one that is not followed (a blanked screen).
+extern "C" bool baldur_panel_night(const uint64_t (*matrix)[3][3])
+{
+    if (!gNightCall || !matrix) return false;
+    Colours colours;
+    const bool good = take(*matrix, colours);
+    {
+        Locked lock;
+        ++gNightCalls;
+        if (good) gNightSent = colours, gNightNew = true;
+        else ++gNightRefused;
+    }
+    if (good) (void)thread_call_enter(gNightCall);
+    return gNight >= 2 && gWhiteOk;
 }
 
 // Something moves or is about to: the full rate again.

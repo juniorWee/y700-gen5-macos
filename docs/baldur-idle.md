@@ -1,10 +1,10 @@
-# baldur-idle: idle cores in retention, the GPU on a dark panel, preparation of a system sleep
+# baldur-idle: idle cores in retention, the GPU on a dark panel, clocks that follow the work, a system sleep
 
-Status 2026-12-23: compiles, host test of the state choice passes, **nothing of it has run on the tablet**. Package `package/BaldurIdle`, archive
-`libBaldurIdle.a` (`scripts/build-baldur-idle.py`). Sources and licences: `UPSTREAM` in the package. Firmware: none. User space: nothing.
-Patches (in `work/drivers/idle/`, not in the series yet): `0115-baldur-cpuidle-hook` (needed for the idle states), `0116-baldur-system-sleep` and
-`0002-armcpu-sleep-board-poll` (for `patches/unixnu/`; both only for the sleep). The archive links without them; the log
-names 0115 or 0002 when it is missing. Without 0116 macOS simply stays forbidden to sleep.
+Status 2026-12-23: retention (levels 2 and 3) **runs on the tablet without trouble**; what it saves is not measured, so it is off by default. Never use
+level 4. The clocks by load and the system sleep have **not run on the tablet yet**. Package `package/BaldurIdle`, archive `libBaldurIdle.a`
+(`scripts/build-baldur-idle.py`). Sources and licences: `UPSTREAM` in the package. Firmware: none. User space: nothing.
+Kernel patches, both in the series: `0115-baldur-cpuidle-hook` (needed for the idle states) and `0130-baldur-s2idle` (only for the sleep). The archive
+links without them.
 
 ## What the chip offers
 
@@ -36,10 +36,13 @@ names 0115 or 0002 when it is missing. Without 0116 macOS simply stays forbidden
 | `baldur-cpuidle-touch=<ms>` | only WFI for so long after a touch (1000) |
 | `baldur-cpuidle-ab=<s>` | level 1 and the wanted level in turns, each with the battery's power in the log (at least 20; use 60 or more) |
 | `baldur-gpuidle=1` | panel dark for 2 s: the GPU at its lowest clock without a memory vote (`iceland_gpu_sleep`, which nobody calls today) |
-| `baldur-sleep=1` | says whether everything for a sleep is there |
-| `baldur-sleep=2` / `3` | macOS may sleep; the boot core waits in WFI / in retention |
-| `baldur-sleep-max=<s>` | wakes by itself (120; 0: only by the power key) |
-| `baldur-sleep-test=<s>` | sleeps once, so long after the driver's start |
+| `baldur-sleep=0` or absent | nothing; macOS stays forbidden to sleep |
+| `baldur-sleep=1` | the board alone, only with `-test` or `-dark`: all cores stand still, macOS and its drivers are not told |
+| `baldur-sleep=2` / `3` | macOS may sleep; its cores wait in WFI / in retention |
+| `baldur-sleep-max=<s>` | wakes by itself (0: only by the power key). Default 30 with `-test`, 45 with `baldur-sensors=2`, else 120 |
+| `baldur-sleep-test=<s>` | sleeps by itself, so long after the driver's start; at level 1 first in WFI, from the second time in retention |
+| `baldur-sleep-count=<n>`, `baldur-sleep-gap=<s>` | so many times (1), so far apart (60) |
+| `baldur-sleep-dark=<s>` | daily use: sleeps once the panel has been dark for so long and no sound plays (0: never) |
 
 `sysctl debug.baldur_cpuidle=<0..3>` (root) changes the level while macOS runs, also back to 0. The last report is the property `BaldurIdle` of the
 platform expert in the IORegistry; the log has three lines a minute, after fifteen reports every ten minutes.
@@ -51,15 +54,19 @@ tablet needs it is not known.
 
 ## System sleep
 
-macOS stops the drivers, cores 1 to 7 go off (`CPU_OFF`), the boot core waits with interrupts masked, reads the power key five times a second and
-pings the watchdog every five seconds. ArmCpu does this already in every image (`platform-sleep=1`), but its hook stands at the wrong place in
-`ml_arm_sleep`: with today's patch 0001 a sleep would never end. Only the ADT's `sleep-disabled = 1` prevents it. 0116 moves the hook and lifts
-the ban with `baldur-sleep=2`.
+As Linux's s2idle: macOS stops its drivers, then no core is switched off. Every core but the boot core stands still in a kernel thread of its own with
+interrupts masked, in WFI or in the retention state from above; the boot core looks at the power key and the time limit twenty times a second and pings
+the watchdog every five seconds. No cluster state, no supply vote, no reset vector: only the clock has to be set back. `mach_absolute_time` stands still
+meanwhile, the calendar does not. A core that does not follow within a second ends the sleep before it begins. If the waiting itself hangs, the
+watchdog restarts the tablet into Android after 30 s.
+
+The panel goes dark first; the USB host is taken down and started anew (`baldur_usb_sleeps`; without that part level 2 falls back to 1 while
+`baldur-usb` is 2 or more). Wi-Fi, Bluetooth, touch, storage and the DSPs keep their power and simply find that time has passed. **The sensor
+domain on the audio DSP must not be left alone for about a minute**, hence the limit of 45 s with `baldur-sensors=2` until that is measured here.
 
 What a sleep saves until more is done: the cores, not the chip. The always-on block, CX and the memory sleep only when every driver has withdrawn its
 RPMh votes, and none does (GPU: GX held on for ever; display, Wi-Fi, USB, audio DSP: no sleep handling). The log compares the chip's own sleep
-counters (`ram@c3f0000`) before and after, which shows it. `CPU_OFF` for all but one core may also lead the firmware into CL5; Linux's s2idle did that
-on this tablet without a reset.
+counters (`ram@c3f0000`) before and after, which shows it.
 
 ## Tests, in this order
 
@@ -67,7 +74,8 @@ on this tablet without a reset.
 2. `baldur-cpuidle=2 baldur-cpuidle-ab=60` on battery, screen untouched, ten minutes or more; then touch, scrolling, sound, Wi-Fi, a USB keyboard.
 3. The same with `=3`.
 4. `baldur-gpuidle=1`, panel off and on several times.
-5. `baldur-sleep=1`; then `baldur-sleep=2 baldur-sleep-max=30 baldur-sleep-test=120`; then the key before the limit; then `=3`.
+5. The sleep, each step only after the one before: `baldur-sleep=1 baldur-sleep-test=90 baldur-sleep-count=3 baldur-sleep-gap=30 baldur-sleep-max=20`;
+   then `baldur-sleep=2` with `baldur-usb=0`; then with USB; then the key before the limit; then `=3`. What the log has to show: [baldur-sleep.md](baldur-sleep.md).
 
 ## Missing
 
@@ -76,3 +84,18 @@ on this tablet without a reset.
 - Polling threads (touch 8 ms lit and 40 ms dark, buttons 20 to 50 ms, GPU clock 8 and 24 ms, battery) should become interrupts. mzakamin's port gained more
   from that than from any state.
 - The display's own idle (the panel controller stays on when the backlight is off).
+
+## Clocks that follow the work
+
+Until 2026-12-23 `BaldurPower` held both clusters at the highest level that temperature and battery allowed, also with the cores 90 % idle: 2.9 and
+3.9 GHz, and a resting chip of 60 C and more. `BaldurPower/LoadPolicy.h` (host test `BaldurPower/tests/load_policy.cpp`) now chooses the level 50 times a
+second from the busiest core of each cluster, with the idle times this package counts (so `baldur-cpuidle` must be 1 or more): up at once, down after
+100 ms of less. A finger within the last second holds 78 % of the top level, 30 pictures a second or more hold 58 %. The temperature rules stay above it.
+
+| argument | meaning |
+|---|---|
+| `baldur-cpu-load=0`, `1`, `2` | the highest level allowed, the same and count, by the work. `sysctl debug.baldur_cpu_load` changes it while macOS runs |
+| `baldur-cpu-ab=<s>` | by the work and at the limit in turns; a line `BALDUR Load:` for each turn with clocks, temperatures and the battery's power |
+| `iceland-gpu-burst-busy=<percent>` | the GPU does the same: moving pictures raise its clock only when it is that busy, or after a finger |
+
+Not measured on the tablet yet.

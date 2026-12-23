@@ -12,6 +12,8 @@
 // Level 1 logs the presses and publishes nothing. Level 2 publishes the device (package/BaldurTouch/BaldurHidDevice.cpp), and a short press of
 // the power key switches the screen (PowerKey.h, BaldurScreen.cpp).
 // The PMIC's own long-press reset stays as the firmware set it.
+// baldur-power-report=<ms>: how long macOS sees a long press at least (PowerKey.h; 420 without it). For tests baldur_platform_press() holds the
+// power key down without a finger; the PMIC knows nothing of that, so it cannot force the power off.
 //
 // Register use and the 420 ms press from iceland's package/power/IcelandButtonsProbe.cpp.
 #include "BaldurPlatform.h"
@@ -36,6 +38,7 @@ const uint8_t kDescriptor[] = {0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0
 BaldurPlatformWindow gPon, gVolume;
 uint32_t gLevel, gPonErrors;
 bool gUsePon, gUsePin;
+uint64_t gPressedUntil;     // ms; by baldur_platform_press
 
 bool readPon(uint8_t reg, uint8_t *value)
 {
@@ -97,6 +100,7 @@ void findPin()
 uint8_t look()
 {
     uint8_t keys = gUsePin && !(gVolume.rd(4) & 1) ? kVolumeUp : 0, levels = 0;
+    if (baldur_platform_ms() < __atomic_load_n(&gPressedUntil, __ATOMIC_ACQUIRE)) keys |= kPower;
     if (!gUsePon) return keys;
     if (readPon(kRegLevels, &levels)) {
         gPonErrors = 0;
@@ -145,6 +149,9 @@ void keyThread(void *, wait_result_t)
     if (ignored) BP_LOG("buttons: down from the start, ignored until released: %#x", ignored);
     uint64_t usedMs = baldur_platform_ms();
     baldur_buttons::PowerKey power;
+    (void)PE_parse_boot_argn("baldur-power-report", &power.reportMs, sizeof power.reportMs);
+    if (power.reportMs < baldur_buttons::kReportMs || power.reportMs > baldur_buttons::kReportMost) power.reportMs = baldur_buttons::kReportMs;
+    BP_LOG("buttons: a power key held for %u ms is macOS's, for %u ms at least", baldur_buttons::kLongPressMs, power.reportMs);
     uint32_t told = 0, errors = 0;
     for (;;) {
         IOSleep(sent || power.busy() || baldur_platform_ms() - usedMs < 10000 ? 20 : 50);
@@ -182,6 +189,14 @@ void keyThread(void *, wait_result_t)
 }
 
 }  // namespace
+
+extern "C" bool baldur_platform_press(uint32_t ms)
+{
+    if (gLevel < 2 || !ms || ms > 5000) return false;
+    BP_LOG("buttons: the power key as if held for %u ms", ms);
+    __atomic_store_n(&gPressedUntil, baldur_platform_ms() + ms, __ATOMIC_RELEASE);
+    return true;
+}
 
 void baldur_platform_buttons(uint32_t level)
 {

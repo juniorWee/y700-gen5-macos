@@ -8,6 +8,7 @@
 #include <notify.h>
 #include "HardwareGpu.h"
 #include "PanelProfile.h"
+#include "rotate/Portrait.h"
 
 static NSString *say(NSString *en, NSString *zh) {
     return [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"] ? zh : en;
@@ -163,6 +164,15 @@ static BOOL tellKernel(NSString *name, id value) {
     return result == KERN_SUCCESS;
 }
 
+// Whether the kernel can tell four directions (baldur-portrait=1, package/BaldurGopDisplay/PanelHold.cpp).
+static BOOL portraitPossible(void) {
+    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleARMBacklight"));
+    if (!service) service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("BaldurBacklight"));
+    id there = service ? CFBridgingRelease(IORegistryEntryCreateCFProperty(service, CFSTR("BaldurPortrait"), kCFAllocatorDefault, 0)) : nil;
+    if (service) IOObjectRelease(service);
+    return [there isEqual:@YES];
+}
+
 // The battery's service (package/BaldurPlatform). Its charge limit is macOS's own setting; "rest at this charge" is ours.
 static NSDictionary *battery(void) {
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
@@ -191,7 +201,7 @@ static BOOL somethingPlays(void) {
 @interface BaldurMenu : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong) NSStatusItem *item;
 @property(strong) NSMenu *angles;
-@property(strong) NSMenuItem *automatic, *floating, *apple, *bySensor, *white;
+@property(strong) NSMenuItem *automatic, *floating, *apple, *bySensor, *portrait, *white;
 @property(strong) NSMenu *sounds, *clicks;
 @property(strong) NSMenuItem *charge, *chargeState, *rest;
 @property(strong) NSMenu *minutes;
@@ -257,6 +267,7 @@ static BOOL somethingPlays(void) {
     self.watch = [NSTimer scheduledTimerWithTimeInterval:self.dark ? 0.5 : 5 target:self selector:@selector(look:) userInfo:nil repeats:NO];
     self.watch.tolerance = self.dark ? 0.1 : 2;
 }
+- (void)portrait:(id)sender { (void)sender; [self run:@"baldur-rotated" args:@[@"--portrait", portraitAllowed() ? @"off" : @"on"]]; }
 - (void)turnOver:(id)sender { (void)sender; tellKernel(@"BaldurTurn", @0); }
 - (BOOL)turnsBySensor { return ![NSUserDefaults.standardUserDefaults boolForKey:@"TurnLocked"]; }
 - (void)sensor:(id)sender {
@@ -316,6 +327,8 @@ static BOOL somethingPlays(void) {
     for (NSMenuItem *entry in self.clicks.itemArray) entry.state = entry.tag == self.click ? NSControlStateValueOn : NSControlStateValueOff;
     self.white.state = self.whiteIsD65 ? NSControlStateValueOn : NSControlStateValueOff;
     self.bySensor.state = self.turnsBySensor ? NSControlStateValueOff : NSControlStateValueOn;
+    self.portrait.hidden = !portraitPossible();
+    self.portrait.state = portraitAllowed() ? NSControlStateValueOn : NSControlStateValueOff;
     for (NSMenuItem *entry in self.minutes.itemArray) entry.state = entry.tag == self.darkAfter ? NSControlStateValueOn : NSControlStateValueOff;
     self.floating.state = self.buttonWanted ? NSControlStateValueOn : NSControlStateValueOff;
     int shown = (int)(CGDisplayRotation(CGMainDisplayID()) + 0.5) % 360;
@@ -343,6 +356,8 @@ static BOOL somethingPlays(void) {
     [menu addItemWithTitle:say(@"Turn the Picture Upside Down", @"画面翻转 180°") action:@selector(turnOver:) keyEquivalent:@""].target = self;
     self.bySensor = [menu addItemWithTitle:say(@"Lock Screen Orientation", @"锁定屏幕方向") action:@selector(sensor:) keyEquivalent:@""];
     self.bySensor.target = self;
+    self.portrait = [menu addItemWithTitle:say(@"Allow Portrait", @"允许竖屏") action:@selector(portrait:) keyEquivalent:@""];
+    self.portrait.target = self;
     self.minutes = [NSMenu new];
     for (NSNumber *n in @[@1, @2, @5, @10, @30, @0]) {
         NSString *title = n.intValue ? [NSString stringWithFormat:say(@"After %@ min", @"%@ 分钟后"), n] : say(@"Never", @"从不");

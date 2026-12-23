@@ -2,7 +2,7 @@
 // The keyboard itself with fingers played to it: what it would send is written down instead, no window is shown, no input source, setting or
 // dictionary of this Mac is touched. Then its pictures, as they are on the tablet's 3040 x 1904 pixels.
 //   xcrun clang -fobjc-arc -Wall -Wextra -I package/BaldurDesktop/osk package/BaldurDesktop/tests/osk_look.m package/BaldurDesktop/osk/BaldurPinyin.m
-//       -framework AppKit -framework Carbon -framework QuartzCore -o /tmp/osk_look && /tmp/osk_look $(mktemp -d) PICTURES
+//       -framework AppKit -framework Carbon -framework QuartzCore -framework IOKit -o /tmp/osk_look && /tmp/osk_look $(mktemp -d) PICTURES
 #import "BaldurKeys.m"
 
 static NSMutableString *sent;
@@ -111,10 +111,12 @@ static void sizes(void) {           // dragged higher and lower, floating, moved
     drag(gBoard.grip.x + gBoard.grip.w / 2, 20, 0, -600); check("nor higher", near(NSHeight(gPanel.frame), NSHeight(plain) * 1.15, 3));
     for (int i = 0; i < 2; ++i) { putAt(0, gBoard.grip.x + gBoard.grip.w / 2, 20); up(0); } check("two taps: the usual size", NSEqualRects(gPanel.frame, plain));
     expect("a handle types nothing", @"");
-    tap(find(OskFloat, NULL, -1)); check("floating", gMode.floating && gBoard.block && NSWidth(gPanel.frame) < NSWidth(plain) * 0.6 && NSContainsRect(screen(false), gPanel.frame) && !baldurKeysWide());
+    const bool upright = screenAll.size.height > screenAll.size.width;         // less room at the sides
+    const double aside = upright ? -80 : 150, more = upright ? 90 : 100;
+    tap(find(OskFloat, NULL, -1)); check("floating", gMode.floating && gBoard.block && NSWidth(gPanel.frame) < NSWidth(plain) * (upright ? 0.8 : 0.6) && NSContainsRect(screen(false), gPanel.frame) && !baldurKeysWide());
     NSRect was = gPanel.frame;
-    drag(gBoard.width / 2, gBoard.height - 8, 150, -200); check("it follows the strip", near(NSMinX(gPanel.frame), NSMinX(was) + 150, 1) && near(NSMinY(gPanel.frame), NSMinY(was) + 200, 1) && NSEqualSizes(gPanel.frame.size, was.size));
-    was = gPanel.frame; drag(gBoard.width - 10, gBoard.height - 10, 100, 40); check("right corner: larger, the upper left stays", near(NSWidth(gPanel.frame), NSWidth(was) + 100, 2) && near(NSMinX(gPanel.frame), NSMinX(was), 1) && near(NSMaxY(gPanel.frame), NSMaxY(was), 1));
+    drag(gBoard.width / 2, gBoard.height - 8, aside, -200); check("it follows the strip", near(NSMinX(gPanel.frame), NSMinX(was) + aside, 1) && near(NSMinY(gPanel.frame), NSMinY(was) + 200, 1) && NSEqualSizes(gPanel.frame.size, was.size));
+    was = gPanel.frame; drag(gBoard.width - 10, gBoard.height - 10, more, 40); check("right corner: larger, the upper left stays", near(NSWidth(gPanel.frame), NSWidth(was) + more, 2) && near(NSMinX(gPanel.frame), NSMinX(was), 1) && near(NSMaxY(gPanel.frame), NSMaxY(was), 1));
     was = gPanel.frame; drag(10, gBoard.height - 10, 120, -90); check("left corner: smaller, the upper right stays", NSWidth(gPanel.frame) < NSWidth(was) - 100 && near(NSMaxX(gPanel.frame), NSMaxX(was), 1.5) && near(NSMaxY(gPanel.frame), NSMaxY(was), 1));
     drag(gBoard.width / 2, gBoard.height - 8, -3000, 3000); check("stays on the screen", NSContainsRect(screenAll, gPanel.frame));
     type("ok"); down(1, find(OskModifier, NULL, OskShift)); type("a"); idle(0.55); up(1); expect("and it types", @"okA");
@@ -189,7 +191,7 @@ static void play(void) {
 // ---------------------------------------------------------------- pictures
 
 static void picture(NSString *folder, NSString *name, bool dark) {
-    const double scale = 3040 / screenAll.size.width;
+    const double scale = 3040 / fmax(screenAll.size.width, screenAll.size.height);
     gPanel.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     NSBitmapImageRep *(^bitmap)(NSSize) = ^(NSSize points) {
         NSBitmapImageRep *b = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:lround(points.width * scale) pixelsHigh:lround(points.height * scale) bitsPerSample:8
@@ -212,12 +214,12 @@ static void picture(NSString *folder, NSString *name, bool dark) {
            gPanel.frame.size.height / screenAll.size.height * 100, ms);
 }
 static void pictures(NSString *folder) {
-    const NSSize sizes[] = {{1520, 952}, {3040 / 3.0, 1904 / 3.0}};
+    const NSSize sizes[] = {{1520, 952}, {3040 / 3.0, 1904 / 3.0}, {952, 1520}};
     [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
-    for (int s = 0; s < 2; ++s) {
+    for (int s = 0; s < 3; ++s) {
         screenAll = (NSRect){NSZeroPoint, sizes[s]};
         for (int dark = 0; dark < 2; ++dark) {
-            void (^take)(NSString *) = ^(NSString *what) { settle(); idle(0.08); picture(folder, [NSString stringWithFormat:@"%@-%@%@", what, dark ? @"dark" : @"light", s ? @"-1013" : @""], dark); };
+            void (^take)(NSString *) = ^(NSString *what) { settle(); idle(0.08); picture(folder, [NSString stringWithFormat:@"%@-%@%@", what, dark ? @"dark" : @"light", (NSString *[]){@"", @"-1013", @"-upright"}[s]], dark); };
             baldurKeysShow(CGPointZero, false);
             language(true, false); take(@"26-pinyin");
             type("nihao"); down(1, find(OskText, "o", 0)); take(@"26-composing"); up(1); [gPinyin edit:BaldurDrop otherwise:nil];
@@ -225,7 +227,7 @@ static void pictures(NSString *folder) {
             type("64426"); take(@"9-composing");
             [gPinyin edit:BaldurDrop otherwise:nil]; settle();
             language(true, false); tap(find(OskFloat, NULL, -1)); take(@"float-pinyin"); type("nihao"); take(@"float-composing"); [gPinyin edit:BaldurDrop otherwise:nil]; settle(); tap(find(OskFloat, NULL, -1));
-            if (!s) {
+            if (s != 1) {
                 gScale[Docked] = 0.65; place(); take(@"26-small"); gScale[Docked] = 1; place();
                 language(false, false); take(@"26-english");
                 page(OskNumbers); take(@"26-english-123"); page(OskSymbols); take(@"26-english-symbols"); page(OskLetters);
@@ -260,6 +262,8 @@ int main(int argc, char **argv) {
         if (!state) return puts("no conversion library"), 1;
         gStore = nil;
         gLog = nothing;
+        play();
+        screenAll = NSMakeRect(0, 0, 952, 1520);             // the same with the tablet held upright
         play();
         if (argc > 2) pictures(@(argv[2]));
         puts(failures ? "FAILED" : "all passed");

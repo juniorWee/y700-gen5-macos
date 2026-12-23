@@ -63,7 +63,10 @@ void *sim_physical(uint64_t pa, uint64_t)
 static std::atomic<bool> lit{true};
 static std::atomic<uint32_t> turnedTo{0}, turnCalls{0};
 extern "C" bool baldur_screen_lit(void) {return lit;}
-extern "C" void baldur_panel_turn_request(uint32_t turn, bool fromSensor) {CHECK(fromSensor); turnedTo = turn; ++turnCalls;}
+static const bool portrait = getenv("PORTRAIT") != nullptr;        // PanelHold.cpp takes four directions instead of PanelTurn.cpp two
+extern "C" void baldur_panel_turn_request(uint32_t turn, bool fromSensor) {CHECK(fromSensor && !portrait); turnedTo = turn; ++turnCalls;}
+extern "C" bool baldur_panel_portrait(void) {return portrait;}
+extern "C" void baldur_panel_held(uint32_t held) {CHECK(portrait); turnedTo = held ? held : 360; ++turnCalls;}
 extern "C" void boot_log_flush_now(void) {}
 static std::atomic<int> lightTold{-1};                              // BaldurLight.cpp is tested by light_host.cpp
 static std::atomic<bool> lightOn{false};
@@ -535,7 +538,8 @@ int main(int argc, char **argv)
     CHECK(turnCalls == 2);
     gravityX = 100; gravityY = 9800;                                // upright: stays
     usleep(1000000);
-    CHECK(turnCalls == 2 && turnedTo == 270);
+    CHECK(portrait ? turnCalls == 3 && turnedTo == 360 : turnCalls == 2 && turnedTo == 270);
+    const uint32_t callsBefore = turnCalls;
     lit = false;
     CHECK(soon(3000, [] {return dspStops == 2;}));
     CHECK(!light || soon(1000, [] {return lightStops == 1 && !lightOn;}));
@@ -543,7 +547,7 @@ int main(int argc, char **argv)
     const unsigned before = dspSamples;
     gravityX = -9807; gravityY = 0;
     usleep(1500000);
-    CHECK(dspSamples == before && turnCalls == 2);
+    CHECK(dspSamples == before && turnCalls == callsBefore);
     lit = true;
     CHECK(soon(3000, [] {return turnedTo == 90u;}));
     CHECK(!light || (soon(1000, [] {return lightStarts == 2 && lightOn;}) && lightTold == 359000));

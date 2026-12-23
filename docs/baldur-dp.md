@@ -1,8 +1,12 @@
 # baldur-dp: a monitor on the Y700 Gen 5 under macOS
 
-Status 2026-12-23: levels 1 and 2 ran on the tablet without a monitor: clocks, PHY, free display path and connector are found, macOS has a second,
-unplugged display, and the desktop on the panel works as before. **No monitor has been connected yet**; training and picture are only tested on the Mac
-against a model. Package `package/BaldurDp`, archive `libBaldurDp.a`, build `scripts/build-baldur-dp.py`. Firmware: none. User space: nothing to install.
+Status 2026-12-23: with a 4K monitor (Xiaomi Mi 27 NU) on a USB-C cable the link trains at once (four lanes), 3840 x 2160 at 60 Hz runs without an
+underrun, macOS lists the monitor and lays its desktop out on it, but the monitor **stayed black**. The driver threw every picture away: it asked a
+queued request about its layer masks a second time, and by then Apple's display family had marked every layer whose surface was ready in the second mask
+(26C5035r, 0xfffffe000ac2b640), which looks like "nothing to show". Changed, not tried again yet. Every picture that is not shown now leaves its reason in
+the log ("a queued picture is not shown", "a picture is not shown"). The monitor goes away once about three seconds after it is plugged in and comes back; it does the same on a Mac.
+
+Package `package/BaldurDp`, archive `libBaldurDp.a`, build `scripts/build-baldur-dp.py`. Firmware: none. User space: nothing to install.
 `baldur-dp` is 0 unless a boot argument says otherwise.
 
 ## What to plug in where

@@ -1,6 +1,6 @@
 # baldur-light: the room's light for the screen's brightness (Y700 Gen 5)
 
-Status 2026-12-23: a patch to `package/BaldurSensors` in `work/drivers/light/`, compiled, tested against models on the Mac. **Never run on the tablet.**
+Status 2026-12-23: **works on the tablet** (level 2): macOS has a light sensor and can set the brightness by itself. It is part of `package/BaldurSensors`.
 
     stk3acx -> sensor domain of the audio DSP -> BaldurSensors (a second client of the hub) -> BaldurLight -> CoreBrightness -> BaldurBacklight
 
@@ -29,6 +29,10 @@ slider in macOS does not move with it.
 | `baldur-light=1` | look: the log tells the light, macOS hears nothing |
 | `baldur-light=2` | a light sensor for macOS |
 | `baldur-light=3` | our own loop instead |
+| `baldur-light-calm=<percent>` | macOS hears of a new light only when it differs by that much for a while; 40 unless set, 0: every value |
+
+Why calm: macOS answers each new value with a slow fade of the brightness, and during a fade it draws the whole screen anew about 158 times a second.
+Without this rule our tests spent 66 to 117 s of every five minutes fading, also because a hand that reaches for the glass shades the sensor.
 
 No new files, no kext from the prelink list (IOHIDFamily is loaded anyway), nothing in user space.
 

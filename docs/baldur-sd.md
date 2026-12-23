@@ -1,6 +1,6 @@
 # baldur-sd: the microSD slot of the Y700 Gen 5 under macOS
 
-Status 2026-12-23: compiles for the 26C5035r kernel with no symbol missing, not in an image yet; **nothing has run on the tablet**. Tested on the
+Status 2026-12-23: the driver runs on the tablet, but **no card has been in the slot yet**, so reading and writing are unproven. Tested on the
 Mac against a model of the controller and of a card (`package/BaldurSd/tests/run.sh`). Package `package/BaldurSd`, archive `libBaldurSd.a`, build
 `scripts/build-baldur-sd.py` (after the sheng storage archive). Firmware: none. User space: nothing to install. exFAT and FAT32 are Apple's own
 FSKit modules in macOS 27, as for a USB stick; APFS is in the kernel. `baldur-sd` is 0 unless a boot argument says otherwise.

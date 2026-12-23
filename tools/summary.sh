@@ -1,6 +1,6 @@
 #!/bin/bash
 # The lines that matter of one test: usage summary.sh N (logs/m3-logN from pull-log.sh, logs/labN from pull-lab.py)
-L=~/Y700-macOS-lab; N=$1; f=$(ls -d $L/logs/m3-log$N/*/ | tail -1)msgbuf.txt; lab=$L/logs/lab$N
+L=$(cd "$(dirname "$0")/.." && pwd); N=$1; f=$(ls -d $L/logs/m3-log$N/*/ | tail -1)msgbuf.txt; lab=$L/logs/lab$N
 line() { printf '\n== %s\n' "$1"; }
 show() { grep -a -E "$1" "$f" | cut -c1-260 | "${@:2}"; }
 line "$f"; wc -l < "$f"; grep -a -o 'build-tag=[a-z0-9-]*' "$f" | head -1

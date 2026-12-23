@@ -198,6 +198,51 @@ extern "C" const OSMetaClass *native_baldur_legacy_parent(void)
     return gLegacyParent;
 }
 
+/* baldur-night (PanelScan.cpp): macOS's colour matrix. The family has it at slot 309, set_matrix(location, 3 x 3 numbers), and answers
+ * "unsupported"; location 9 is the panel's own, with Night Shift in it. At slot 314 comes a brightness correction beside it, at 343 a matrix
+ * that belongs to a frame, which NativeLegacyDisplay.cpp accepts and drops: both are only reported, once a value, so that a test tells which
+ * way macOS takes. Without the switch the table is what it was. Slots: lenzhang/UniXNU-xiaomipad8pro docs/drivers/dpu-m4-pcc-colour.md. */
+extern "C" bool baldur_panel_night(const uint64_t (*matrix)[3][3]);
+
+static IOReturn nightMatrix(void *display, uint32_t location, const uint64_t (*matrix)[3][3])
+{
+    static uint32_t seen;
+    if (location < 32 && !(__atomic_fetch_or(&seen, 1u << location, __ATOMIC_RELAXED) & 1u << location)) {
+        printf("BALDUR Night: first matrix for location %u\n", location);
+    }
+    if (location == 9 && baldur_panel_night(matrix)) {
+        return kIOReturnSuccess;
+    }
+    typedef IOReturn (*Fn)(void *, uint32_t, const uint64_t (*)[3][3]);
+    return legacyEntry<Fn>(309)(display, location, matrix);
+}
+
+static IOReturn nightBrightness(void *display, uint32_t correction)
+{
+    static uint32_t last = ~0u, told;
+    if (__atomic_exchange_n(&last, correction, __ATOMIC_RELAXED) != correction && told < 8) {
+        ++told;
+        printf("BALDUR Night: brightness correction %#x\n", correction);
+    }
+    typedef IOReturn (*Fn)(void *, uint32_t);
+    return legacyEntry<Fn>(314)(display, correction);
+}
+
+static IOReturn nightFrameMatrix(void *, void *matrix, uint32_t first, uint32_t second)
+{
+    static uint32_t told;
+    if (told < 8) {
+        ++told;
+        printf("BALDUR Night: a frame's matrix %s, %#x %#x\n", matrix ? "comes" : "is none", first, second);
+    }
+    return kIOReturnSuccess;    /* NativeLegacyDisplay.cpp's own answer */
+}
+
+static void *nightEntry(unsigned slot)
+{
+    return slot == 309 ? (void *)nightMatrix : slot == 314 ? (void *)nightBrightness : slot == 343 ? (void *)nightFrameMatrix : nullptr;
+}
+
 extern "C" void native_baldur_gop_adopt(void *object)
 {
     if (!object || !gLegacyVtable) {
@@ -224,8 +269,13 @@ extern "C" void native_baldur_gop_adopt(void *object)
          * entry is stripped and re-signed against its new slot. The 16-bit
          * discriminator is the fixture's per-slot type discriminator (479/479
          * live entries match it). */
+        uint32_t night = 0;
+        (void)PE_parse_boot_argn("baldur-night", &night, sizeof(night));
         for (unsigned slot = 0; slot < BALDUR_GOP_SLOT_COUNT; slot++) {
             uint64_t src = legacySlotIsOwned(slot) ? ownedWords[slot] : origWords[slot];
+            if (void *own = night ? nightEntry(slot) : nullptr) {
+                src = (uint64_t)(uintptr_t)own;
+            }
             void *stripped = ptrauth_strip((void *)(uintptr_t)src, ptrauth_key_function_pointer);
             uint64_t disc = ptrauth_blend_discriminator(&table[slot], baldur_gop_slot_diversity[slot]);
             table[slot] = (uint64_t)(uintptr_t)ptrauth_sign_unauthenticated(stripped, ptrauth_key_function_pointer, disc);

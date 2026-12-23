@@ -47,6 +47,8 @@ def main():
     build([SOURCE / 'osk' / name for name in ('baldur-osk.m', 'BaldurKeys.m', 'BaldurPinyin.m', 'BaldurRoom.m')], out / 'bin/baldur-osk', 'org.baldur.osk',
           ('Foundation', 'CoreFoundation', 'IOKit', 'AppKit', 'ApplicationServices', 'Carbon', 'QuartzCore'),
           (f'-I{SOURCE / "osk"}',), SOURCE / 'osk/entitlements.plist')
+    build([SOURCE / 'pace/baldur-smooth.m'], out / 'bin/baldur-smooth', 'org.baldur.smooth', ('AppKit', 'Foundation', 'CoreGraphics'))
+    build([SOURCE / 'pace/baldur-night.m'], out / 'bin/baldur-night', 'org.baldur.night', ('Foundation',))
     location = DEVICE / 'package/BaldurLocation/userland'
     build([location / 'baldur-location.m'], out / 'bin/baldur-location', 'org.baldur.location', ('Foundation', 'CoreLocation'),
           entitlements=location / 'entitlements.plist')

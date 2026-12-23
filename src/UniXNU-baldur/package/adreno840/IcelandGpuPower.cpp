@@ -1343,6 +1343,7 @@ static uint32_t gpuDcvsLevelFor(uint64_t hz, uint32_t top) {
     return l;
 }
 extern "C" void iceland_gpu_activity_notify(uint32_t busyPct) __attribute__((weak_import));
+extern "C" bool baldur_load_follows(void) __attribute__((weak_import));   // BaldurPower: false in the other half of baldur-cpu-ab's comparison
 extern "C" int32_t iceland_soc_max_temp_deci(void) __attribute__((weak_import));
 extern "C" int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
 extern "C" volatile uint32_t iceland_pm_lpm __attribute__((weak_import));
@@ -1357,6 +1358,13 @@ static uint32_t gpuRowAtMost(uint32_t mhz, uint32_t top) {
 // (a dark panel) calls it too, because that is exactly when IFPC and the slumber are wanted. Thread context only.
 static uint32_t gPowerLastSubmitted;
 static uint64_t gPowerLastLogT;
+// baldur: is there work the GPU has not finished? The ring's own count of finished jobs moves only when somebody asks it, so after the last picture
+// of a still screen it stayed one behind, the GPU counted as busy for ever and never got its sleep (test 41). Here the fence itself is asked.
+static bool ringPending(uint32_t submitted) {
+    if (int32_t(submitted - gRing.completedFence()) <= 0) return false;
+    uint32_t done[2] = {0, 0};
+    return !native_adreno_ring_done_lockfree(done, nullptr) || int32_t(submitted - done[0]) > 0;
+}
 static void powerTickOnce(uint64_t t, uint64_t ns, uint64_t busyNs, uint32_t level, bool pending, bool lit,
                           bool input) {
     bgp_sample sample{};
@@ -1432,6 +1440,15 @@ static void gpuDcvsThread(void *, wait_result_t) {
     __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
     IOLog("iceland-gpu: SM8850P DCVS 120Hz on levels %u..%u (%u..%u MHz), start %u MHz\n", minLevel, topMax,
           ihf_gpu_levels[minLevel].khz / 1000, ihf_gpu_levels[topMax].khz / 1000, ihf_gpu_levels[cur].khz / 1000);
+    // baldur: iceland-gpu-burst-busy=<percent> (0, the default: as before). Pictures in a row raise the clock to 902 MHz and the memory to its full
+    // speed only when the GPU is that busy, or within two seconds of a finger: a brightness fade or a blinking cursor redraws at 165 Hz with the GPU
+    // 1 to 2 % busy, and kept both raised for minutes. The rule that raises the clock with the load is not touched.
+    uint32_t burstBusy = 0;
+    if (!PE_parse_boot_argn("iceland-gpu-burst-busy", &burstBusy, sizeof burstBusy) || burstBusy > 90u) burstBusy = 0;
+    uint32_t smoothBefore = 0;
+    uint64_t fingerTicks = 0;
+    nanoseconds_to_absolutetime(2ull * NSEC_PER_SEC, &fingerTicks);
+    if (burstBusy) IOLog("iceland-gpu: pictures in a row raise the clock from %u%% busy or after a finger\n", burstBusy);
     uint64_t gentleWakeTicks = 0, uiBurstTicks = 0;
     nanoseconds_to_absolutetime(48ull * NSEC_PER_MSEC, &gentleWakeTicks);
     nanoseconds_to_absolutetime(260ull * NSEC_PER_MSEC, &uiBurstTicks);
@@ -1506,7 +1523,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
                     if (parkNs) {
                         const uint64_t delta = (nowBusy - parkBusy) * 625ull / 12ull;
                         powerTickOnce(nowT, parkNs, delta < parkNs ? delta : parkNs, cur,
-                                      int32_t(gRing.lastSubmitted() - gRing.completedFence()) > 0, false,
+                                      ringPending(gRing.lastSubmitted()), false,
                                       mach_absolute_time() < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
                     }
                     parkBusy = nowBusy;
@@ -1546,7 +1563,9 @@ static void gpuDcvsThread(void *, wait_result_t) {
         if (submitted != lastSubmitted) {
             if (lastSubmitT) {
                 absolutetime_to_nanoseconds(t - lastSubmitT, &sinceSubmit);
-                if (sinceSubmit <= 45ull * NSEC_PER_MSEC) {
+                const bool wanted = !burstBusy || (baldur_load_follows && !baldur_load_follows()) || smoothBefore >= burstBusy ||
+                                    t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE) + fingerTicks;
+                if (sinceSubmit <= 45ull * NSEC_PER_MSEC && wanted) {
                     // Continuous multi-frame compositing (>22 fps: window drag, scroll, gesture, mouse/touch):
                     // latch smooth 120 Hz UI floor + full DDR BW for 260 ms, while 1 Hz idle ticks never trigger it.
                     uiBurstUntil = t + uiBurstTicks;
@@ -1558,7 +1577,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
             lastSubmitT = t;
             lastSubmitted = submitted;
         }
-        const bool pending = int32_t(submitted - gRing.completedFence()) > 0;
+        const bool pending = ringPending(submitted);
         const bool active = (busyNs * 100ull >= ns * 2ull) || pending;
         const uint32_t busyPct = static_cast<uint32_t>((busyNs * 100ull) / ns);
         const uint32_t clampedBusy = busyPct > 100u ? 100u : busyPct;
@@ -1566,6 +1585,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
         static uint32_t gBusySmoothQ4 = 0u;
         gBusySmoothQ4 = (gBusySmoothQ4 * 3u + (clampedBusy << 4)) >> 2;
         const uint32_t smoothBusy = (gBusySmoothQ4 + 8u) >> 4;
+        smoothBefore = smoothBusy;
         __atomic_store_n(&gGpuLiveBusyPct, smoothBusy, __ATOMIC_RELEASE);
         const bool uiBurstActive = (t < uiBurstUntil);
         // Keep CPU clusters boosted during continuous window drag/compositing (works for mouse, trackpad & touch)

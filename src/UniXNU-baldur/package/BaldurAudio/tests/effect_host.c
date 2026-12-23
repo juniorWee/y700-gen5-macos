@@ -6,6 +6,13 @@
 #include <stdlib.h>
 #include <time.h>
 
+/* The vendor's correction (SpeakerTuning.h, private) also takes from the fifth harmonic. */
+#if __has_include("SpeakerTuning.h")
+#define FIFTH 0.1
+#else
+#define FIFTH 0.15
+#endif
+
 static int bad;
 #define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); bad = 1; } } while (0)
 enum {N = 48000 * 3};
@@ -87,7 +94,7 @@ int main(void)
     for (double size = 0.01; size < 0.5; size *= 4) {
         tone(55, size, size), run(SpeakerMusic);
         printf("55 Hz at %5.1f dB: 110 Hz %6.1f, 165 Hz %6.1f, 220 Hz %6.1f, 275 Hz %6.1f dB\n", decibel(size), decibel(part(out, 0, 110)), decibel(part(out, 0, 165)), decibel(part(out, 0, 220)), decibel(part(out, 0, 275)));
-        CHECK(part(out, 0, 110) > 0.3 * size && part(out, 0, 110) > before && part(out, 0, 275) < 0.1 * part(out, 0, 110));
+        CHECK(part(out, 0, 110) > 0.3 * size && part(out, 0, 110) > before && part(out, 0, 275) < FIFTH * part(out, 0, 110));
         before = part(out, 0, 110);
     }
 

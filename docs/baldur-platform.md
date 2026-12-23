@@ -32,7 +32,7 @@ log are written (at most 8 s). Limits: processes 60 s after launchd began (then 
 to the old handler unchanged.
 
 - A shut-down whose processes or file systems hang ends as a **restart**: XNU says only at the device stage which of the two it is.
-  `work/drivers/platform/0114-baldur-shutdown.patch` (optional) tells the driver earlier and cuts XNU's wait for busy drivers from 30 to 5 s.
+  `experiments/kernel/baldur-shutdown.patch` (optional, not used) tells the driver earlier and cuts XNU's wait for busy drivers from 30 to 5 s.
 - With a charger attached, Android's boot loader may show its charging screen after a shut-down. That is firmware behaviour.
 - A panic is held only until the watchdog bites (about 30 s): the panic log stops the pings. And the hold begins at XNU's first call into the
   platform, before `panic(cpu …)` and the backtrace are printed. Both are so today and unchanged.
@@ -54,7 +54,9 @@ cannot be controlled from macOS; Android's "the system restarts" notice to the c
 
 Power and volume down come from the PMIC's power-on block (read through the arbiter's observer channel, never written), volume up from TLMM gpio101.
 Polled 20 to 50 times a second. A short power press is stretched to 420 ms, because loginwindow ignores shorter ones (upstream's finding). It should at
-most turn the display off or lock; a long hold should show macOS's shut-down dialog. Neither is tested. Sleep stays impossible (`sleep-disabled = 1`, no
+most turn the display off or lock. **A press longer than about 1.25 s opens macOS's own window with Restart, Sleep and Shut Down** (seen in macOS's log
+in test 45). For that `tune.sh` once sets loginwindow's preference `PowerButtonSleepsSystem` to no; with yes, as on a laptop, the window comes after 2.4 s
+and an earlier release asks for sleep. `baldur-power-report=<ms>` (420 to 3000) sets how long macOS sees a press at least. Sleep stays impossible (`sleep-disabled = 1`, no
 wake source). The PMIC's own long-press reset is not touched.
 
 ## SysCfg and thermal levels
@@ -90,7 +92,7 @@ entitlements: any process that may open the service can make contexts.
 
 ## Tests on the Mac
 
-`work/drivers/platform/host/run.sh battery|buttons|poweroff` builds the real source files against models, with the address and undefined-behaviour
+The host tests (`experiments/platform-tests/run.sh battery|buttons|poweroff`) build the real source files against models, with the address and undefined-behaviour
 sanitizers; then `host/build/<name> <scenario>`. Battery: 16 scenarios with a made-up SOCCP (among them: silent, crashing, small FIFOs, unread messages of
 the boot loader); each fails if anything but a question is sent. Buttons: 6. Power-off: 14. `acm/tests/minimal_acm_host_test.c`: upstream's test,
 extended. These tests check the logic, not the hardware facts.

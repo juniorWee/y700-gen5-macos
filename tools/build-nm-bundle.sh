@@ -8,7 +8,7 @@
 # PAC rewrite and the 4 KiB ad-hoc signature. No prebuilt binary is used. Everything is written under work/nm.
 # Default REF: the bundle of mzakamin's installed system 7.16r5e (16 Dec 2026).
 set -euo pipefail
-L=$HOME/Y700-macOS-lab
+L=$(cd "$(dirname "$0")/.." && pwd)
 REF=${1:-9a11129dc5baef7d607f2d6d1e11ef2c34dcd530}
 SRC=$L/ref/mzakamin-hub_iceland-gpu-userland
 W=$L/work/nm
@@ -33,6 +33,8 @@ retry() { local n; for n in 1 2 3 4 5 6; do "$@" && return 0; echo "retry $n: $1
 mkdir -p "$W"; cd "$W"
 
 step "host tools"
+# Homebrew does not put its rustup in the path.
+command -v rustup > /dev/null || export PATH=$(brew --prefix rustup)/bin:$PATH
 retry rustup toolchain install "$RUST" --profile minimal --component rust-src --component llvm-tools --no-self-update
 retry python3 -m pip install --quiet 'meson==1.7.2' 'mako==1.3.10' pyyaml packaging
 [ -x /opt/homebrew/opt/bison/bin/bison ] || retry brew install bison

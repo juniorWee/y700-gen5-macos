@@ -7,3 +7,5 @@ display attributes that make macOS build a colour profile from the panel's prima
 yzddmr6/onepluspad-2pro-macos (facts only).
 PanelTiles.h: the sums of a tile's signature are those of XXH3's long inputs (Yann Collet, https://github.com/Cyan4973/xxHash, BSD-2-Clause),
 written anew with other keys and another ending; the values are not XXH3's.
+PanelHold: ours. That macOS turns the desktop (WindowServer) and the driver only follows is how Nothing1024/y700-gen3-macos and
+MiaM1ku/Y700-5th-Gen-macOS do it; no code of either.

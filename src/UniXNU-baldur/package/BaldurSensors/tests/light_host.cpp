@@ -50,10 +50,12 @@ OSBoolean *const kOSBooleanTrue = &gTrue;
 kmod_info_t g_kernel_kmod_info = {"k"};
 void baldur_light_meta_init(void) {}
 const OSMetaClass *OSMetaClass::getMetaClassWithName(const OSSymbol *s) {return s->s == "IOHIDEventService" ? appleClass() : nullptr;}
-uint32_t gArgument;
+uint32_t gArgument, gCalmArgument;                                 // the calm one: 0 unless it is what is tested
 bool PE_parse_boot_argn(const char *name, void *value, int bytes)
 {
-    CHECK(!strcmp(name, "baldur-light") && bytes == 4);
+    CHECK(bytes == 4);
+    if (!strcmp(name, "baldur-light-calm")) return gCalmArgument != 99 && (memcpy(value, &gCalmArgument, 4), true);
+    CHECK(!strcmp(name, "baldur-light"));
     memcpy(value, &gArgument, 4);
     return gArgument != 0;
 }
@@ -103,7 +105,9 @@ int main(int argc, char **argv)
 {
     CHECK(argc >= 2);
     gArgument = uint32_t(atoi(argv[1]));
-    gWrong = argc > 2;
+    const bool calm = argc > 2 && !strcmp(argv[2], "calm");         // level 2 as it is without the second argument
+    if (calm) gCalmArgument = 99;
+    gWrong = argc > 2 && !calm;
     const uint32_t level = baldur_light_level();
     CHECK(level == (gArgument <= 3 ? gArgument : 0));
     uint64_t ms = 100000;
@@ -131,12 +135,36 @@ int main(int argc, char **argv)
         baldur_light_sample(250000);
         (void)baldur_light_tick(ms + 50, true);
         CHECK(gMade->told.size() == 1);
+        if (calm) for (int i = 0; i < 16; ++i) (void)baldur_light_tick(ms += 100, true);
         (void)baldur_light_tick(ms += 100, true);
         CHECK(gMade->told.size() == 2 && gMade->told.back() == 250);
         for (int i = 0; i < 100; ++i) (void)baldur_light_tick(ms += 100, true);
         CHECK(gMade->told.size() == 7);                             // repeated every two seconds
+        if (calm) {
+            gMade->told.clear();
+            const auto last = [&] {return gMade->told.empty() ? 0 : gMade->told.back();};
+            const auto wait = [&](unsigned times) {for (unsigned i = 0; i < times; ++i) (void)baldur_light_tick(ms += 100, true);};
+            for (int i = 0; i < 300; ++i) baldur_light_sample(i % 3 ? 210000 : 300000), wait(1);        // near enough to 250
+            CHECK(last() == 250 && gMade->told.size() == 15 && static_cast<Event *>(through->copyEvent(12, nullptr, 0))->lux == 250);
+            baldur_light_sample(20000);
+            for (int i = 0; i < 100; ++i) baldur_light_touched(), wait(1);                              // a hand over the glass
+            CHECK(last() == 250 && static_cast<Event *>(through->copyEvent(12, nullptr, 0))->lux == 250);
+            baldur_light_sample(250000);
+            wait(50);
+            CHECK(last() == 250);
+            baldur_light_sample(20000);
+            wait(29);
+            CHECK(last() == 250);
+            wait(5);
+            CHECK(last() == 20 && static_cast<Event *>(through->copyEvent(12, nullptr, 0))->lux == 20);
+        }
         (void)baldur_light_tick(ms, false);
         CHECK(!through->copyEvent(12, nullptr, 0));                 // dark: it knows nothing
+        if (calm) {
+            baldur_light_sample(900000);
+            (void)baldur_light_tick(ms += 500, true);
+            CHECK(gMade->told.back() == 900);                       // lit again: at once what it is now
+        }
     } else {
         CHECK(baldur_light_tick(ms, true) == 30 && gNub && gNub->registered && !gMade);         // 85 nits, the curve wants 100
         for (int i = 0; i < 100; ++i) (void)baldur_light_tick(ms += 30, true);

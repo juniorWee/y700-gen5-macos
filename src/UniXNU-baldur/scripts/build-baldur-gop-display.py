@@ -1169,6 +1169,20 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         ('    IOMemoryMap *bootMapping=nullptr;\n    void *shadow=nullptr;',
          '    IOMemoryMap *bootMapping=nullptr;\n'
          '    uint32_t panelTurn;   // 0, 90 or 270; no initializer: IOKit objects are zero-allocated\n'
+         '    bool turning;         // the head of the queue is with the thread that turns it (baldur-turn-async=1); gpuRequest names it\n'
+         '    // From that thread: the swap ends on the work loop, as after a GPU copy. A swap given up meanwhile is no longer gpuRequest.\n'
+         '    static void turnEnded(OSObject *owner,const void *request,bool drawn) {\n'
+         '        auto *d=static_cast<NativeLegacyDisplay *>(owner);\n'
+         '        IOWorkLoop *loop=d->getWorkLoop();\n'
+         '        auto action=[](OSObject *o,void *a0,void *a1,void *,void *)->IOReturn {\n'
+         '            auto *display=static_cast<NativeLegacyDisplay *>(o);\n'
+         '            if(!display->turning || display->gpuRequest!=a0)return kIOReturnSuccess;\n'
+         '            display->turning=false;\n'
+         '            display->finishGpuSwap(a1?0:-1);\n'
+         '            return kIOReturnSuccess;\n'
+         '        };\n'
+         '        if(loop)loop->runAction(action,d,const_cast<void *>(request),drawn?d:nullptr);\n'
+         '    }\n'
          '    static uint32_t onPanel(uint32_t pixels) {return baldur_panel_large()?pixels/3*4:pixels;}\n'
          '    static uint32_t ofPanel(uint32_t pixels) {return baldur_panel_large()?pixels/4*3:pixels;}\n'
          '    uint32_t panelWidth(uint32_t width,uint32_t height) const {return panelTurn?onPanel(height):width;}\n'
@@ -1185,6 +1199,9 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          'extern "C" bool baldur_panel_turn_copy(volatile void *,uint64_t,uint64_t,const void *,uint64_t,uint64_t,uint32_t,uint32_t,bool);\n'
          'extern "C" void baldur_panel_turn_ahead(const void *,uint64_t,void *,uint64_t,uint64_t,uint32_t,uint32_t,bool,bool);\n'
          'extern "C" void baldur_panel_turn_forget(void);\n'
+         'typedef void (*baldur_turn_ended)(OSObject *,const void *,bool);\n'
+         'extern "C" bool baldur_panel_turn_later(baldur_turn_ended,OSObject *,const void *,OSObject *,volatile void *,uint64_t,uint64_t,OSObject *,const void *,\n'
+         '    uint64_t,uint64_t,uint32_t,uint32_t);\n'
          'class NativeLegacyDisplay : public IOMobileFramebufferLegacy {\n'),
         ('        if(mode<2 || !&native_ufs_dpu_map ||', '        if(panelTurn || mode<2 || !&native_ufs_dpu_map ||'),
         ('               blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||\n'
@@ -1226,6 +1243,13 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '                        srcRect,dstRect,half?1:0,half?halfTable():nullptr,0xff000000U)!=0);\n'
          '                picture=canvas;\n'
          '            }\n'
+         '            if(wholeFrame && !gpuBypass && !tbGopConsoleKeep() &&\n'
+         '               baldur_panel_turn_later(&NativeLegacyDisplay::turnEnded,this,request,bootMapping,reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+         '                   bootMapping->getLength(),video.v_rowBytes,source,picture,pictureBytes,pictureStride,width,height)) {\n'
+         '                // turnEnded comes after this: it needs the work loop, which is held here.\n'
+         '                shadowValid=false;turning=true;gpuRequest=request;gpuLength=length;transferred=true;countFormat(8);obsPath(4);\n'
+         '                return;\n'
+         '            }\n'
          '            if(!drawn || (!tbGopConsoleKeep() && !baldur_panel_turn_copy(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
          '                bootMapping->getLength(),video.v_rowBytes,picture,pictureBytes,pictureStride,width,height,wholeFrame))) {\n'
          '                native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
@@ -1238,6 +1262,12 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '            return;\n'
          '        }\n'
          '        if(!nativeFull) {\n'),
+        # While a picture is being turned nothing is waited for; a timer that was already under way must not let the next swap in.
+        ('    void fenceTick(bool fromIrq=false) {\n',
+         '    void fenceTick(bool fromIrq=false) {\n'
+         '        if(turning && gpuRequest)return;\n'),
+        ('        gpuRequest=nullptr;gpuRetired=false;transferred=false;pendingSwapTime=0;', '        turning=false;gpuRequest=nullptr;gpuRetired=false;transferred=false;pendingSwapTime=0;'),
+        ('        gpuRequest=nullptr;gpuRetired=false;\n', '        turning=false;gpuRequest=nullptr;gpuRetired=false;\n'),
         ('            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);\n'
          '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
          '            valid=width==video.v_width && height==video.v_height;\n',
@@ -1417,6 +1447,9 @@ def main():
     stage_flags = []
     for source in (device / 'package/BaldurGopDisplay/GopDisplayStart.cpp', device / 'package/BaldurGopDisplay/GopDisplaySupport.cpp',
                    device / 'package/BaldurGopDisplay/PanelTurn.cpp', device / 'package/BaldurGopDisplay/PanelScan.cpp',
+                   device / 'package/BaldurGopDisplay/PanelPace.cpp',
+                   device / 'package/BaldurGopDisplay/PanelHold.cpp',
+                   device / 'package/BaldurGopDisplay/QuietStart.cpp',
                    output / 'GopDisplayTraits.cpp'):
         obj = output / (source.stem + '.o')
         command = build_compile_cmd(cpp_record, source, obj, includes, stage_flags)

@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **中文简介：** 在联想拯救者 Y700 五代（TB323FU，骁龙 SM8850P）上直接运行 macOS 27.3，不是虚拟机。目前可用：显卡加速桌面、165 Hz 原生分辨率、触摸、中英文屏幕键盘、Wi-Fi、扬声器、视频硬解、电池和按键；画面可跟随平板方向翻转，也可锁定；外接显示器正在开发。完整的功能状态、已知问题和风险见[中文说明](README.zh-CN.md)。
+> **中文简介：** 在联想拯救者 Y700 五代（TB323FU，骁龙 SM8850P）上直接运行 macOS 27.3，不是虚拟机。目前可用：显卡加速桌面、165 Hz 原生分辨率、触摸、中英文屏幕键盘、Wi-Fi、扬声器、视频硬解、蓝牙、隔空投送、Apple 账户登录、电池和按键；画面可跟随平板方向翻转，也可锁定；外接显示器和摄像头正在开发。完整的功能状态、已知问题和风险见[中文说明](README.zh-CN.md)。
 
 ![macOS desktop on the tablet, drawn by the Adreno 840](docs/images/desktop.png)
 
@@ -11,6 +11,10 @@ English | [简体中文](README.zh-CN.md)
 Bare-metal macOS 27.3 (26C5035r) on the Lenovo Legion Y700 Gen 5 (TB323FU, "baldur", Snapdragon SM8850P, 16 GB), without a virtual machine. Boot chain: UEFI (Mu-Silicium) → [UniXNU](https://github.com/UniXNU/UniXNU) → DarwinBoot → XNU. Android stays on the tablet; macOS starts from RAM and **no boot partition is flashed**.
 
 This is a hobby experiment, still in development. Read [Risks and limits](#risks-and-limits) first.
+
+- You have the same tablet: [from a stock tablet to the desktop](docs/from-zero.md), step by step, with what is not proven.
+- You port another device: [taking single drivers](docs/reuse.md), with what each one drives and what has to be changed.
+- You want to help or report something: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Progress
 
@@ -30,33 +34,33 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 | Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition |
 | Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, one picture pixel per panel pixel |
 | Colours | Verified | White is set to D65 from the factory calibration that the tablet carries, or from the vendor's typical values; it can be switched off in the Y700 menu. The menu app installs a colour profile with the panel's real primaries (about P3), and macOS converts sRGB pictures to it |
-| Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves |
-| Automatic rotation | Verified | The accelerometer turns the picture over when the tablet is held the other way round, with a short animation. The Y700 menu in the menu bar locks it |
+| Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves. Small animations of windows run at 164 pictures a second with about 1 % of them late |
+| Automatic rotation | Verified | The accelerometer turns the picture over when the tablet is held the other way round, with a short animation. The Y700 menu in the menu bar locks it. Upright too, once "Allow Portrait" is chosen there: all four directions passed in an automatic test, 0.2 to 0.5 s each; nobody has used it by hand yet |
 | Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm. When it hangs it is restarted: with a hang made on purpose, noticed after 1.4 s and running again 22 ms later, with the desktop and all programs still there |
 | Touch | Verified | Published as a native ten-finger touch screen |
-| On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English, opens in text fields or from a button. It stays at the bottom and moves a covered window up. Drag its handle to change the height; it can also float as a small keyboard and be resized at the corners. Each key gives a short vibration. It stays away while a USB keyboard is attached |
+| On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English, opens in text fields or from a button. It stays at the bottom and moves a covered window up. Drag its handle to change the height; it can also float as a small keyboard and be resized at the corners (used by hand). Each key gives a short vibration. It stays away while a USB keyboard is attached |
 | Speakers | Verified | Both amplifiers. For safety 16 to 20 dB below Android's level. The vendor's measured correction for these speakers, when you give the build your own tablet's file |
 | Sound effect | Partly | Runs in the audio service on the tablet; nobody has judged its sound yet. Our own, in place of Android's Dolby processing: virtual bass, wider stage, clearer voices, three-band compressor, limiter. Off, music or film in the Y700 menu |
-| Power and volume keys | Verified | The power key turns the screen off and on, the volume keys change the volume |
-| Sleep | Partly | Only the screen goes off, also when idle (time chosen in the menu bar). The tablet itself does not sleep yet |
+| Power and volume keys | Verified | The power key turns the screen off and on, held for a second and a quarter it opens macOS's window with Restart and Shut Down. The volume keys change the volume |
+| Sleep | Partly | Only the screen goes off, also when idle (time chosen in the menu bar). A real sleep in the manner of Linux's s2idle is written ([docs/baldur-sleep.md](docs/baldur-sleep.md)), off by default and not run on the tablet yet |
 | Battery | Verified | Level, charging state, voltage, temperature |
 | Date and time | Verified | From the PMIC's counter and Android's stored offset; nothing is written |
 | Screen brightness | Verified | macOS's own brightness control, up to the panel's 600 nits |
-| Processor clocks and temperature | Verified | Full clocks, taken back above 93 C and when the battery gets warm |
+| Processor clocks and temperature | Verified | Full clocks when needed, taken back above 93 C and when the battery gets warm. Clocks that follow the work are written: until now they stood at the highest allowed level all the time, which made the tablet warm |
 | Wi-Fi (WCN7860) | Verified | Joins networks from macOS's own menu and by itself after a start; 573 Mbit/s link rate seen, an address about 3 s after the radio's start. Access points that announce a power limit now work too |
 | USB host | Partly | On the connector at the short edge: a hub, keyboards and an Ethernet adapter are recognized; not each of them was used |
-| Bluetooth (WCN7860) | Partly | macOS's own bluetoothd runs on it and finds nearby devices; pairing is not tested yet |
-| AirDrop | Partly | Its services and the `awdl0` interface run; no file has been sent yet |
+| Bluetooth (WCN7860) | Verified | macOS's own bluetoothd runs on it; used by hand with a real device |
+| AirDrop | Verified | Used by hand with a real device |
 | Memory | Verified | macOS gets 13 GB of 16 GB |
 | Restart into Android | Verified | File systems are written first. See the note on Android's start below |
-| External display (USB-C DisplayPort) | Partly | On the connector at the long edge. The driver runs and macOS has the second display; no monitor has been connected yet |
+| External display (USB-C DisplayPort) | In progress | On the connector at the long edge. With a 4K monitor the link trains at 3840 x 2160 and 60 Hz and macOS sets up its desktop on it, but the monitor stayed black: our driver threw every picture away. The cause is found and changed, the next test will show |
 | Processor idle states | Partly | One retention state below WFI. Runs without trouble; the power it saves is not measured yet, so it is off by default |
-| Apple Account | Partly | Password and verification code are accepted; the iCloud step after them failed. The likely cause is found and changed, signing in again is still to be tried |
+| Apple Account | Verified | Signing in works, with password and verification code. macOS's account programs must not see a virtual machine for this (`vmm-hide`), and the serial numbers must be the tablet's own random ones |
 | Vibration | Verified | Two AW86937 motors; used by the on-screen keyboard, can be switched off in the Y700 menu |
-| Ambient light sensor | Verified | macOS sees it as its own light sensor and can adjust the brightness by itself |
+| Ambient light sensor | Verified | macOS sees it as its own light sensor and can adjust the brightness by itself. Small changes are kept from it, because each one started a fade that made animations stutter |
 | Video decoding in hardware | Verified | H.264 and HEVC, 8 and 10 bit, up to 4K, through VideoToolbox. Four test clips came out bit for bit as from software, at 293 to 967 pictures per second. AV1 and VP9 are not done, and protected films do not play |
 | Microphones | Partly | Both record and appear as an input. Their level in a quiet room is plausible; nobody has judged a recording yet |
-| Cameras | Partly | One front and one rear sensor send whole frames at about 30 per second: their colour bars arrived without a damaged frame. The camera service for macOS's apps is written, no app has shown a picture yet |
+| Cameras | Partly | One front and one rear sensor send whole frames at about 30 per second. macOS lists the camera, but Photo Booth closed at once: the graphics plug-in did not find Core Image's kernel header. That is changed, not yet tried again |
 | microSD | Partly | The driver runs; no card has been tried yet |
 | Battery charge limit | Partly | 80 % in the Y700 menu; not observed over a full charge yet |
 | Starting without a computer | Not yet | Every start needs `fastboot boot` |
@@ -69,9 +73,9 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 
 ### Next
 
-1. Smoother small animations; the GPU turns the pictures instead of the processors.
-2. A monitor on USB-C.
-3. AirDrop and Bluetooth pairing with real devices.
+1. The GPU core sleeping between pictures: works in three tests, stays off until a longer one has passed.
+2. A picture on the USB-C monitor.
+3. Less heat: clocks of processor and GPU that follow the work.
 4. Cameras in macOS's apps, with colour and exposure done properly.
 5. Idle states of the processor, then real sleep.
 6. Starting macOS without a computer.
@@ -80,8 +84,8 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 
 - For the **TB323FU** only. For other models see the projects under [Credits](#credits).
 - Needs a bootloader that accepts `fastboot boot`, and root in Android. You will lose data and may brick the tablet. At your own risk.
-- **Never** relock the bootloader, and never flash `efisp`, `abl` or `xbl`.
-- `ShengUfs` needs a table (`PinnedExtentsTable.h`) that says where the macOS image lies on **your** flash. Another tablet's table makes the driver write into foreign data, so it is not here. Make your own with `tools/pinfile.c` and `src/UniXNU-baldur/tools/pinned-extents-header.py`.
+- **Never** relock the bootloader, and never write `efisp`, `abl` or `xbl` by hand. (The usual way to root this tablet lets the tool LTBox write `efisp`; see step 1 of [docs/from-zero.md](docs/from-zero.md).)
+- `ShengUfs` needs a table (`PinnedExtentsTable.h`) that says where the macOS image lies on **your** flash. Another tablet's table makes the driver write into foreign data, so it is not here. Make your own: [docs/from-zero.md](docs/from-zero.md), step 9.
 - An image with automatic login holds the password in reversible form. Never share one.
 
 ## What is not here
@@ -95,22 +99,21 @@ No Apple files, no Lenovo or Qualcomm firmware, no bootable images and no keys, 
 | `src/UniXNU-baldur/` | The UniXNU board repository: configuration, kernel patches, drivers |
 | `src/UniXNU-baldur/package/Baldur*`, `adreno840` | Driver sources; `UPSTREAM` in each folder names origin and licence |
 | `patches/ShengUfs.patch` | Changes to the storage driver |
-| `tools/` | Scripts that build, boot, fetch logs and check images |
-| `docs/` | One page per driver: boot arguments, log lines, what is verified |
+| `tools/` | Scripts that fetch the sources and your tablet's files, build, boot, fetch logs and check images |
+| `docs/` | [from-zero.md](docs/from-zero.md): the whole way. [reuse.md](docs/reuse.md): for porters. One page per driver: boot arguments, log lines, what is verified |
+| `experiments/` | Kernel patches that are in no image, and tests that run on a Mac |
 
 ## Building
 
-This describes how the author builds. It is not a one-click recipe: several inputs have to be made by you, and nobody has repeated it on a second tablet yet. The scripts expect this repository at `~/Y700-macOS-lab` on an Apple silicon Mac with Xcode.
+The whole way, with every command: [docs/from-zero.md](docs/from-zero.md). It is not a one-click recipe, and nobody has repeated it on a second tablet yet. It needs an Apple silicon Mac with Xcode and about 100 GB of free space.
 
-1. Check out next to the board repository:
-   - `src/UniXNU`: [UniXNU](https://github.com/UniXNU/UniXNU) at `733ec93c`, with `src/UniXNU-baldur/patches/unixnu/` applied
-   - `src/Mu-Silicium`: [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) at `08e225d`, with `src/UniXNU-baldur/firmware/mu-silicium/` copied in (`baldurPkg` to `Platforms/Lenovo/`, `baldur.toml` to `Resources/Configs/`, the BootShim patch applied)
-   - `src/ShengUfs`: [ShengUfs](https://github.com/UniXNU/ShengUfs) at `31f953f`, with `patches/ShengUfs.patch` applied
-   - `work/drivers/wifi/Ath12kWifi`: [Ath12kWifi](https://github.com/UniXNU/Ath12kWifi) at `1846d2d`
-2. Make `local/` (private, ignored by Git): `unique_chip_id`, and `gpu-fw/` (`gen80200_*`), `touch-fw/`, `wifi-fw/`, `bluetooth-fw/`, `audio-fw/`, `backlight-fw/`, `sensors-fw/`, `sd-fw/`, `video-fw/` and `camera-fw/` from your tablet (`sensors-fw` also holds its calibration). `docs/` says which files each driver takes.
-3. Follow UniXNU's guide for the macOS kernelcache, the root image and the Data seed.
-4. Build the Metal plug-in with `tools/build-nm-bundle.sh` (from [iceland-gpu-userland](https://github.com/mzakamin-hub/iceland-gpu-userland) and [NativeMetal](https://github.com/UniXNU/NativeMetal)).
-5. `bash tools/build-m3-image.sh logs/build.log` (the first time it makes up serial numbers for your tablet and keeps them in `local/identity`), then `bash tools/boot-image.sh IMAGE`.
+In short:
+
+1. `bash tools/setup-sources.sh` fetches all sources at the right versions and applies our patches.
+2. `bash tools/pull-firmware.sh` copies the firmware and calibration files from your own rooted tablet. It only reads there; `--dry-run` shows the list.
+3. You make what cannot be here: macOS's kernel and system image from Apple's restore file, a volume with your account, a place for them on your tablet, and the table that says where that is.
+4. `bash tools/build-nm-bundle.sh` builds the Metal plug-in (from [iceland-gpu-userland](https://github.com/mzakamin-hub/iceland-gpu-userland) and [NativeMetal](https://github.com/UniXNU/NativeMetal)).
+5. `bash tools/build-m3-image.sh logs/build.log`, then `bash tools/boot-image.sh IMAGE`. The first build makes up serial numbers for your tablet and keeps them in `local/identity`.
 
 Every driver has a boot argument where 0 is off and 1 only looks at the hardware. Start new ones at 1.
 

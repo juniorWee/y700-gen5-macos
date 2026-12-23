@@ -1,0 +1,15 @@
+--- a/iokit/Kernel/IOServicePM.cpp	2026-12-22 17:04:14
++++ b/iokit/Kernel/IOServicePM.cpp	2026-12-22 17:04:14
+@@ -2913,6 +2913,12 @@
+ 
+ 	newPowerState = StateMax(newPowerState, localClamp);
+ 	newPowerState = StateMax(newPowerState, fTempClampPowerState);
++
++	// Active USB ports stay at their highest power state: on this controller a port that suspended itself (U3) while its device
++	// is set up never finishes the next transfer. From UniXNU-iceland (mzakamin-hub), BSD-2-Clause-Patent.
++	if (!isInactive() && newPowerState != fHighestPowerState && metaCast("AppleUSBHostPort")) {
++		newPowerState = fHighestPowerState;
++	}
+ 
+ 	// Limit check against max power override.
+ 

@@ -27,7 +27,7 @@ from baldur_archive_util import (
 
 
 def write_input(output: Path) -> str:
-    directory = Path(os.environ.get("BALDUR_CLOCK_DIR") or Path.home() / "Y700-macOS-lab/local/clock")
+    directory = Path(os.environ.get("BALDUR_CLOCK_DIR") or Path(os.environ.get("UNIXNU_DEVICE") or Path(__file__).resolve().parents[1]) / "../../local/clock")
     source = directory / "rtc-offset.json"
     offset = learned = 0
     note = f"no {source}: built without an offset"

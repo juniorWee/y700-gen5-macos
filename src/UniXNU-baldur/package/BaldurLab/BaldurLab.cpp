@@ -24,6 +24,7 @@ uint64_t native_ufs_export_blocks(void) __attribute__((weak_import));
 int native_ufs_export_write(uint64_t rel, uint32_t blocks, const void *src) __attribute__((weak_import));
 int native_ufs_log_sync(void) __attribute__((weak_import));
 const volatile void *baldur_scan_picture(void) __attribute__((weak_import));
+uint32_t baldur_panel_shown(void) __attribute__((weak_import));        // PanelHold.cpp
 void boot_log_flush_now(void) __attribute__((weak_import));
 int reboot_kernel(int howto, char *message);
 }
@@ -36,7 +37,7 @@ constexpr uint32_t kFirstShot = 16, kFirstReport = kFirstShot + kShots * kShotBl
 struct Entry {
     uint32_t seconds, last;   // taken, and last seen unchanged (pictures) or finished (reports), seconds since macOS's start
     uint32_t block, bytes, width, height;
-    char name[40];
+    char name[40];            // of a picture: "up <edge>", the panel's edge the desktop's top lay on, for whoever wants to see it the right way up
 };
 struct Head {
     char magic[8];            // "BDLAB001"
@@ -137,6 +138,7 @@ void shotThread(void *, wait_result_t)
             const uint32_t block = kFirstShot + slot * kShotBlocks;
             if (native_ufs_export_write(block, (bytes + kBlock - 1) / kBlock, picture)) {
                 e = {now, now, block, bytes, width / 2, height / 2, {}};
+                if (baldur_panel_shown) snprintf(e.name, sizeof e.name, "up %u", baldur_panel_shown());
                 before = hash;
                 ++taken;
                 gHead->shots = taken < kShots ? taken : kShots;

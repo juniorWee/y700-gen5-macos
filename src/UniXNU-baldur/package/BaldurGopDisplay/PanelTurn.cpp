@@ -6,9 +6,14 @@
 // baldur-gpu-turn=1: the GPU turns the picture (BaldurGpuTurn.inc in the GPU driver) while the display's thread sleeps.
 // baldur-gpu-turn=2: the GPU is told to as soon as macOS hands the picture over, behind the work that draws it; nobody waits in between.
 //                    5 and 6: the same, the GPU asks the processors' caches for the picture as well as the memory.
+// baldur-turn-async=1: a thread of its own turns the picture. Without it the turn, 1.5 to 2.5 ms, happens inside the display's work loop, mostly on
+//                      WindowServer's own thread in the middle of IOMobileFramebufferSwapEnd: a third of the time that thread has for a picture at
+//                      165 Hz, and macOS's frame clock waits for the same work loop. 2: every other 512 pictures, to compare (/dev/baldurpace).
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
+#include <libkern/c++/OSObject.h>
 #include <pexpert/pexpert.h>
+#include "PanelPace.h"
 #include "PanelTiles.h"
 
 extern "C" void flush_dcache64(uint64_t addr, unsigned count, int phys);
@@ -71,6 +76,22 @@ struct {bool pending, late; uint32_t turn, width, height; uint64_t stride; uint8
 uint32_t gGpuMode = ~0u, gGpuPictures, gGpuLate;
 bool gGpuOff, gGpuOther;                     // gGpuOther: the 2D engine counts its quarter turns the other way round than Mesa's names say
 constexpr uint32_t kGpuWaitUs = 12000, kGpuLateMost = 3;
+
+// baldur-turn-async. gLaterLock.
+struct Later {
+    baldur_turn_ended ended;
+    OSObject *display, *from, *to;          // held until the picture is turned
+    const void *request;
+    volatile void *panel;
+    uint64_t panelBytes, panelStride;
+    const void *picture;
+    uint64_t pictureBytes, pictureStride;
+    uint32_t width, height;
+} gLater;
+IOLock *gLaterLock;
+bool gLaterGiven, gLaterBusy;
+uint32_t gAsync = ~0u, gAsyncTurns;         // ~0: not read yet
+bool gApart;                                // gFrame: this picture is that thread's
 
 // What is told now and then.
 struct Spread {
@@ -330,6 +351,7 @@ void tell()
         if (us > period) ++gCount.late1;
         if (us > 2 * period) ++gCount.late2;
     }
+    baldur_pace_picture(gAhead.swapped, now, gApart);
     if (!gCount.told) gCount.told = now;
     if (microseconds(gCount.told, now) < (gCount.lines < 12 ? 10000000u : 300000000u)) return;
     gCount.told = now;
@@ -527,6 +549,67 @@ extern "C" bool baldur_panel_turn_copy(volatile void *panel, uint64_t panelBytes
     const bool drawn = turnCopy(panel, panelBytes, panelStride, picture, pictureBytes, pictureStride, width, height, stale);
     IOLockUnlock(gFrame);
     return drawn;
+}
+
+namespace {
+
+void apart(void *, wait_result_t)
+{
+    for (;;) {
+        IOLockLock(gLaterLock);
+        while (!gLaterGiven) IOLockSleep(gLaterLock, &gLaterGiven, THREAD_UNINT);
+        const Later job = gLater;
+        gLaterGiven = false;
+        gLaterBusy = true;
+        IOLockUnlock(gLaterLock);
+        IOLockLock(gFrame);
+        gApart = true;
+        const bool drawn = turnCopy(job.panel, job.panelBytes, job.panelStride, job.picture, job.pictureBytes, job.pictureStride, job.width, job.height, true);
+        gApart = false;
+        IOLockUnlock(gFrame);
+        IOLockLock(gLaterLock);
+        gLaterBusy = false;                 // before the end is told: the next picture may be handed over from in there
+        IOLockUnlock(gLaterLock);
+        job.ended(job.display, job.request, drawn);
+        job.from->release();
+        job.to->release();
+        job.display->release();
+    }
+}
+
+}  // namespace
+
+// The same as baldur_panel_turn_copy of a picture the GPU has drawn, but it returns at once and calls ended, from another thread, when the picture is
+// on its way to the panel. False: not now, or not at all; nothing was done. Called on the display's work loop only. from and to: what keeps the
+// picture's and the panel's memory mapped.
+extern "C" bool baldur_panel_turn_later(baldur_turn_ended ended, OSObject *display, const void *request, OSObject *to, volatile void *panel, uint64_t panelBytes,
+                                        uint64_t panelStride, OSObject *from, const void *picture, uint64_t pictureBytes, uint64_t pictureStride,
+                                        uint32_t width, uint32_t height)
+{
+    if (gAsync == ~0u) {
+        uint32_t value = 0;
+        (void)PE_parse_boot_argn("baldur-turn-async", &value, sizeof(value));
+        if (!gFrame) gFrame = IOLockAlloc();
+        gLaterLock = value && gFrame ? IOLockAlloc() : nullptr;
+        thread_t thread = nullptr;
+        const bool good = gLaterLock && kernel_thread_start(apart, nullptr, &thread) == KERN_SUCCESS;
+        if (good) thread_deallocate(thread);
+        gAsync = good ? value : 0;
+        if (value) IOLog("BALDUR Turn: a thread of its own turns %s: %s\n", value == 2 ? "every other 512 pictures" : "the pictures", good ? "ready" : "FAILED");
+    }
+    if (!gAsync || !ended || !display || !from || !to || (gAsync == 2 && (gAsyncTurns++ & 512))) return false;
+    IOLockLock(gLaterLock);
+    const bool free = !gLaterGiven && !gLaterBusy;
+    if (free) {
+        display->retain();
+        from->retain();
+        to->retain();
+        gLater = {ended, display, from, to, request, panel, panelBytes, panelStride, picture, pictureBytes, pictureStride, width, height};
+        gLaterGiven = true;
+        IOLockWakeup(gLaterLock, &gLaterGiven, true);
+    }
+    IOLockUnlock(gLaterLock);
+    return free;
 }
 
 // macOS has handed a picture over whose pixels go to the panel one to one; the GPU may still be drawing it. Asked again and again until it is not,

@@ -27,6 +27,7 @@ Function gFunctions[] = {
     {"baldur-buttons", 2, baldur_platform_buttons, 0},
     {"baldur-thermal", 2, baldur_platform_thermal, 0},
     {"acm", 3, baldur_platform_acm, 0},
+    {"baldur-start-counter", 2, baldur_platform_start_counter, 0},
 };
 uint32_t gStarted, gSysCfgDone;
 

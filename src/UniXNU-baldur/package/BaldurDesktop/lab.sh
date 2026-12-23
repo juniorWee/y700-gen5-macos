@@ -41,9 +41,17 @@ exercise() {
     done
     sleep 15
     console_user || return
+    # Before anything else opens: how evenly the pictures come while a window's round buttons grow (baldur-pace=1). Times only.
+    [ -c /dev/baldurpace ] && [ -x /private/var/ngpu/bin/baldur-smooth ] &&
+        report smooth.txt 45 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid"
     for app in "System Settings" TextEdit Safari Chess; do
         launchctl asuser "$uid" sudo -H -u "$user" open -a "$app"
         sleep 20
+        # A window to full screen and back, five times, and Safari's.
+        if [ "$app" = Safari ] && [ -c /dev/baldurpace ]; then
+            report full.txt 60 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --full 5 --user $uid"
+            pkill -x Safari
+        fi
     done
     launchctl asuser "$uid" sudo -H -u "$user" afplay -v 0.3 /System/Library/Sounds/Glass.aiff     # the log then has the speakers' figures
     # Dark and lit again, upside down and back: the kernel's log and its pictures say whether that worked.
@@ -51,10 +59,16 @@ exercise() {
     sleep 5
     launchctl asuser "$uid" sudo -H -u "$user" notifyutil -p org.baldur.osk.toggle      # the on-screen keyboard, for the pictures
     sleep 6
+    # With baldur-portrait=1: once through all directions, long enough in each for a picture (one every ten seconds). Without it this ends at once.
+    launchctl asuser "$uid" sudo -H -u "$user" /private/var/ngpu/bin/baldur-rotated --tour 11 >/private/var/tmp/baldur-portrait.txt 2>&1
     launchctl asuser "$uid" sudo -H -u "$user" notifyutil -p org.baldur.osk.room-test    # does a covered window make room, and come back
     sleep 29
     launchctl asuser "$uid" sudo -H -u "$user" notifyutil -p org.baldur.osk.hide
     sleep 2
+    # macOS's Night Shift on, as warm as it goes, and off again: what it says, and in the kernel's log what it sends (baldur-night=1).
+    night="launchctl asuser $uid sudo -H -u $user /private/var/ngpu/bin/baldur-night"
+    [ -x /private/var/ngpu/bin/baldur-night ] &&
+        report night.txt 40 "$night status; $night on; $night strength 1; sleep 7; $night status; $night strength 0.5; $night off; sleep 5; $night status"
     for change in "BaldurIdleDark yes" "BaldurIdleDark no" "BaldurTurn 270" "BaldurTurn 90"; do
         launchctl asuser "$uid" sudo -H -u "$user" /Applications/Y700.app/Contents/MacOS/Y700 --tell $change
         sleep 20
@@ -64,13 +78,76 @@ exercise() {
     done
 }
 
+# Pictures for the README, each scene long enough for one (baldur-shots=12). Without Notification Center until the next start: it draws old
+# notices and the weather with the name of a place.
+showcase() {
+    console_user || return
+    me="launchctl asuser $uid sudo -H -u $user"
+    launchctl bootout "gui/$uid/com.apple.notificationcenterui.agent" 2>/dev/null
+    $me open "x-apple.systempreferences:com.apple.SystemProfiler.AboutExtension"
+    sleep 30
+    $me open "x-apple.systempreferences:com.apple.Displays-Settings.extension"
+    sleep 26
+    pkill -x "System Settings"
+    page=/private/var/tmp/y700.txt
+    printf 'macOS 27.3\nLenovo Legion Y700 Gen 5\nSnapdragon 8 Elite Gen 5, Adreno 840, 165 Hz\n\n' >"$page"
+    chown "$user" "$page"
+    $me open -a TextEdit "$page"
+    sleep 6
+    $me notifyutil -p org.baldur.osk.toggle
+    sleep 26
+    allowed=off     # the owner's own choice comes back afterwards
+    [ "$($me defaults read org.baldur.rotated PortraitAllowed 2>/dev/null)" = 1 ] && allowed=on
+    $me /private/var/ngpu/bin/baldur-rotated --portrait on
+    $me /private/var/ngpu/bin/baldur-rotated --hold 0
+    sleep 28
+    $me notifyutil -p org.baldur.osk.hide
+    pkill -x TextEdit
+    $me open -a "System Settings"
+    sleep 26
+    $me /private/var/ngpu/bin/baldur-rotated --hold sensor
+    sleep 3
+    $me /private/var/ngpu/bin/baldur-rotated --portrait "$allowed"
+    pkill -x "System Settings"
+    sleep 5
+}
+
+# baldur-lab above 900: the same again and again until the reports are due, with a quiet minute in each round (what fails only now and then, or
+# after a part of the chip has slept, needs many tries). One line a round; silent.
+note=/private/var/tmp/baldur-soak.txt
+soak() {   # seconds of the whole test
+    console_user || return
+    tell="launchctl asuser $uid sudo -H -u $user /Applications/Y700.app/Contents/MacOS/Y700 --tell"
+    round=0
+    echo "started" >"$note"
+    while [ $(($(date +%s) - started)) -lt $(($1 - 640)) ]; do
+        round=$((round + 1))
+        smooth=none
+        [ -c /dev/baldurpace ] && smooth=$(limited 45 launchctl asuser "$uid" /private/var/ngpu/bin/baldur-smooth --user "$uid" 2>&1 | tail -2 | tr '\n' ' ')
+        video=$(limited 60 /private/var/ngpu/bin/baldur-video-test --limit 45 2>&1 | tail -1)
+        $tell BaldurIdleDark yes
+        sleep 20
+        $tell BaldurIdleDark no
+        launchctl asuser "$uid" sudo -H -u "$user" open -a Safari
+        sleep 15
+        limited 60 launchctl asuser "$uid" sudo -H -u "$user" /private/var/ngpu/bin/baldur-rotated --tour 3 >/dev/null 2>&1
+        pkill -x Safari
+        echo "round $round, $(($(date +%s) - started)) s, load $(sysctl -n vm.loadavg) | $smooth | $video" >>"$note"
+        sleep 60
+    done
+}
+
 collect() {
+    [ "$lab" -gt 900 ] && report soak.txt 5 "cat $note"
     report system.txt 20 'uptime; sw_vers; sysctl kern.bootsessionuuid hw.memsize vm.swapusage vm.loadavg kern.boottime; date; vm_stat; df -h; mount
         pmset -g; pmset -g batt; ifconfig -a; ls -la /Library/GPUBundles /private/var/tmp/NMAdrenoMetal.cache | head -40
+        ls -la /System/Library/Frameworks/CoreImage.framework/Versions/A/Headers/CIKernelMetalLib.h
         ls /private/var/tmp/NMAdrenoMetal.cache/air-v3 2>/dev/null | wc -l; launchctl list | grep -v "^-.0"'
     report processes.txt 10 'ps axo pid,ppid,uid,%cpu,%mem,rss,state,etime,time,command'
     report top.txt 20 'top -l 2 -n 30 -s 4 -o cpu -stats pid,command,cpu,time,threads,mem,state'
     report windowserver-sample.txt 40 'sample WindowServer 3 5 -mayDie -file /dev/stdout'
+    # What the kernel's own threads do with their time: kernel_task took half a core in log 49. Only the kernel, only what runs.
+    report kernel-threads.txt.gz 60 'spindump kernel_task 4 2 -onlyTarget -onlyRunning -noBinary -noFile 2>/dev/null | head -c 3000000 | gzip -1'
     report ioreg.txt.gz 40 'ioreg -lw0 | gzip -1'
     console_user && report colours.txt 15 "launchctl asuser $uid sudo -H -u $user /Applications/Y700.app/Contents/MacOS/Y700 --colours"
     report hardware.txt 40 'system_profiler SPDisplaysDataType SPAudioDataType SPUSBDataType SPBluetoothDataType SPPowerDataType SPNetworkDataType'
@@ -78,15 +155,45 @@ collect() {
     report crashes.tar.gz 20 'boot=$(sysctl -n kern.bootsessionuuid)
         find /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports -name "*.ips" -exec grep -li "$boot" {} + 2>/dev/null |
             head -60 | tar czf - -T - 2>/dev/null'
+    [ -e /private/var/tmp/baldur-portrait.txt ] && report portrait.txt 5 'cat /private/var/tmp/baldur-portrait.txt'
     [ -x /private/var/ngpu/bin/baldur-video-test ] && report video.txt 170 '/private/var/ngpu/bin/baldur-video-test --limit 150'
     # Says whether a place was found and how exactly, never the place. With Location Services off it ends at once.
     [ -x /private/var/ngpu/bin/baldur-location ] && report location.txt 75 '/private/var/ngpu/bin/baldur-location test 60'
-    report log.txt.gz 100 'log show --last boot --info --debug --style compact | gzip -1'
+    last=boot
+    [ "$lab" -gt 900 ] && last=8m
+    report log.txt.gz 100 "log show --last $last --info --debug --style compact | gzip -1"
 }
 
+# The power key as if held for a while: macOS's window with Restart, Sleep and Shut Down has to come, for the pictures and in
+# loginwindow's log. The very last thing, 45 s before the restart: if that window should shut down by itself after a minute, it is too late for it.
+power_key() {   # seconds that were left, when
+    console_user || return
+    left=$(($1 + $2 - $(date +%s)))
+    [ "$left" -gt "$1" ] && left=$1
+    [ "$left" -gt 45 ] && sleep $((left - 45))
+    ms=1500        # with "yes" the window takes longer, and a shorter press would put the system to sleep
+    [ "$(sudo -H -u "$user" defaults read com.apple.loginwindow PowerButtonSleepsSystem 2>/dev/null)" = 0 ] || ms=3000
+    launchctl asuser "$uid" sudo -H -u "$user" /Applications/Y700.app/Contents/MacOS/Y700 --tell BaldurPowerKey $ms || return
+    sleep 4
+    report powerkey.txt 25 "echo sleeps the system: \$(sudo -H -u $user defaults read com.apple.loginwindow PowerButtonSleepsSystem)
+        log show --last 20s --info --debug --style compact --predicate 'process == \"loginwindow\"' | grep -i 'power.\{0,1\}button'"
+}
+
+lab=0
+started=0
 while read -r word value <&3; do
     case $word in
-    mode) [ "$value" -gt 0 ] && exercise 3<&- & ;;
-    collect) collect ;;
+    mode)
+        lab=$value
+        started=$(date +%s)
+        if [ "$value" -gt 900 ]; then
+            { exercise; showcase; soak "$value"; } 3<&- &
+        elif [ "$value" -gt 0 ]; then
+            exercise 3<&- &
+        fi ;;
+    collect)
+        began=$(date +%s)
+        collect
+        [ "$lab" -gt 0 ] && power_key $((lab - value)) "$began" ;;
     esac
 done

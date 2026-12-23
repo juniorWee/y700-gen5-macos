@@ -37,6 +37,7 @@ extern "C" {
 extern void (*baldur_cpu_idle_wait)(int cpu);                                   // patch 0115, osfmk/arm64/cpu.c; else BaldurIdleDefaults.c
 bool baldur_screen_lit(void);                                                   // package/BaldurPlatform; one load
 bool baldur_dp_live(void);                                                      // package/BaldurDp, once it has it: an external display is on
+void baldur_cpu_touched(void) __attribute__((weak_import));                     // package/BaldurPower
 void iceland_gpu_sleep(bool entering);                                          // package/adreno840
 }
 
@@ -67,6 +68,7 @@ struct alignas(128) Core {
     uint64_t would, wouldShort;     // level 1: what level 2 would have done
     uint64_t late[2], lateTicks[2], lateMost[2];   // woken by the timer: how long after its time; [0] from WFI, [1] from retention
     volatile uint64_t timer;        // while it waits
+    volatile uint64_t since;        // when the present idle began, 0 between two
 };
 
 struct Times {
@@ -195,6 +197,7 @@ void idleWait(int cpu)
                      gTimes.litLimit, gTimes.touchLimit), lit};
     Wait how = choose(ask, ret, core.learned);
     if (how == Wait::WfiThenRet && timer == kNever) how = Wait::Ret;    // no timer to borrow
+    __atomic_store_n(&core.since, begin, __ATOMIC_RELAXED);
     uint64_t asleep = begin;                                            // when retention began
     Kind kind = kWfi;
     if (how == Wait::WfiThenRet) {
@@ -231,6 +234,7 @@ void idleWait(int cpu)
     ++core.count[kind];
     core.ticks[kWfi] += lasted - retained;
     if (kind != kWfi) core.ticks[kind] += retained;
+    __atomic_store_n(&core.since, 0, __ATOMIC_RELAXED);
     unsigned length = 0;
     while (length < kLengths - 1 && lasted >= gTimes.lengths[length]) ++length;
     ++core.lengths[length];
@@ -285,11 +289,14 @@ unsigned percent(uint64_t part, uint64_t whole) { return whole ? unsigned((part 
 // Milliwatts out of the battery (negative while it charges), from the published battery; 0 when unknown.
 int32_t batteryPower()
 {
-    static IOService *battery;
+    static IOService *found;
+    IOService *battery = __atomic_load_n(&found, __ATOMIC_ACQUIRE);
     if (!battery) {
         OSDictionary *match = IOService::serviceMatching("AppleSmartBattery");
         battery = match ? IOService::copyMatchingService(match) : nullptr;
         OSSafeReleaseNULL(match);
+        IOService *none = nullptr;                                  // two threads ask; it stays for good, so a second reference does no harm
+        if (battery) (void)__atomic_compare_exchange_n(&found, &none, battery, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
     }
     if (!battery) return 0;
     OSObject *current = battery->copyProperty("InstantAmperage"), *voltage = battery->copyProperty("Voltage");
@@ -499,7 +506,31 @@ bool startIdle()
 extern "C" {
 
 // Any core, any context.
-void baldur_idle_touched(void) { __atomic_store_n(&gTouched, counter(), __ATOMIC_RELAXED); }
+void baldur_idle_touched(void)
+{
+    const uint64_t now = counter(), before = __atomic_exchange_n(&gTouched, now, __ATOMIC_RELAXED);
+    if (baldur_cpu_touched && now - before > gHz / 4) baldur_cpu_touched();     // the first for a while: the clocks go up now, not with the next look
+}
+
+bool baldur_idle_times(unsigned long long idle[8], unsigned long long *now, unsigned long long *touched)
+{
+    if (!gCores || !gLevel) return false;
+    *now = counter();
+    *touched = __atomic_load_n(&gTouched, __ATOMIC_RELAXED);
+    for (unsigned n = 0; n < kCores; ++n) {
+        const Core &c = gCores[n];
+        for (unsigned tries = 0; tries < 3; ++tries) {
+            const uint64_t since = __atomic_load_n(&c.since, __ATOMIC_ACQUIRE);
+            uint64_t sum = 0;
+            for (unsigned k = 0; k < kKinds; ++k) sum += __atomic_load_n(&c.ticks[k], __ATOMIC_ACQUIRE);
+            idle[n] = since && *now > since ? sum + (*now - since) : sum;
+            if (__atomic_load_n(&c.since, __ATOMIC_ACQUIRE) == since) break;
+        }
+    }
+    return true;
+}
+unsigned baldur_idle_level(void) { return gLevel; }
+int baldur_idle_power(void) { return batteryPower(); }
 
 void baldur_idle_hold(bool on)
 {

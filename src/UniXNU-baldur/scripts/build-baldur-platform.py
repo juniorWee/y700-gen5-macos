@@ -31,6 +31,7 @@ SOURCES = (
     ("BaldurSmartBattery.cpp", True),
     ("BaldurSmc.cpp", True),
     ("BaldurButtons.cpp", False),
+    ("BaldurStartCounter.cpp", False),
     ("BaldurScreen.cpp", False),
     ("BaldurSysCfg.cpp", True),
     ("BaldurThermalLevel.cpp", True),

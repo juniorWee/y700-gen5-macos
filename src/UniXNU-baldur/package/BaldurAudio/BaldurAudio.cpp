@@ -1064,6 +1064,13 @@ IOReturn powerEvent(void *, void *, UInt32 type, IOService *, void *, vm_size_t)
         for (unsigned i = 0; i < 60 && a->powered; ++i) IOSleep(5);
         baldur_mic_quiet();
         baldur_audio_quiesce();
+    } else if (type == kIOMessageSystemWillSleep) {                 // baldur-sleep: no amplifier stays on while nobody feeds it
+        __atomic_store_n(&a->quiet, 1u, __ATOMIC_RELEASE);
+        wake();
+        for (unsigned i = 0; i < 60 && a->powered; ++i) IOSleep(5);
+    } else if (type == kIOMessageSystemWillNotSleep || type == kIOMessageSystemHasPoweredOn) {
+        __atomic_store_n(&a->quiet, 0u, __ATOMIC_RELEASE);
+        wake();
     }
     return kIOReturnUnsupported;
 }

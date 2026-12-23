@@ -4,7 +4,7 @@ usage: pull-lab.py N [--file REGION_BIN]   -> logs/labN/ (private: the reports d
 import os, struct, subprocess, sys, zlib
 from pathlib import Path
 
-LAB = Path.home() / 'Y700-macOS-lab'
+LAB = Path(__file__).resolve().parents[1]
 BASE, BLOCK, HEAD = 53385101312, 4096, 4 * 4096   # the 256 MiB below the log window of the pinned file
 SHOTS, REPORTS = 40, 160
 
@@ -13,7 +13,7 @@ def region(offset, size, dump):
         return dump[offset:offset + size]
     p = '/data/local/tmp'
     size = -(-size // BLOCK) * BLOCK
-    data = subprocess.run(['adb', 'exec-out', f"su -c '{p}/pinfile readat {p}/macos-root.img /dev/block/sda14 {BASE + offset} {size} 2>/dev/null'"],
+    data = subprocess.run(['adb', 'exec-out', f"su -c '{p}/pinfile readat {p}/macos-root.img /dev/block/by-name/userdata {BASE + offset} {size} 2>/dev/null'"],
                           stdin=subprocess.DEVNULL, capture_output=True, check=True).stdout
     if len(data) != size:
         sys.exit(f'short read at {offset}: {len(data)} of {size} bytes: {data[:200]!r}')
@@ -35,6 +35,8 @@ def picture(path, data, width, height, turn):
     pixels = memoryview(data)[:width * height * 2].cast('H')
     if turn == 90:      # picture (x, y) is panel (y, W - 1 - x)
         lines = [pixels[y::width].tolist()[::-1] for y in range(width)]
+    elif turn == 180:
+        lines = [pixels[y * width:(y + 1) * width].tolist()[::-1] for y in reversed(range(height))]
     elif turn == 270:   # picture (x, y) is panel (H - 1 - y, x)
         lines = [pixels[width - 1 - y::width].tolist() for y in range(width)]
     else:
@@ -65,7 +67,8 @@ def main():
         data = region(block * BLOCK, size, dump)[:size]
         if i < SHOTS:
             file = f'{start:04d}s.png'
-            picture(out / file, data, width, height, turn)
+            up = name.split(b'\0')[0].decode(errors='replace').split()      # "up <edge>": how the desktop lay on the panel just then (PanelHold.h)
+            picture(out / file, data, width, height, int(up[1]) if up[:1] == ['up'] else turn)
             index.append(f'{file} unchanged until {last} s')
         else:
             title = name.split(b'\0')[0].decode(errors='replace')

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: UniXNU itself (kernel, boot loader, other devices)
+    url: https://github.com/UniXNU/UniXNU
+    about: Questions that have nothing to do with this tablet belong there.

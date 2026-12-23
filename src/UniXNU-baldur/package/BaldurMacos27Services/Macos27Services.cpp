@@ -24,6 +24,9 @@ extern "C" IOService *native_aes_allocate(void);
 extern "C" IOService *native_soft_gpu_allocate(void) __attribute__((weak_import));
 extern "C" void baldur_ethernet_probe(void) __attribute__((weak_import));
 extern "C" void native_baldur_gop_display_start(void) __attribute__((weak_import));
+extern "C" uint32_t baldur_display_state __attribute__((weak_import));      // XNU patch 0126
+extern "C" void baldur_quiet_start(void) __attribute__((weak_import));      // package/BaldurGopDisplay/QuietStart.cpp
+extern "C" struct vnode *rootvnode;
 extern "C" void baldur_touch_start(void) __attribute__((weak_import));
 extern "C" void baldur_cpufreq_start(void) __attribute__((weak_import));
 extern "C" void baldur_lab_start(void);
@@ -139,8 +142,17 @@ bool startSoftGpu(IOService *resources, unsigned maxAttempts)
 
 void gopDisplayStartThread(void *)
 {
-    /* Wait briefly for bsd_init / root mount / IOKit matching before probing IOSurfaceRoot. */
-    IOSleep(3000);
+    /* Wait briefly for bsd_init / root mount / IOKit matching before probing IOSurfaceRoot. baldur-fast bit 0: until the root volume is
+     * there (1.1 s after the kernel's start instead of 3.9), so that WindowServer, which starts at 4.0 s, need not wait for the display. */
+    unsigned fast = 0;
+    (void)PE_parse_boot_argn("baldur-fast", &fast, sizeof(fast));
+    if (fast & 1) {
+        for (unsigned i = 0; i < 150 && !__atomic_load_n(&rootvnode, __ATOMIC_ACQUIRE); ++i) {
+            IOSleep(20);
+        }
+    } else {
+        IOSleep(3000);
+    }
     OSDictionary *matching = IOService::serviceMatching("IOResources");
     IOService *resources = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
     if (matching) {
@@ -151,6 +163,7 @@ void gopDisplayStartThread(void *)
     }
     if (native_baldur_gop_display_start) {
         native_baldur_gop_display_start();
+        if (&baldur_display_state) __atomic_store_n(&baldur_display_state, 2u, __ATOMIC_RELEASE);      // registered, or it never will be
     }
     /* Retry SoftGpu after GopDisplay (which waits for IOSurfaceRoot and loads
      * IOGraphicsFamily via IODisplayConnect) so IOAccelerator is guaranteed live. */
@@ -205,6 +218,9 @@ extern "C" void native_baldur_services_start(void)
 {
     if (__atomic_exchange_n(&gServicesStarted, 1u, __ATOMIC_ACQ_REL)) {
         return;
+    }
+    if (baldur_quiet_start) {
+        baldur_quiet_start();
     }
 
     /* 1. Load IOCryptoAcceleratorFamily so IOAESAccelerator metaclass is live. */
@@ -279,7 +295,9 @@ extern "C" void native_baldur_services_start(void)
     }
 
     if (native_baldur_gop_display_start) {
+        if (&baldur_display_state) __atomic_store_n(&baldur_display_state, 1u, __ATOMIC_RELEASE);      // WindowServer's start waits from now on
         IOThread thr = IOCreateThread(gopDisplayStartThread, nullptr);
+        if (!thr && &baldur_display_state) __atomic_store_n(&baldur_display_state, 2u, __ATOMIC_RELEASE);
         printf("BALDUR Services: GopDisplay async thread=%p\n", (void *)thr);
     }
 

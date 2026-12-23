@@ -2,7 +2,7 @@
 
 Status 2026-12-22: it compiles (`check-undef.py`: 0 missing) and the register sequences are tested on the Mac against a model of the hardware.
 **On the tablet level 2 starts the host** (2026-12-22): AppleUSBXHCI runs, two root ports, the repeater is out of reset, the SMMU entry is taken.
-Nothing has been plugged in yet. Package `package/BaldurUsb`, archive `libBaldurUsb.a`. Firmware: none. User space: nothing to install.
+A hub, keyboards and a network adapter are recognised at the side connector; not each was used. Level 3 has not been tried. Package `package/BaldurUsb`, archive `libBaldurUsb.a`. Firmware: none. User space: nothing to install.
 
 ## What to plug in where
 
@@ -100,7 +100,7 @@ BSD-2-Clause-Patent. UniXNU-iceland (zhangxucheng018 and mzakamin-hub) and tb322
 
 - Everything on the tablet itself.
 - Keeping ports at full power without a kernel patch is our own way. If devices are found and then go silent, try
-  `work/drivers/usb/iokit-usb-ports-stay-on.patch`, the form that works on the same SoC. It is not applied.
+  a kernel patch in the form that works on the same SoC. It is not applied: `experiments/kernel/iokit-usb-ports-stay-on.patch`.
 - macOS may ask before it accepts a new USB accessory; whether it does so here is not known.
 - Restart and shut-down with a running host.
 

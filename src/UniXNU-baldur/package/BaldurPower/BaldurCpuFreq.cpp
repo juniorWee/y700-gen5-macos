@@ -7,18 +7,32 @@
 // (m3-log17), so it gets its level through the fast channel the firmware describes, as Linux does. A cluster is raised only while its
 // temperature sensors answer, gives levels back from 93 C (the chip's own limit is 105 C, the vendor's last one 115) and stays lower while the battery, which is what
 // the hand on the back feels, is warm. With the panel off both clusters go to a third of the top, in Low Power Mode to about 2.2 GHz.
-// Boot argument baldur-cpu: 0 off, 1 only read, otherwise the ceiling in percent of the top level (default 100).
+// Below what the temperature allows the clocks follow the work (LoadPolicy.h): 50 times a second the busiest core of each cluster decides, a
+// finger on the glass or pictures that keep coming hold them higher. Before that they stood at the highest allowed level all the time, 2.9 and
+// 3.9 GHz with the cores 90 % idle, and the resting chip had 60 C and more (log 49).
+// Boot arguments: baldur-cpu: 0 off, 1 only read, otherwise the ceiling in percent of the top level (default 100). baldur-cpu-load: 0 or absent
+// as before, 1 only counts, 2 on (needs baldur-cpuidle, which counts the idle time); sysctl debug.baldur_cpu_load changes it.
+// baldur-cpu-ab=<s>: on and off in turns, the GPU's iceland-gpu-burst-busy with it, each with a line about clocks, temperatures and the
+// battery's power.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
+#include <sys/sysctl.h>
+#include "LoadPolicy.h"
 
 extern "C" void baldur_cpufreq_start(void);
 extern "C" int32_t iceland_soc_max_temp_deci(void);   // read by the GPU's clock policy
 extern "C" int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
 extern "C" void baldur_cpu_rest(bool on);              // the panel is off (true) or on
+extern "C" void baldur_cpu_touched(void);              // a finger after a pause (BaldurIdle)
+extern "C" bool baldur_load_follows(void);             // for the GPU's clocks (adreno840): false in the "at the limit" turns of baldur-cpu-ab
+extern "C" bool baldur_idle_times(unsigned long long idle[8], unsigned long long *now, unsigned long long *touched) __attribute__((weak_import));   // BaldurIdle
+extern "C" unsigned baldur_idle_level(void) __attribute__((weak_import));
+extern "C" int baldur_idle_power(void) __attribute__((weak_import));
+extern "C" uint32_t baldur_pace_count(void) __attribute__((weak_import));   // BaldurGopDisplay: pictures shown so far
 extern "C" volatile uint32_t iceland_pm_lpm;           // macOS's Low Power Mode (BaldurPlatform; else the GPU driver's stand-in, 0)
 extern "C" processor_t cpu_to_processor(int cpu);
 extern "C" processor_t thread_bind(processor_t processor);
@@ -155,6 +169,81 @@ unsigned measuredMHz(unsigned *cpu)   // of the CPU this runs on: a chain of dep
     return unsigned(800000ull * 1000 / best);
 }
 
+// ---- as much clock as the work needs ----
+
+volatile uint32_t gLoad;                                 // baldur-cpu-load
+uint32_t gLoadAb;
+
+int loadSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    int changed = 0;
+    uint32_t wanted = gLoad;
+    const int error = sysctl_io_number(request, wanted, sizeof wanted, &wanted, &changed);
+    if (error || !changed) return error;
+    if (wanted > 2) return EINVAL;
+    __atomic_store_n(&gLoad, wanted, __ATOMIC_RELAXED);
+    return 0;
+}
+struct sysctl_oid gLoadOid;
+
+struct Load {
+    baldur_load::Governor governor[2];
+    unsigned long long idle[8], at, counted;             // of the last look; counted: when the pictures were
+    uint32_t pictures;
+    bool known, moving, governed;
+    // since the last report: weighted with the time of each look; temperatures and powers: how many there are, and their sums
+    uint64_t span, levels[2], busy[2], top, powers, begun, warm[2];
+    uint32_t moves, lines;
+    int64_t milliwatts;
+
+    // False: nobody counts the idle time, or nothing happened since the last look.
+    bool look(const uint32_t top_[2], const uint32_t allow[2], const uint32_t now[2], bool lit, uint32_t want[2])
+    {
+        unsigned long long idleNow[8], t, touched;
+        if (!baldur_idle_times || !baldur_idle_times(idleNow, &t, &touched)) return known = false;
+        constexpr uint64_t kSecond = 19200000;
+        const uint64_t passed = t - at;
+        const bool usable = known && passed > kSecond / 1000 && passed < kSecond;
+        uint32_t most[2] = {};
+        if (known && !usable && passed < kSecond) return false;
+        for (unsigned n = 0; n < 8; ++n) {
+            if (const uint32_t b = baldur_load::busyOf(idle[n], idleNow[n], passed); b > most[n >= 6]) most[n >= 6] = b;
+            idle[n] = idleNow[n];
+        }
+        at = t;
+        known = true;
+        if (baldur_pace_count && t - counted >= kSecond / 5) {
+            const uint32_t p = baldur_pace_count();
+            moving = uint64_t(p - pictures) * kSecond >= 30 * (t - counted);        // 30 a second or more
+            pictures = p;
+            counted = t;
+        }
+        if (!usable) return false;
+        span += passed;
+        for (unsigned d = 0; d < 2; ++d) {
+            levels[d] += passed * now[d];
+            busy[d] += passed * most[d];
+            want[d] = governor[d].next(baldur_load::kShape[d], now[d], {top_[d], allow[d], most[d], lit, t - touched < kSecond, moving});
+        }
+        if (now[1] >= allow[1]) top += passed;
+        return true;
+    }
+    void report(const uint32_t top_[2], const int temperature[2])
+    {
+        if (!span) return;
+        const uint32_t l0 = uint32_t(levels[0] * 10 / span), l1 = uint32_t(levels[1] * 10 / span);
+        IOLog("BALDUR Load: %llu s %s, idle level %u: levels %u.%u/%u and %u.%u/%u on average, cluster 1 at its limit %llu%% of the time, busiest core %llu and %llu per mille, "
+              "now %d.%d and %d.%d C, on average %llu and %llu, battery gives %lld mW, %u changes\n", span / 19200000, governed ? "by the work" : "at the limit",
+              baldur_idle_level ? baldur_idle_level() : 0, l0 / 10, l0 % 10, top_[0], l1 / 10, l1 % 10, top_[1], top * 100 / span, busy[0] / span, busy[1] / span,
+              temperature[0] / 10, temperature[0] % 10, temperature[1] / 10, temperature[1] % 10, warm[0] / (begun ? begun : 1) / 10,
+              warm[1] / (begun ? begun : 1) / 10, powers ? milliwatts / int64_t(powers) : 0, moves);
+        ++lines;
+        span = levels[0] = levels[1] = busy[0] = busy[1] = top = powers = warm[0] = warm[1] = begun = 0;
+        milliwatts = 0;
+        moves = 0;
+    }
+} gLoads;
+
 void measureBig(void *, wait_result_t)   // in its own thread: temperature control must not wait for a big core
 {
     unsigned cpu;
@@ -169,7 +258,9 @@ void measureBig(void *, wait_result_t)   // in its own thread: temperature contr
 
 void worker(void *, wait_result_t)
 {
-    IOSleep(1500);
+    unsigned fast = 0;                                   // baldur-fast bit 1: the cores leave the boot loader's level 1.4 s earlier
+    (void)PE_parse_boot_argn("baldur-fast", &fast, sizeof(fast));
+    IOSleep(fast & 2 ? 50 : 1500);
     gShared = mapWindow(0x81f08000, 0x1000);
     gMailbox = mapWindow(0x19980000, 0x1000);
     for (unsigned d = 0; d < 2; ++d) gSensor[d] = mapWindow(kSensorBase[d], 0x1000);
@@ -207,8 +298,11 @@ void worker(void *, wait_result_t)
         (void)thread_terminate(current_thread());
         return;
     }
-    uint32_t failures = 0, moves = 0, battery = 100;   // battery: percent of the top level its temperature allows
+    uint32_t failures = 0, refusals = 0, moves = 0, battery = 100;   // battery: percent of the top level its temperature allows
     bool rested = false;
+    uint32_t set[2] = {now[0], now[1]};                  // now: what the temperature allows; set: what the cluster was given
+    uint64_t turn = 0;                                   // ticks until the reports or the turns of baldur-cpu-ab
+    gLoads.governed = gLoad == 2;
     for (unsigned tick = 0;; ++tick) {
         if (tick % 8 == 0 && iceland_battery_temp_deci) {
             const int t = iceland_battery_temp_deci();
@@ -234,15 +328,47 @@ void worker(void *, wait_result_t)
             if (const uint32_t cap = top[d] * kSaving[d] / 100; __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) && want > cap) want = cap;
             if (rest && want > low) want = low;
             lastTemp[d] = t;
-            if (want == now[d]) continue;
-            if (setLevel(d, want)) {
-                now[d] = want;
-                ++moves;
-            } else if (++failures == 1) {
-                IOLog("BALDUR Cpu: cluster %u refused level %u\n", d, want);
-            }
+            now[d] = want;
+            if (t > 0) gLoads.warm[d] += unsigned(t);
         }
+        ++gLoads.begun;
         rested = rest;
+        // The first 40 s belong to the start, which wants all there is.
+        const uint32_t load = tick < 160 ? 0 : __atomic_load_n(&gLoad, __ATOMIC_RELAXED);
+        if (gLoadAb && load == 2) {
+            if (++turn >= 4 * gLoadAb) gLoads.report(top, lastTemp), gLoads.governed = !gLoads.governed, turn = 0;
+        } else {
+            gLoads.governed = load == 2;
+            if (load && ++turn >= (gLoads.lines < 15 ? 240 : 2400)) gLoads.report(top, lastTemp), turn = 0;
+        }
+        if (load && tick % 20 == 7 && baldur_idle_power)
+            if (const int power = baldur_idle_power()) gLoads.milliwatts += power, ++gLoads.powers;
+        clock_interval_to_deadline(250, NSEC_PER_MSEC, &deadline);
+        for (;;) {
+            uint32_t want[2] = {now[0], now[1]}, wanted[2];
+            if (load && gLoads.look(top, now, set, !rest, wanted) && gLoads.governed) want[0] = wanted[0], want[1] = wanted[1];
+            else if (load && gLoads.known && gLoads.governed)                       // too soon after the last look: as it is, but never above what is allowed
+                for (unsigned d = 0; d < 2; ++d) want[d] = set[d] < now[d] ? set[d] : now[d];
+            for (unsigned d = 0; d < 2; ++d) {
+                if (!top[d] || want[d] == set[d]) continue;
+                if (setLevel(d, want[d])) {
+                    set[d] = want[d];
+                    ++moves, ++gLoads.moves;
+                    if (!gFast[d].level) failures = 0;   // refusals in a row count; the fast channel never answers
+                } else if (++failures == 1 && refusals++ < 5) {
+                    IOLog("BALDUR Cpu: cluster %u refused level %u\n", d, want[d]);
+                }
+            }
+            if (failures > 20 || __atomic_load_n(&gRest, __ATOMIC_ACQUIRE) != rest) break;
+            uint64_t next = deadline;
+            if (load) {
+                const bool calm = set[0] <= top[0] / 3 && set[1] <= top[1] / 3;
+                clock_interval_to_deadline(calm && !gLoads.moving ? 40 : 20, NSEC_PER_MSEC, &next);
+            }
+            const bool last = next >= deadline;
+            if (assert_wait_deadline(event_t(&gRest), THREAD_UNINT, last ? deadline : next) == THREAD_WAITING) (void)thread_block(THREAD_CONTINUE_NULL);
+            if (last && mach_absolute_time() >= deadline) break;
+        }
         if (failures > 20) {
             IOLog("BALDUR Cpu: stopped after %u refusals\n", failures);
             (void)thread_terminate(current_thread());
@@ -256,11 +382,9 @@ void worker(void *, wait_result_t)
         if (tick == 4 || (tick % 80 == 4 && tick)) {   // 1 s after the start, then every 20 s
             mhz = measuredMHz(&cpu);
             IOLog("BALDUR Cpu: levels %d/%u %d/%u (asked %u) at %d.%d and %d.%d C, cpu%u runs at %u MHz, cpu6 at %u MHz, %u changes\n", levelOf(0),
-                  top[0], levelOf(1), top[1], now[1], lastTemp[0] / 10, lastTemp[0] % 10, lastTemp[1] / 10, lastTemp[1] % 10, cpu, mhz,
+                  top[0], levelOf(1), top[1], set[1], lastTemp[0] / 10, lastTemp[0] % 10, lastTemp[1] / 10, lastTemp[1] % 10, cpu, mhz,
                   __atomic_load_n(&gMeasured, __ATOMIC_RELAXED), moves);
         }
-        clock_interval_to_deadline(250, NSEC_PER_MSEC, &deadline);
-        if (assert_wait_deadline(event_t(&gRest), THREAD_UNINT, deadline) == THREAD_WAITING) (void)thread_block(THREAD_CONTINUE_NULL);
     }
 }
 
@@ -278,11 +402,32 @@ void baldur_cpu_rest(bool on)
     (void)thread_wakeup(event_t(&gRest));
 }
 
+void baldur_cpu_touched(void)
+{
+    if (__atomic_load_n(&gLoad, __ATOMIC_RELAXED) == 2) (void)thread_wakeup(event_t(&gRest));
+}
+
+bool baldur_load_follows(void) { return !gLoadAb || gLoads.governed; }
+
 void baldur_cpufreq_start(void)
 {
     (void)PE_parse_boot_argn("baldur-cpu", &gPercent, sizeof(gPercent));
     if (!gPercent) return;
     if (gPercent > 100) gPercent = 100;
+    uint32_t load = 0;
+    (void)PE_parse_boot_argn("baldur-cpu-load", &load, sizeof(load));
+    (void)PE_parse_boot_argn("baldur-cpu-ab", &gLoadAb, sizeof(gLoadAb));
+    gLoad = load > 2 ? 2 : load;
+    if (gLoadAb && gLoadAb < 10) gLoadAb = 10;
+    gLoadOid.oid_parent = &sysctl__debug_children;
+    gLoadOid.oid_number = OID_AUTO;
+    gLoadOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2;
+    gLoadOid.oid_name = "baldur_cpu_load";
+    gLoadOid.oid_handler = loadSysctl;
+    gLoadOid.oid_fmt = "IU";
+    gLoadOid.oid_descr = "BaldurCpuFreq: 0 the highest clock the temperature allows, 1 the same and count, 2 as much as the work needs";
+    gLoadOid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gLoadOid);
     thread_t thread = nullptr;
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

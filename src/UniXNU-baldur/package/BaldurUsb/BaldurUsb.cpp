@@ -13,6 +13,8 @@
 // register, so it cannot switch 5 V onto a connector that a charger feeds.
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
@@ -120,6 +122,46 @@ bool start()
     return true;
 }
 
+// ---------------------------------------------------------------- a sleep of macOS
+// Apple's driver has the controller save its state before a sleep and resets it afterwards. This one can do neither without its PHYs being set
+// up again, and would come back dead (seen by MiaM1ku on this tablet). So the host goes first, as if a card had been pulled out, and a new one
+// is started once macOS is awake. The message comes on the thread that power management itself needs for taking the host down: it only notes the
+// wish and asks for time.
+
+volatile uint32_t gRest;            // macOS sleeps, or is about to
+void *volatile gOwed;               // the answer power management waits for
+volatile bool gTending;             // the host is up or being started: a sleep has to wait for it
+
+IOReturn sleepMessage(void *, void *, UInt32 message, IOService *, void *argument, vm_size_t size)
+{
+    if (message == kIOMessageSystemWillSleep) {
+        IOPowerStateChangeNotification *note = static_cast<IOPowerStateChangeNotification *>(argument);
+        if (note && size >= sizeof *note && gTending && !gOwed) {
+            gOwed = note->powerRef;
+            note->returnValue = 10 * 1000 * 1000;       // us, at most; it goes on without the answer then
+        }
+        __atomic_store_n(&gRest, 1u, __ATOMIC_RELEASE);
+    } else if (message == kIOMessageSystemWillNotSleep || message == kIOMessageSystemHasPoweredOn) {
+        __atomic_store_n(&gRest, 0u, __ATOMIC_RELEASE);
+    } else {
+        return kIOReturnUnsupported;
+    }
+    return kIOReturnSuccess;
+}
+
+void answer()
+{
+    if (void *owed = __atomic_exchange_n(&gOwed, nullptr, __ATOMIC_ACQ_REL)) (void)acknowledgeSleepWakeNotification(owed);
+}
+
+void rest()
+{
+    stop("macOS goes to sleep");
+    answer();
+    while (__atomic_load_n(&gRest, __ATOMIC_ACQUIRE)) IOSleep(100);
+    usb_log("macOS is awake: starting the host again");
+}
+
 // ---------------------------------------------------------------- while the host runs
 
 unsigned gLines;
@@ -155,7 +197,7 @@ void watch()
     char report[256] = "", reported[256] = "";
     BaldurUsbCounts counts = {};
     uint64_t countAt = 0, reportAt = 0, countersAt = milliseconds() + 10000;
-    for (;;) {
+    while (!__atomic_load_n(&gRest, __ATOMIC_ACQUIRE)) {
         baldur_usb_host_tend(tick);
         const uint64_t now = milliseconds();
         bool usb2 = false, usb3 = false;
@@ -223,8 +265,18 @@ void work(void *, wait_result_t)
             gPmic.releaseRepeater();
             gPmic.look("before the host");
             gConnector.begin(gPort, milliseconds());
-            if (start()) watch();
+            uint32_t sleep = 0;     // only then: without it macOS never sleeps
+            if (PE_parse_boot_argn("baldur-sleep", &sleep, sizeof sleep) && sleep >= 2 && !registerSleepWakeInterest(sleepMessage, nullptr))
+                usb_log("not told about sleep");
+            gTending = true;
+            while (start()) {
+                watch();            // comes back when macOS goes to sleep
+                rest();
+            }
             stop("the step above failed");
+            gTending = false;
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            answer();
         }
     } else {
         usb_log("the registers cannot be mapped");
@@ -234,6 +286,9 @@ void work(void *, wait_result_t)
 }
 
 }  // namespace
+
+// For package/BaldurIdle (BaldurSleep.cpp): this driver takes its host down before macOS sleeps.
+extern "C" _Bool baldur_usb_sleeps(void) {return true;}
 
 extern "C" void baldur_usb_start(void)
 {

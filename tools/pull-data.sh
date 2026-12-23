@@ -3,8 +3,8 @@
 # The volume is work/seed/data-seed.img plus the pages macOS wrote: a store at STORE in the pinned file (header, bitmap, pages in place).
 # It holds account data (kcpassword): keep OUTDIR private and delete it after use.
 set -eu
-L=~/Y700-macOS-lab; O=$1; STORE=18252558336; P=/data/local/tmp; umask 077; mkdir -p "$O"
-rd() { adb shell -n "su -c '$P/pinfile readat $P/macos-root.img /dev/block/sda14 $1 $2 >> $P/$3'"; }
+L=$(cd "$(dirname "$0")/.." && pwd); O=$1; STORE=18252558336; P=/data/local/tmp; umask 077; mkdir -p "$O"
+rd() { adb shell -n "su -c '$P/pinfile readat $P/macos-root.img /dev/block/by-name/userdata $1 $2 >> $P/$3'"; }
 adb shell -n "su -c 'rm -f $P/store.bin $P/pages.bin'"
 rd $STORE 1052672 store.bin >/dev/null
 adb exec-out "su -c 'cat $P/store.bin'" > "$O/store.bin"
@@ -19,7 +19,7 @@ for i in range(pages+1):
 open(o+'/runs.txt','w').write(''.join(f'{s} {n}\n' for s,n in runs))
 print(b[:8],'runs',len(runs),'MiB',sum(n for _,n in runs)*4096>>20)
 PY
-{ echo "cd $P"; while read -r s n; do echo "./pinfile readat macos-root.img /dev/block/sda14 $((STORE+(257+s)*4096)) $((n*4096)) >> pages.bin 2>/dev/null || exit 1"; done < "$O/runs.txt"; } > "$O/pull.sh"
+{ echo "cd $P"; while read -r s n; do echo "./pinfile readat macos-root.img /dev/block/by-name/userdata $((STORE+(257+s)*4096)) $((n*4096)) >> pages.bin 2>/dev/null || exit 1"; done < "$O/runs.txt"; } > "$O/pull.sh"
 adb push "$O/pull.sh" $P/pull.sh >/dev/null
 adb shell -n "su -c 'sh $P/pull.sh'" >/dev/null
 adb exec-out "su -c 'cat $P/pages.bin'" > "$O/pages.bin"

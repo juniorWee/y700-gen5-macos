@@ -148,8 +148,14 @@ bool trouble(const char *format)
     if (strnstr(format, word, 400)) return true;
   return false;
 }
+// From the firmware's start to hardware mode nothing may take time: Linux has nothing between the two, and a line of the log costs up to 5 ms while the
+// kernel's text is on the panel. In test 44 those 25 ms were there and the tablet stood still in this place. 1: only trouble is told; 2: until the next line.
+volatile uint32_t gHurry;
+
 void vnote(const char *fmt, va_list ap)
 {
+  if (gHurry == 2) gHurry = 0;
+  else if (gHurry && !trouble(fmt)) return;
   LogBudget &budget = trouble(fmt) ? gTrouble : gTalk;
   if (!budget.take(nowUs())) return;
   if (const uint32_t n = __atomic_exchange_n(&budget.dropped, 0u, __ATOMIC_RELAXED)) IOLog("BALDUR Video: (%u lines left out)\n", n);
@@ -176,8 +182,15 @@ void flushLog()
 void stage(int32_t value, const char *what)
 {
   baldur_video_stage = value;
+  if (value == sm8750video::kStepCtrlStatus) return;
+  if (value == sm8750video::kStepHwMode) {
+    gHurry = 2;
+    return;
+  }
+  gHurry = 0;
   note("%s %d: %s", value < 0 ? "FAILED at stage" : "stage", value < 0 ? -value : value, what);
   flushLog();
+  if (value == sm8750video::kStepBoot) gHurry = 1;
 }
 
 // Explicit ldr/str, as Sm8750Dpu, Sm8750Audio and Sm8750Wifi do: every store comes from a general register, never wzr (Qualcomm's

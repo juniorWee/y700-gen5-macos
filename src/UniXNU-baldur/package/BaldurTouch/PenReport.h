@@ -15,7 +15,7 @@
 // of every report a tablet pointer event with pressure and tilt and an absolute pointer event, and a proximity event whenever "In Range" changes.
 #pragma once
 #include <stdint.h>
-#include "../BaldurGopDisplay/PanelTurn.h"
+#include "../BaldurGopDisplay/PanelHold.h"
 
 namespace baldur_pen {
 
@@ -86,12 +86,13 @@ inline Kind decode(const uint8_t *p, Sample &s)
     return s.pressure || s.distance ? Kind::Data : Kind::Away;
 }
 
-// Turned as the picture is (PanelTurn.h), so the tilt is turned with it.
+// Turned as the desktop is seen (PanelHold.h: 0 and 180 are the upright ones), so the tilt is turned with it.
 inline void pack(const Sample &s, uint8_t flags, uint32_t turn, uint8_t out[kReport])
 {
     int32_t x = s.x, y = s.y, tx = s.tiltX, ty = s.tiltY, w = kMaxX, h = kMaxY;
-    baldur_turn::point(turn, kMaxX + 1, kMaxY + 1, x, y);
+    baldur_hold::point(turn, kMaxX + 1, kMaxY + 1, x, y);
     if (turn == 90) w = kMaxY, h = kMaxX, tx = -s.tiltY, ty = s.tiltX;
+    else if (turn == 180) tx = -s.tiltX, ty = -s.tiltY;
     else if (turn == 270) w = kMaxY, h = kMaxX, tx = s.tiltY, ty = -s.tiltX;
     const bool here = flags & kInRange;
     const uint32_t ux = uint32_t(x) * uint32_t(kFull) / uint32_t(w), uy = uint32_t(y) * uint32_t(kFull) / uint32_t(h), p = here && (flags & kTip) ? uint32_t(s.pressure) : 0;

@@ -24,7 +24,7 @@ for h in IOKit/IOLib.h IOKit/IOPlatformExpert.h IOKit/IOService.h kern/clock.h l
     mkdir -p "$out/light/$(dirname $h)"; echo '#include "mock_light.h"' > "$out/light/$h"
 done
 clang++ -std=c++20 $flags -Wno-unused-parameter -I"$out/light" -I"$here" -o "$out/lighthost" "$here/light_host.cpp"
-for level in 1 2 3 4 "2 wrong"; do "$out/lighthost" $level; done
+for level in 1 2 3 4 "2 wrong" "2 calm"; do "$out/lighthost" $level; done
 
 # Made-up files in the shape the build script wants, and what it must refuse.
 fw=$out/fw; mkdir -p "$fw/vendor/etc/sensors/config" "$fw/mnt/vendor/persist/sensors/registry/registry"
@@ -42,6 +42,7 @@ if grep -q serial_number "$out/made.pack"; then echo "the serial number got into
 "$out/whole" "$out/none.pack" 2
 "$out/whole" "$out/made.pack" 2 old
 "$out/whole" "$out/made.pack" 2
+PORTRAIT=1 "$out/whole" "$out/made.pack" 2
 LIGHT=1 "$out/whole" "$out/made.pack" 2
 if [ -n "${BALDUR_SENSORS_FW_DIR:-}" ]; then
     python3 -B "$build" --pack "$out/real.pack"

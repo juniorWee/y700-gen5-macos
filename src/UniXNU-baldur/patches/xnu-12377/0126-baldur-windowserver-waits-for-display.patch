@@ -1,0 +1,48 @@
+baldur: the start of WindowServer waits until the display driver is registered (seen in test 44: it was 0.8 s late, macOS drew on a virtual display).
+
+--- a/bsd/kern/kern_exec.c	2026-12-23 16:48:29
++++ b/bsd/kern/kern_exec.c	2026-12-23 16:48:29
+@@ -4446,6 +4446,34 @@
+ 	memcpy(&psa->psa_kqworkloop_hard_limit, raw + 0xc0, sizeof(psa->psa_kqworkloop_hard_limit));
+ 	memcpy(&psa->psa_conclave_mem_limit, raw + 0xc4, sizeof(psa->psa_conclave_mem_limit));
+ 	return 0;
++}
++
++/*
++ * baldur: WindowServer looks for displays once, about 0.1 s after its start. If the board's display driver is not there yet, it makes a virtual
++ * display and the panel keeps the kernel's text for the whole session. So its start waits here for the driver, ten seconds at most.
++ * 0: no such driver; 1: it is starting (package/BaldurMacos27Services); 2: the display is there, or will never be.
++ */
++uint32_t baldur_display_state;
++
++static void
++baldur_wait_for_display(user_addr_t path)
++{
++	static const char server[] = "/WindowServer";
++	char name[160];
++	size_t len = 0;
++	unsigned int turns = 0;
++
++	if (os_atomic_load(&baldur_display_state, acquire) != 1 ||
++	    copyinstr(path, name, sizeof(name), &len) != 0 || len < sizeof(server) ||
++	    strcmp(name + len - sizeof(server), server) != 0) {
++		return;
++	}
++	while (os_atomic_load(&baldur_display_state, acquire) == 1 && turns < 1000) {
++		delay(10 * 1000);
++		turns++;
++	}
++	printf("baldur: WindowServer waited %u ms for the display%s\n", turns * 10,
++	    os_atomic_load(&baldur_display_state, relaxed) == 1 ? ", in vain" : "");
+ }
+ 
+ int
+@@ -4493,6 +4521,8 @@
+ 		struct vnode_attr va;
+ 		struct vnode_attr origva;
+ 	} *__spawn_data;
++
++	baldur_wait_for_display(uap->path);
+ 
+ 	/*
+ 	 * Allocate a big chunk for locals instead of using stack since these

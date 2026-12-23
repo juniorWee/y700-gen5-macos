@@ -9,6 +9,11 @@ void baldur_idle_start(void);          // the entry point: baldur-cpuidle, baldu
 void baldur_idle_touched(void);        // a finger is on the glass (or a key, a pointer): cores wake fast for a while
 void baldur_idle_panel(void);          // the panel just went on or off (baldur_screen_lit() says which)
 void baldur_idle_hold(bool on);        // while held no core retains: for hardware that cannot bear the longer wake-up. Counted
+// For the cores' clocks (BaldurPower): each core's idle time so far, the present one included, and when it was read and a finger was last
+// seen, all in ticks of the 19.2 MHz counter. False: nobody counts.
+bool baldur_idle_times(unsigned long long idle[8], unsigned long long *now, unsigned long long *touched);
+unsigned baldur_idle_level(void);      // in force now
+int baldur_idle_power(void);           // mW out of the battery; not from a driver's own thread that must not wait
 void baldur_sleep_start(void);         // BaldurSleep.cpp, called by baldur_idle_start
 #ifdef __cplusplus
 }

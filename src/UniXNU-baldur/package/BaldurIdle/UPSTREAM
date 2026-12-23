@@ -8,6 +8,9 @@ the TB323FU (baldur). Licence: BSD-2-Clause-Patent. Written anew; no code was ta
 - joonhoekim/tb323fu-linux 26d6c9172850, patches 0106 and 0118 (GPL-2.0, facts only): on this very tablet the clusters' states at run time end in
   silent resets.
 - Linux's TEO governor (GPL-2.0, the idea only): count the idles that were long enough against those that were not, let old ones fade.
-- UniXNU/UniXNU-sheng 358df514adf2 (BSD-2-Clause-Patent), sheng-platform-sleep.patch and ShengSleep.cpp: where ArmCpu's sleep hook has to stand in
-  ml_arm_sleep (work/drivers/idle/0116-baldur-system-sleep.patch) and the shape of BaldurSleep.cpp.
+- The system sleep (BaldurSleep.cpp and patches/xnu-12377/0130-baldur-s2idle.patch): the method of Linux's s2idle and of patch k27 0062 in
+  yzddmr6/onepluspad-2pro-macos (from lenzhang's and leozhang's UniXNU-xiaomipad8pro; APSL-2.0 with XNU): cores wait in bound threads instead of
+  being switched off, the boot core polls. Both halves written anew. Read for what went wrong there, no code: MiaM1ku/Y700-5th-Gen-macOS (the same
+  tablet; patch APSL-2.0, BaldurHostSleep.h BSD-2-Clause-Patent; the xHCI has to go before a sleep) and chenyuhao0628/legion-y700-gen4-macos
+  (BSD-2-Clause-Patent; Wi-Fi and the panel after a wake-up).
 - package/BaldurPlatform/BaldurButtons.cpp (BSD-2-Clause-Patent): how the power key is read through the arbiter's observer channel.

@@ -2,7 +2,7 @@
 # Rebuild only the payload and boot image (board.toml changes; kernel and UEFI unchanged). usage: build-m3-payload.sh LOG
 set -eo pipefail
 mkdir -p "$(dirname "$1")"; LOG=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-L=~/Y700-macOS-lab; source $L/tools/board-identity.sh
+L=$(cd "$(dirname "$0")/.." && pwd); source $L/tools/board-identity.sh
 cd $L/src/UniXNU; source $L/venv/bin/activate
 export BALDUR_WIFI_FW_DIR=$L/local/wifi-fw BALDUR_ATH12K_DIR=$L/work/drivers/wifi/Ath12kWifi BALDUR_IONETWORKING_DIR=$L/work/drivers/wifi/IONetworkingFamily-188
 export BALDUR_TOUCH_FW_DIR=$L/local/touch-fw

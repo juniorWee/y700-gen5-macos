@@ -1,0 +1,107 @@
+baldur: a start without text on the panel (boot argument baldur-quiet, off unless given).
+
+The log goes to the message buffer, and from there to the flash log, whether or not it is drawn. With baldur-quiet=2 or 3 it is
+not drawn; with 3 a driver may draw on the black panel while the console has it (vc_quiet_draw). A panic's text is always drawn
+when baldur-quiet is given, also after the display driver has taken the console off the panel (kPEDisableScreen): until now such a
+panic changed to the boot loader's buffer but wrote nothing into it.
+
+diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
+index 15b5964..27c4586 100644
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1228,11 +1228,86 @@ gc_update_color(int color, boolean_t fore)
+ 	gc_ops.update_color(color, fore);
+ }
+ 
++/*
++ * baldur: quiet start, boot argument baldur-quiet. The log goes to the message buffer as ever; this is only about the panel.
++ * 0 or absent: as ever. 1: a panic's text comes to the panel also after a display driver has taken the console off it. 2: and
++ * the log is not drawn, the panel stays black. 3: and vc_quiet_draw() lets a driver draw there (package/BaldurGopDisplay/QuietStart.cpp).
++ */
++enum { VC_QUIET_PANIC = 1, VC_QUIET_NO_TEXT = 2, VC_QUIET_PICTURE = 3 };
++static uint32_t vc_quiet;
++
++/*
++ * The first character of a panic's text. The other processors have been stopped, so nothing is locked; nothing is allocated
++ * either: the font and the text buffer are there since vcattach(). kPETextScreen would not do: it leaves a serial console alone.
++ */
++static void
++vc_panic_text(void)
++{
++	extern bool console_mirror;
++	const bool clear = !gc_enabled || vc_quiet >= VC_QUIET_NO_TEXT;
++
++	vc_quiet = 0;
++	if (!gc_initialized || !gc_buffer_size || !vinfo.v_depth || !vinfo.v_baseaddr) {
++		return;
++	}
++	if (clear) {
++		gc_reset_screen();
++		gc_clear_screen(0, 0, 0, vinfo.v_rows, 2);
++	}
++	gc_enabled = TRUE;
++	disableConsoleOutput = FALSE;
++	console_mirror = true;
++}
++
++/*
++ * Runs draw() on the panel's pixels while the quiet console has them. false: a display driver has the panel now, or text is
++ * wanted there; nothing was drawn and nothing ever will be. The lock is the one kPEDisableScreen takes, so draw() must be short.
++ */
++bool vc_quiet_draw(void (*draw)(uint32_t *, uint32_t, uint32_t, uint32_t, void *), void *context);
++bool
++vc_quiet_draw(void (*draw)(uint32_t *pixels, uint32_t pitch, uint32_t width, uint32_t height, void *context), void *context)
++{
++	bool ours = false;
++
++	if (!gc_initialized) {
++		return false;
++	}
++	VCPUTC_LOCK_LOCK();
++	if (gc_enabled && vc_quiet == VC_QUIET_PICTURE && vinfo.v_depth == 32) {
++		draw((uint32_t *)vinfo.v_baseaddr, vinfo.v_rowbytes, vinfo.v_width, vinfo.v_height, context);
++		ours = true;
++	}
++	VCPUTC_LOCK_UNLOCK();
++	return ours;
++}
++
++/* No desktop came: the log is drawn from here on, below what is on the panel. true: it was hidden until now. */
++bool vc_quiet_end(void);
++bool
++vc_quiet_end(void)
++{
++	bool hidden = false;
++
++	if (!gc_initialized) {
++		return false;
++	}
++	VCPUTC_LOCK_LOCK();
++	if (gc_enabled && vc_quiet >= VC_QUIET_NO_TEXT) {
++		vc_quiet = VC_QUIET_PANIC;
++		hidden = true;
++	}
++	VCPUTC_LOCK_UNLOCK();
++	return hidden;
++}
++
+ void
+ vcputc_options(char c, __unused bool poll)
+ {
+ 	if (boot_progress_active()) { boot_progress_putc(c); return; }
+-	if (gc_initialized && gc_enabled) {
++	if (__improbable(vc_quiet != 0) && panic_active()) {
++		vc_panic_text();
++	}
++	if (gc_initialized && gc_enabled && vc_quiet < VC_QUIET_NO_TEXT) {
+ 		VCPUTC_LOCK_LOCK();
+ 		if (gc_enabled) {
+ 			gc_hide_cursor(gc_x, gc_y);
+@@ -3065,6 +3140,7 @@ void
+ vcattach(void)
+ {
+ 	vm_initialized = TRUE;
++	PE_parse_boot_argn("baldur-quiet", &vc_quiet, sizeof(vc_quiet));        /* nothing has been drawn before this */
+ 
+ #if defined(CONFIG_VC_PROGRESS_METER_SUPPORT)
+ 	const boot_args * bootargs  = (typeof(bootargs))PE_state.bootArgs;

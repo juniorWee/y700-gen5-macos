@@ -1,6 +1,6 @@
 #!/bin/bash
 # One reboot to the bootloader with the kernel log streamed to the Mac. usage: trace-reboot.sh TAG METHOD(adb|svc|fastbootd)
-L=~/Y700-macOS-lab; K=$L/logs/reboot-$1.kmsg
+L=$(cd "$(dirname "$0")/.." && pwd); mkdir -p $L/logs; K=$L/logs/reboot-$1.kmsg
 adb shell -n "su -c 'dmesg -n 8 2>/dev/null; dmesg -w'" > "$K" 2>&1 & S=$!
 sleep 4; old=$(adb shell -n cat /proc/sys/kernel/random/boot_id)
 echo "$(date +%T) reboot via $2"

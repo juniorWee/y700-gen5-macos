@@ -41,10 +41,13 @@ extern "C" void baldur_screen_idle(bool dark);
 extern "C" uint32_t baldur_panel_turn(void);            // package/BaldurGopDisplay/PanelTurn.cpp
 extern "C" void baldur_panel_turn_request(uint32_t turn, bool fromSensor);
 extern "C" void baldur_panel_turn_by_sensor(bool on);
+extern "C" void baldur_panel_hold_publish(IOService *service);     // PanelHold.cpp: portrait and landscape
+extern "C" bool baldur_panel_hold_told(OSDictionary *wishes);
 extern "C" bool baldur_panel_white(bool d65);            // PanelScan.cpp
 extern "C" bool baldur_audio_effect(uint32_t which);     // BaldurAudio.cpp
 extern "C" int32_t baldur_platform_battery_temp_deci(void) __attribute__((weak_import));   // far below zero: not known
 extern "C" void baldur_backlight_lit(bool on);          // from package/BaldurPlatform/BaldurScreen.cpp
+extern "C" bool baldur_platform_press(uint32_t ms) __attribute__((weak_import));     // BaldurButtons.cpp, for tests
 
 namespace {
 
@@ -136,7 +139,7 @@ const OSMetaClass *gAppleClass;
 bool gPosing;
 
 constexpr unsigned kTries = 4, kGiveUpAfter = 5;
-constexpr uint32_t kPauseMs = 16, kDarkPollMs = 2000;
+constexpr uint32_t kPauseMs = 16, kDarkPollMs = 2000, kFadeMs = 11;       // a step of a fade, beside the milliseconds the chip takes
 
 }  // namespace
 
@@ -161,6 +164,7 @@ private:
 
     void publishLevel(uint32_t code);
     void publishRange();
+    bool fade(uint32_t to, bool toDark, uint32_t *shown);
 };
 
 #if __has_feature(ptrauth_calls)
@@ -254,6 +258,7 @@ bool BaldurBacklight::start(IOService *provider)
     wanted = firstCode;
     publishRange();
     publishLevel(panel::clampCode(firstCode));
+    baldur_panel_hold_publish(this);
     registerService();
     return true;
 }
@@ -268,12 +273,15 @@ IOReturn BaldurBacklight::setProperties(OSObject *properties)
         baldur_screen_idle(dark->isTrue());
         return kIOReturnSuccess;
     }
+    if (baldur_panel_hold_told(dictionary)) return kIOReturnSuccess;
     if (OSBoolean *sensor = OSDynamicCast(OSBoolean, dictionary->getObject("BaldurTurnBySensor"))) {
         baldur_panel_turn_by_sensor(sensor->isTrue());
         return kIOReturnSuccess;
     }
     if (OSNumber *sound = OSDynamicCast(OSNumber, dictionary->getObject("BaldurSound"))) return baldur_audio_effect(sound->unsigned32BitValue()) ? kIOReturnSuccess : kIOReturnUnsupported;
     if (OSBoolean *white = OSDynamicCast(OSBoolean, dictionary->getObject("BaldurWhiteD65"))) return baldur_panel_white(white->isTrue()) ? kIOReturnSuccess : kIOReturnUnsupported;
+    if (OSNumber *press = OSDynamicCast(OSNumber, dictionary->getObject("BaldurPowerKey")))
+        return baldur_platform_press && baldur_platform_press(press->unsigned32BitValue()) ? kIOReturnSuccess : kIOReturnUnsupported;
     if (OSNumber *turn = OSDynamicCast(OSNumber, dictionary->getObject("BaldurTurn"))) {
         baldur_panel_turn_request(turn->unsigned32BitValue(), false);
         setProperty("BaldurTurn", baldur_panel_turn(), 32);
@@ -315,10 +323,29 @@ void BaldurBacklight::setLit(bool on)
     IOLockUnlock(lock);
 }
 
+// Step by step to the code `to`. false: the wish changed on the way (dark after all, or lit after all), or the chip did not take a step.
+bool BaldurBacklight::fade(uint32_t to, bool toDark, uint32_t *shown)
+{
+    while (*shown != to) {
+        {
+            Bus bus;
+            if (chip::setCode(bus, panel::fadeStep(*shown, to), shown)) return false;
+        }
+        IOSleep(kFadeMs);
+        IOLockLock(lock);
+        const bool changed = wantDark != toDark;
+        IOLockUnlock(lock);
+        if (changed) return false;
+    }
+    return true;
+}
+
 // The driver's own thread.
 void BaldurBacklight::serve()
 {
-    bool off = false;
+    uint32_t fades = 1;                                                 // baldur-fade=0: dark and lit at once
+    (void)PE_parse_boot_argn("baldur-fade", &fades, sizeof fades);
+    bool off = false, rising = false;                                   // rising: the brightness comes back by degrees
     uint32_t failures = 0, written = 0, shown = firstCode;
     bool dark = false, warm = true;
     while (failures < kGiveUpAfter) {
@@ -345,6 +372,14 @@ void BaldurBacklight::serve()
             if (looking && warm == before) continue;
         }
 
+        if (fades && wantOff && !off) {
+            rising = true;
+            (void)fade(panel::kMinCode, true, &shown);
+            IOLockLock(lock);
+            const bool stays = wantDark;
+            IOLockUnlock(lock);
+            if (!stays) continue;                                       // the wish for light is still pending
+        }
         if (wantOff != off) {
             int switched = 0;
             for (unsigned i = 0; i < kTries; ++i) {
@@ -366,6 +401,15 @@ void BaldurBacklight::serve()
         }
         if (off) continue;                                              // the newest brightness is written when it is on again
 
+        if (rising) {
+            rising = false;
+            if (!fade(code, false, &shown)) {
+                IOLockLock(lock);
+                const bool again = wantDark;
+                IOLockUnlock(lock);
+                if (again) continue;                                    // dark again before it was bright
+            }
+        }
         int result = 0;
         for (unsigned i = 0; i < kTries; ++i) {
             if (i) IOSleep(5);

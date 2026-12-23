@@ -1,0 +1,5 @@
+baldur-rotated.m: tb321fu-rotated of https://github.com/Nothing1024/y700-gen3-macos (LICENSE.y700-gen3-macos), adapted: the way through MonitorPanel,
+the check of its methods' types and the reading back are from there.
+Portrait.h and the following of the tablet: ours, after ideas of https://github.com/MiaM1ku/Y700-5th-Gen-macOS at c12fda3,
+xnu-kit/drivers/soc/sensors/Sm8750Rotate (Leo Zhang, BSD-2-Clause-Patent): a pause that grows after a turn that did not happen, a choice made by
+hand that holds until the tablet is turned to another edge, black while WindowServer turns, the display's mode looked at afterwards. No code copied.

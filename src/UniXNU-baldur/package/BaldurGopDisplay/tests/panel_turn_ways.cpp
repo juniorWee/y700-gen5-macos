@@ -5,6 +5,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <atomic>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstring>
 #include <map>
@@ -41,6 +42,22 @@ static bool said(const char *what) { const std::lock_guard<std::mutex> hold(gLog
 extern "C" void flush_dcache64(uint64_t, unsigned, int) {}
 extern "C" unsigned native_legacy_refresh_hz(void) { return 165; }
 extern "C" bool baldur_screen_lit(void) { return true; }
+static uint32_t gPaced, gPacedApart;
+extern "C" void baldur_pace_picture(uint64_t swapped, uint64_t shown, bool apart) { CHECK(shown >= swapped); ++gPaced, gPacedApart += apart; }
+
+// ---- the display's work loop, as far as baldur-turn-async needs it: what ends a picture waits for whoever is on it ----
+static std::mutex gLoop;
+static std::condition_variable gLoopFree;
+static OSObject gDisplay, gFrom, gTo;
+static const void *gEndedRequest;
+static bool gEndedDrawn;
+static void ended(OSObject *display, const void *request, bool drawn)
+{
+    const std::lock_guard<std::mutex> hold(gLoop);
+    CHECK(display == &gDisplay && request && !gEndedRequest && gDisplay.held == 2 && gFrom.held == 2 && gTo.held == 2);
+    gEndedRequest = request, gEndedDrawn = drawn;
+    gLoopFree.notify_all();
+}
 
 // ---- the panel ----
 constexpr uint32_t kW = 640, kH = 400, kStride = kH * 4;            // of the picture; the panel's lines are exactly as long as it is high
@@ -174,7 +191,17 @@ struct World {
         if (!canvas) for (int i = 0; i < 3; ++i) baldur_panel_turn_ahead(request, swapped, s.data(), 0, kW * 4, kW, kH, true, false);
         if (abandon) return;
         while (mach_absolute_time() < gDrawnAt) usleep(50);
-        CHECK(baldur_panel_turn_copy(gBuffers[0], kStride * kW, kStride, s.data(), kW * kH * 4, kW * 4, kW, kH, !canvas));
+        std::unique_lock<std::mutex> loop(gLoop);
+        gEndedRequest = nullptr;
+        while (gFrom.held != 1 || gTo.held != 1 || gDisplay.held != 1) loop.unlock(), usleep(10), loop.lock();       // of the picture before
+        if (!canvas && baldur_panel_turn_later(ended, &gDisplay, request, &gTo, gBuffers[0], kStride * kW, kStride, &gFrom, s.data(), kW * kH * 4, kW * 4, kW, kH)) {
+            CHECK(gAsync == 2 || !baldur_panel_turn_later(ended, &gDisplay, request, &gTo, gBuffers[0], kStride * kW, kStride, &gFrom, s.data(), kW * kH * 4, kW * 4, kW, kH) ||
+                  !"two at a time");
+            gLoopFree.wait(loop, [] { return gEndedRequest != nullptr; });
+            CHECK(gEndedRequest == request && gEndedDrawn);
+        } else {
+            CHECK(baldur_panel_turn_copy(gBuffers[0], kStride * kW, kStride, s.data(), kW * kH * 4, kW * 4, kW, kH, !canvas));
+        }
         check(s);
     }
 };
@@ -198,6 +225,11 @@ static void turning(World &w)
 static const Scenario kScenarios[] = {
     {"as today", {}, Good, [](World &w) { many(w); CHECK(!gGpuJobs && !gKnown && !gCount.compared); }},
     {"turned over while drawing", {}, Good, turning},
+    {"a thread of its own", {{"baldur-turn-async", 1}}, Good, [](World &w) { many(w); CHECK(gPacedApart > 370 && gPaced > gPacedApart && !gGpuJobs); }},
+    {"a thread of its own, turned over", {{"baldur-turn-async", 1}}, Good, [](World &w) { turning(w); CHECK(gPacedApart > 370); }},
+    {"a thread of its own, now and then", {{"baldur-turn-async", 2}}, Good, [](World &w) { many(w), many(w); CHECK(gPacedApart == 512); }},
+    {"a thread of its own, changed tiles", {{"baldur-turn-async", 1}, {"baldur-turn-diff", 1}}, Good, [](World &w) { turning(w); CHECK(!gWrong && gCount.compared); }},
+    {"a thread of its own, GPU ahead", {{"baldur-turn-async", 1}, {"baldur-gpu-turn", 2}}, Good, [](World &w) { turning(w); CHECK(gGpuPictures > 200 && !gGpuOff); }},
     {"changed tiles", {{"baldur-turn-diff", 1}}, Good, [](World &w) { many(w); CHECK(!gWrong && gCount.compared > 20000 && gCount.written < gCount.compared); }},
     {"changed tiles, turned over", {{"baldur-turn-diff", 1}}, Good, [](World &w) { turning(w); CHECK(!gWrong); }},
     {"changed tiles, one buffer", {{"baldur-turn-diff", 1}}, Good, [](World &w) { gFlipping = false; many(w); CHECK(!gCount.compared); }},

@@ -36,11 +36,13 @@ extern const uint32_t baldur_touch_fw_len;
 #include "TouchNative.h"
 #include "PenReport.h"
 #include "../BaldurGopDisplay/PanelTurn.h"
+#include "../BaldurGopDisplay/PanelHold.h"
 
 extern "C" bool baldur_screen_touch(void) __attribute__((weak_import)), baldur_screen_lit(void) __attribute__((weak_import));   // package/BaldurPlatform/BaldurScreen.cpp
 extern "C" void iceland_gpu_input_boost(uint32_t ms) __attribute__((weak_import));   // the GPU driver's
 extern "C" void baldur_scan_touched(uint32_t kind) __attribute__((weak_import));
 extern "C" void baldur_idle_touched(void) __attribute__((weak_import));   // package/BaldurIdle: no slow wake-ups for a while
+extern "C" void baldur_light_touched(void) __attribute__((weak_import));   // package/BaldurSensors: a hand over the sensor is not the evening
 extern "C" void baldur_scan_wake(void) __attribute__((weak_import));   // the display driver's: the full refresh rate again
 extern "C" uint32_t baldur_panel_turn(void);   // the display driver's: a landscape display on the upright panel
 
@@ -282,6 +284,8 @@ void quit(const char *why)
     (void)thread_terminate(current_thread());
 }
 
+uint64_t gTestTap;           // x | y << 16 | milliseconds << 32; 0: none
+
 void worker(void *, wait_result_t)
 {
     IOSleep(3000);   // the display and HID families first
@@ -340,6 +344,8 @@ void worker(void *, wait_result_t)
     screenCfg.primaryUsage = pianotouch::kUsageTouchScreen;
     // The display driver turns every frame for the upright panel: touches are turned back before macOS sees them.
     uint32_t turn = baldur_panel_turn();
+    // What macOS turns the desktop by on top (PanelHold.h). BackBoard does that for the touch screen; the pointer and the pen have to be turned here.
+    uint32_t desktop = baldur_panel_desktop();
     const int32_t deskW = turn ? kPanelH : kPanelW, deskH = turn ? kPanelW : kPanelH;
     static constexpr pianotouch::ScreenDescriptor kUpright = pianotouch::kScreenDescriptor, kLandscape = pianotouch::kScreenDescriptorLandscape;
     screenCfg.reportDescriptor = turn ? kLandscape.bytes : kUpright.bytes;
@@ -398,7 +404,8 @@ void worker(void *, wait_result_t)
     auto send = [&](const pianotouch::GestureOut &out) {
         for (unsigned r = 0; r < out.n; ++r) {
             uint8_t bytes[pianotouch::kMaxReportBytes] = {};
-            if (pianotouch::pointerReport(out.r[r], deskW, deskH, false, bytes) != pianotouch::kPointerBytes) continue;
+            const bool upright = desktop % 180 == 90;
+            if (pianotouch::pointerReport(out.r[r], upright ? deskH : deskW, upright ? deskW : deskH, false, bytes) != pianotouch::kPointerBytes) continue;
             memcpy(report->getBytesNoCopy(), bytes, pianotouch::kPointerBytes);
             const IOReturn rc = baldur_hid_handle_report(hid, report, 0, 0);
             if (rc != kIOReturnSuccess && ++reportErrors <= 5u) IOLog("BALDUR Touch: report error %#x\n", rc);
@@ -439,7 +446,7 @@ void worker(void *, wait_result_t)
     };
     auto penLeaves = [&](uint64_t ms) {
         baldur_pen::Reports out;
-        pen.leave(ms, turn, out);
+        pen.leave(ms, baldur_hold::shown(turn, desktop), out);
         sendPen(out);
     };
     IOLog("BALDUR Touch: ready (%s, irq=%u)\n", direct ? "direct touch" : "pointer", rd32(gT->irqPin.va, 4) & 1u);
@@ -464,10 +471,11 @@ void worker(void *, wait_result_t)
             lost = errRun = 0;
             continue;
         }
-        if (const uint32_t held = baldur_panel_turn(); held != turn) {   // the tablet was turned round
+        if (const uint32_t held = baldur_panel_turn(), mac = baldur_panel_desktop(); held != turn || mac != desktop) {   // the tablet was turned round
             if (down) release();
             penLeaves(now);
             turn = held;
+            desktop = mac;
         }
         bool good = !rc && !lost;
         if (good && useSum) {
@@ -488,7 +496,7 @@ void worker(void *, wait_result_t)
             if (down && now - lastGoodMs > 100u) release();
             if (gPen) {
                 baldur_pen::Reports out;
-                pen.quiet(now, turn, false, out);
+                pen.quiet(now, baldur_hold::shown(turn, desktop), false, out);
                 sendPen(out);
             }
             IOSleep(4);
@@ -498,7 +506,7 @@ void worker(void *, wait_result_t)
         if (gPen) {
             baldur_pen::Reports out;
             const bool lit = !baldur_screen_lit || baldur_screen_lit();
-            pen.feed(raw + baldur_pen::kAt, now, turn, lit, out);
+            pen.feed(raw + baldur_pen::kAt, now, baldur_hold::shown(turn, desktop), lit, out);
             if (!lit && pen.pressed && penDevice && baldur_screen_touch) (void)baldur_screen_touch();     // lights the screen as a finger does
             if (penDevice && out.count) {
                 if (baldur_scan_wake) baldur_scan_wake();
@@ -520,6 +528,13 @@ void worker(void *, wait_result_t)
             baldur_turn::point(turn, kPanelW, kPanelH, x, y);
             contacts[n++] = {f.id, false, x, y, ++slotFrames[f.id]};
         }
+        // A tap nobody made, to measure what macOS does with it (baldur_touch_test); a real finger ends it.
+        static uint64_t testUntil = 0;
+        static int32_t testX = 0, testY = 0;
+        if (const uint64_t tap = __atomic_exchange_n(&gTestTap, 0ull, __ATOMIC_ACQ_REL))
+            testX = int32_t(tap & 0xffff), testY = int32_t((tap >> 16) & 0xffff), testUntil = now + (tap >> 32);
+        if (n || now >= testUntil) testUntil = 0;
+        else if (testX < deskW && testY < deskH) seen[1] = true, contacts[n++] = {1, false, testX, testY, ++slotFrames[1]};
         for (unsigned i = 0; i <= NVT_MAX_FINGERS; ++i)
             if (!seen[i]) slotFrames[i] = 0;
         // The hand that holds the pen: its touches count neither while the pen is near nor afterwards, until all of them are up.
@@ -541,6 +556,7 @@ void worker(void *, wait_result_t)
         // Everything the next picture needs wakes up while macOS is still being told: the panel's full rate, the GPU's clock and memory.
         if (n && baldur_scan_wake) baldur_scan_wake();
         if (n && baldur_idle_touched) baldur_idle_touched();
+        if (n && baldur_light_touched) baldur_light_touched();
         static uint32_t boost = 1, turns = 0;                       // baldur-boost: 0 never, 1 always, 2 every other touch, to compare
         static bool asked = false;
         if (!asked) asked = true, (void)PE_parse_boot_argn("baldur-boost", &boost, sizeof boost);
@@ -604,6 +620,7 @@ void worker(void *, wait_result_t)
             lastTouchMs = now;
         } else if (n || down) {
             pianotouch::GestureOut out;
+            for (unsigned i = 0; i < n; ++i) baldur_hold::point(desktop, deskW, deskH, contacts[i].x, contacts[i].y);
             pianotouch::gestureUpdate(gesture, contacts, n, now, out);
             send(out);
             lastTouchMs = now;
@@ -614,6 +631,15 @@ void worker(void *, wait_result_t)
 }
 
 }  // namespace
+
+// A finger that goes down at this place of macOS's picture, in pixels, and up again. For the one who measures (PanelPace.cpp): only with
+// baldur-pace=1 is there anybody who calls it. False: the last one has not begun yet.
+extern "C" bool baldur_touch_test(uint32_t x, uint32_t y, uint32_t ms)
+{
+    uint64_t none = 0;
+    if (x > 0xffff || y > 0xffff || !ms || ms > 5000 || !__atomic_load_n(&gStarted, __ATOMIC_ACQUIRE)) return false;
+    return __atomic_compare_exchange_n(&gTestTap, &none, uint64_t(ms) << 32 | y << 16 | x, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
 
 extern "C" void baldur_touch_start(void)
 {

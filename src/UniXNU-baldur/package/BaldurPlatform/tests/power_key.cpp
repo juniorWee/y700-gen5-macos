@@ -37,5 +37,16 @@ int main()
     Run e;                                      // a tap does not cut a real press short
     e.hold(true, 200), e.key.tap(e.now), e.hold(true, 200), e.hold(false, 100);
     CHECK(e.shorts == 1 && e.reportedMs == 0);
+    Run f;                                      // a longer report (baldur-power-report): loginwindow's 1.5 s are over although released at once
+    f.key.reportMs = 1700;
+    f.hold(true, 940), f.hold(false, 2500);
+    CHECK(f.longs == 1 && f.shorts == 0 && f.reportedMs >= 1700 && f.reportedMs <= 1740 && !f.key.busy());
+    f.hold(true, 300), f.hold(false, 100);      // and a short press afterwards is one again
+    CHECK(f.longs == 1 && f.shorts == 1 && !f.key.busy());
+    Run g;                                      // held while the long one is still reported: one press, not two
+    g.key.reportMs = 1700;
+    g.hold(true, 940), g.hold(false, 300), g.hold(true, 300), g.hold(false, 2000);
+    CHECK(g.longs == 1 && g.shorts == 0 && !g.key.busy());
+    CHECK(kLongPressMs + 350 >= 1100 && kLongPressMs + 350 <= 1300 && kReportMs > 350);      // loginwindow's own 0.35 s on top
     std::puts("all passed");
 }

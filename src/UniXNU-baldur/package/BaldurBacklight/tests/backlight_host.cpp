@@ -10,6 +10,7 @@
 #include "../PanelCurve.h"
 
 using namespace baldur_aw99706;
+namespace panel = baldur_panel;
 
 // The slave side of the bus. A line that nobody pulls down any more reads high only after "sdaRise" or "sclRise" microseconds.
 struct Model {
@@ -151,6 +152,13 @@ static void curve()
 
 int main()
 {
+    // Fades: they end, never turn back, and take 11 to 25 steps over the whole range.
+    for (uint32_t high : {panel::kMinCode + 1, 200u, 1000u, panel::kWarmCode, panel::kMaxCode}) {
+        unsigned down = 0, up = 0;
+        for (uint32_t c = high, n; c != panel::kMinCode; c = n, ++down) n = panel::fadeStep(c, panel::kMinCode), assert(n < c && n >= panel::kMinCode);
+        for (uint32_t c = panel::kMinCode, n; c != high; c = n, ++up) n = panel::fadeStep(c, high), assert(n > c && n <= high);
+        assert(high < panel::kWarmCode || (down >= 11 && down <= 25 && up >= 11 && up <= 25));
+    }
     curve();
     {
         Model m;

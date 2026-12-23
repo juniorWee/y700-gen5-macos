@@ -3,6 +3,8 @@
 //   baldur-light=0   nothing (default): the hub is not even asked for the sensor
 //   baldur-light=1   look only: the log tells the light, nobody else hears of it
 //   baldur-light=2   macOS gets a built-in light sensor, once the first value is there: its settings show "Automatically adjust brightness"
+//                    baldur-light-calm=<percent>: how far the light has to move, and to stay there for a while, before macOS hears of it (40;
+//                    0: every value, as it comes). Every change is a fade in which each refresh costs a whole picture: class Calm
 //   baldur-light=3   instead of that a loop of our own sets the brightness; "BaldurAutoBrightness" 0/1 on the service BaldurLight switches it
 // For level 2 an object of Apple's own class IOHIDEventService is made at run time, as BaldurTouch does for IOHIDDevice: the class is not in
 // any kext we can link, its table is taken from the running one and two entries are replaced. What CoreBrightness wants to see on it is from
@@ -58,8 +60,11 @@ bool gTried, gMissing;
 uint32_t gWaited;
 char gUuid[37];                                                     // of the built-in display; empty: not known
 uint32_t gSamples, gTold, gLines, gNoted;
+uint32_t gCalmPercent = 40, gTouched, gChanges;
 [[clang::require_constant_initialization]] Teller gTeller;          // not set again by the late initialiser
+[[clang::require_constant_initialization]] Calm gCalm;
 [[clang::require_constant_initialization]] Loop gLoop;
+uint32_t gGiven = kNoLight;                                         // lux macOS has; read by other threads
 
 struct Sensor {uint8_t bytes[BALDUR_LIGHT_INSTANCE_SIZE];};
 const OSMetaClass *gSensorClass;
@@ -102,7 +107,7 @@ OSObject *makeEvent(uint32_t lux)
 const OSMetaClass *sensorMetaClass(const void *) {return gSensorClass;}
 OSObject *sensorCopyEvent(void *, uint32_t type, OSObject *, IOOptionBits)      // asked when the display wakes
 {
-    const uint32_t lux = __atomic_load_n(&gLight, __ATOMIC_ACQUIRE);
+    const uint32_t given = __atomic_load_n(&gGiven, __ATOMIC_ACQUIRE), lux = given != kNoLight ? given : __atomic_load_n(&gLight, __ATOMIC_ACQUIRE);
     return type == kEventType && lux != kNoLight ? makeEvent(lux) : nullptr;
 }
 OSObject *sensorCopyMatchingEvent(void *self, OSDictionary *wanted)
@@ -271,6 +276,7 @@ void tell(uint32_t lux)
     appleSlot<void (*)(void *, OSObject *, IOOptionBits)>(BALDUR_LIGHT_SLOT_DISPATCH)(gSensor, event, 0);
     event->release();
     if (++gTold == 1) BL_LOG("macOS was told %u lux", lux);
+    if (__atomic_exchange_n(&gGiven, lux, __ATOMIC_ACQ_REL) != lux && gChanges++ % 50 == 49) BL_LOG("%u changes told, of %u values", gChanges, gSamples);
 }
 
 // ---- our own loop ----
@@ -338,7 +344,14 @@ extern "C" uint32_t baldur_light_level(void)
 {
     uint32_t level = 0;
     gLevel = PE_parse_boot_argn("baldur-light", &level, sizeof level) && level <= 3 ? level : 0;
+    uint32_t calm = 0;
+    if (gLevel == 2 && PE_parse_boot_argn("baldur-light-calm", &calm, sizeof calm)) gCalmPercent = calm <= 90 ? calm : 90;
     return gLevel;
+}
+
+extern "C" void baldur_light_touched(void)                         // BaldurTouch.cpp: a finger is on the glass
+{
+    __atomic_store_n(&gTouched, 1u, __ATOMIC_RELEASE);
 }
 
 extern "C" void baldur_light_sample(int32_t millilux)
@@ -357,7 +370,9 @@ extern "C" uint32_t baldur_light_tick(uint64_t ms, bool on)
     constexpr uint32_t kRest = 500, kRamp = 30;
     if (!on) {                                                      // the screen is dark, the stream ends: what it said is no longer true
         __atomic_store_n(&gLight, kNoLight, __ATOMIC_RELEASE);
+        __atomic_store_n(&gGiven, kNoLight, __ATOMIC_RELEASE);
         gTeller.forget();
+        gCalm.forget();
         gLoop.pause();
         return kRest;
     }
@@ -368,6 +383,9 @@ extern "C" uint32_t baldur_light_tick(uint64_t ms, bool on)
         gTried = true;
         publish(gLevel);
     }
-    if (gSensor && gTeller.due(lux, ms)) tell(lux);
+    if (gSensor) {
+        const uint32_t calm = gCalm.step(lux, ms, gCalmPercent, __atomic_exchange_n(&gTouched, 0u, __ATOMIC_ACQ_REL) != 0);
+        if (gTeller.due(calm, ms)) tell(calm);
+    }
     return gLevel == 3 && gNub && follow(lux, ms) ? kRamp : kRest;
 }

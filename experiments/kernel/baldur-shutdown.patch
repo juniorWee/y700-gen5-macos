@@ -1,0 +1,37 @@
+baldur: restart and power-off, optional companion of package/BaldurPlatform (BaldurPowerOff.cpp).
+
+reboot_kernel() tells the power driver at its start whether this is a power-off or a restart. Without it the driver learns that
+only when the devices are being stopped, and finishes a power-off that hangs before that point as a restart.
+The wait for IOKit to become quiet before the unmount is 5 s instead of 30 s.
+
+The call is a weak import: libBaldurPlatform.a has to be in the image, or the kernel does not link.
+
+diff --git a/bsd/kern/kern_shutdown.c b/bsd/kern/kern_shutdown.c
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -197,6 +197,12 @@
+ 			goto force_reboot;
+ 		}
+ 		return EBUSY;
++	}
++
++	/* baldur: the power driver learns at once which of the two this is (package/BaldurPlatform/BaldurPowerOff.cpp). */
++	extern void baldur_platform_shutdown_begin(int halt) __attribute__((weak_import));
++	if (&baldur_platform_shutdown_begin) {
++		baldur_platform_shutdown_begin((howto & (RB_HALT | RB_UPSDELAY)) != 0);
+ 	}
+ 
+ 	lck_mtx_lock(&vm_swap_data_lock);
+diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -1058,7 +1058,8 @@
+ #if defined(XNU_TARGET_OS_OSX)
+ 		uint64_t nano, millis;
+ 		startTime = mach_absolute_time();
+-		IOService::getPlatform()->waitQuiet(30 * NSEC_PER_SEC);
++		/* baldur: 30 s in Apple's kernel; a driver of ours that never finishes starting must not hold a restart that long. */
++		IOService::getPlatform()->waitQuiet(5 * NSEC_PER_SEC);
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - startTime, &nano);
+ 		millis = nano / NSEC_PER_MSEC;
+ 		if (gHaltTimeMaxLog && (millis >= gHaltTimeMaxLog)) {

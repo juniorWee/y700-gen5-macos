@@ -283,6 +283,16 @@ static void lightUse()
     CHECK(t.due(10, 5000) && !t.due(10, 5100) && !t.due(11, 5099) && t.due(11, 5100) && !t.due(11, 7099) && t.due(11, 7100));
     t.forget();
     CHECK(t.due(11, 7101));
+    Calm c;
+    CHECK(c.step(300, 1000, 25, false) == 300 && c.step(378, 2000, 25, false) == 300 && c.step(378, 9000, 25, false) == 300);   // 75 and 3 more
+    CHECK(c.step(379, 9100, 25, false) == 300 && c.step(379, 10599, 25, false) == 300 && c.step(400, 10600, 25, false) == 400); // brighter: 1.5 s
+    CHECK(c.step(200, 11000, 25, false) == 400 && c.step(600, 13900, 25, false) == 400 && c.step(200, 14000, 25, false) == 400 && // to and fro
+          c.step(200, 16999, 25, false) == 400 && c.step(200, 17000, 25, false) == 200);                                        // darker: 3 s
+    for (uint64_t at = 20000; at < 40000; at += 100) CHECK(c.step(20, at, 25, true) == 200);                                     // fingers
+    for (uint64_t at = 40000; at < 42900; at += 100) CHECK(c.step(20, at, 25, true) == 200);                                     // not for ever
+    CHECK(c.step(20, 43000, 25, true) == 20 && c.step(21, 43001, 0, true) == 21 && c.step(0, 43002, 0, true) == 0);
+    c.forget();
+    CHECK(c.step(5000, 43003, 25, true) == 5000);
     CHECK(curve(0) == 8000 && curve(10) == 19000 && curve(100) == 100000 && curve(999999) == 552000);
     for (uint32_t i = 1; i < 6000; ++i) CHECK(curve(i) >= curve(i - 1));
 

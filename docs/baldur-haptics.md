@@ -1,6 +1,6 @@
 # baldur-haptics: a click under the finger (Y700 Gen 5)
 
-Status 2026-12-23: written, compiled, tested against a model on the Mac. **Never run on the tablet.** No other macOS port has this yet as far as
+Status 2026-12-23: **works on the tablet** (level 2): both motors click for the keys of the on-screen keyboard. No other macOS port has this yet as far as
 we know; UniXNU-wuji has an iPadOS driver for the same chips.
 
     touch -> BaldurTouch -> HID report -> baldur-osk (0.03 to 0.04 ms, measured in tests 28 to 30) -> "BaldurClick" -> BaldurHaptics -> 2 x AW86937

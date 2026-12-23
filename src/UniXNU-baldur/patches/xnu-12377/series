@@ -51,3 +51,9 @@
 # Electron and Chromium programs start (VS Code).
 0124-user-va-16k-alignment.patch
 0125-volfs-union-fallback.patch
+# The start of WindowServer waits for the display driver, else macOS sometimes draws on a virtual display (test 44).
+0126-baldur-windowserver-waits-for-display.patch
+# The start without text on the panel, and a panic's text after the desktop has it (boot argument baldur-quiet, off).
+0127-baldur-quiet-console.patch
+# A system sleep that switches nothing off, for package/BaldurIdle (boot argument baldur-sleep, off).
+0130-baldur-s2idle.patch

@@ -5,6 +5,7 @@ done=/private/var/db/.baldur-desktop-tuned-1
 reports=/private/var/db/.baldur-old-reports-2
 power=/private/var/db/.baldur-power-2
 apps=/private/var/db/.baldur-no-relaunch-1
+powerkey=/private/var/db/.baldur-power-key-1
 user=$(/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null) || exit 0
 uid=$(/usr/bin/id -u "$user") || exit 0
 # From onepluspad-2pro-macos image/disabled-jobs: jobs that respawn or download models this hardware cannot use.
@@ -17,13 +18,17 @@ done
 /bin/launchctl disable "gui/$uid/com.apple.DiagnosticsReporter"
 # The template keeps the display on with "caffeinate -d -i -s", which would also hide from Y700.app whether a film keeps it on. Y700.app turns
 # the panel dark when nobody is there; macOS's own display sleep and its screen saver stay off, because both lock the screen and there is no
-# keyboard to type the password on. The system does not sleep: this board cannot wake from that yet.
+# keyboard to type the password on. The system does not sleep, unless the image was started with baldur-sleep=2 or 3: without it the board
+# cannot wake from that. When it sleeps is then up to the kernel (baldur-sleep-dark) or the menu; macOS's own idle timer stays off.
 for plist in $(/usr/bin/grep -l caffeinate /Library/LaunchDaemons/*.plist /Library/LaunchAgents/*.plist 2>/dev/null); do
     label=$(/usr/libexec/PlistBuddy -c 'Print :Label' "$plist" 2>/dev/null) || continue
     /bin/launchctl disable "system/$label"
     /bin/launchctl bootout "system/$label" 2>/dev/null
 done
-/usr/bin/pmset -a sleep 0 disablesleep 1 >/dev/null 2>&1
+case $(/usr/sbin/ioreg -p IODeviceTree -n chosen -r -d 1 -w 0 2>/dev/null) in
+    *baldur-sleep=[23]*) /usr/bin/pmset -a sleep 0 disablesleep 0 hibernatemode 0 standby 0 powernap 0 >/dev/null 2>&1 ;;
+    *) /usr/bin/pmset -a sleep 0 disablesleep 1 >/dev/null 2>&1 ;;
+esac
 if [ ! -e "$power" ]; then
     /usr/bin/pmset -a displaysleep 0 lowpowermode 0 >/dev/null 2>&1
     /usr/bin/sudo -H -u "$user" /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0
@@ -58,6 +63,16 @@ if [ ! -e "$apps" ]; then
 fi
 if [ "$(as /usr/bin/defaults read com.apple.loginwindow TALLogoutSavesState 2>/dev/null)" != 1 ]; then
     as /usr/bin/defaults -currentHost delete com.apple.loginwindow TALAppsToRelaunchAtLogin 2>/dev/null
+    # UniXNU's own helper keeps a second list and opened Messages and Notes at every login (test 47).
+    /bin/launchctl disable "gui/$uid/org.unixnu.session-restorer"
+else
+    /bin/launchctl enable "gui/$uid/org.unixnu.session-restorer"
+fi
+# A long press of the power key opens macOS's window with Restart, Sleep and Shut Down after a second and a quarter (loginwindow reads this at
+# every press; package/BaldurPlatform/PowerKey.h). With yes, as on Apple's laptops, it would put the tablet to sleep, which cannot wake from that.
+if [ ! -e "$powerkey" ]; then
+    /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow PowerButtonSleepsSystem -bool false &&
+        as /usr/bin/defaults write com.apple.loginwindow PowerButtonSleepsSystem -bool false && /usr/bin/touch "$powerkey"
 fi
 [ -e "$done" ] && exit 0
 as /usr/bin/defaults write com.apple.CrashReporter DialogType none

@@ -32,7 +32,7 @@ echo "zone $(getprop persist.sys.timezone)"
 
 
 def main() -> None:
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get("BALDUR_CLOCK_DIR") or Path.home() / "Y700-macOS-lab/local/clock")
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get("BALDUR_CLOCK_DIR") or Path(__file__).resolve().parents[4] / "local/clock")
     before = time.time()
     run = subprocess.run(["adb", "shell", "su -c sh"], input=SCRIPT, text=True, capture_output=True, timeout=60)
     rows = [line.split() for line in run.stdout.splitlines()]

@@ -72,7 +72,7 @@ def board(out: Path):
          'baldur-boot-args = "baldur-gpu=2 iceland-gpu-perf=14 iceland-gpu-dcvs-min=5 iceland-gpu-dcvs-max=18 baldur-clock=2 baldur-backlight=2 baldur-battery=2 '
          'baldur-buttons=2 baldur-poweroff=2 baldur-syscfg=2 baldur-thermal=2 baldur-usb=2 baldur-bt=2 vmm-hide=adid,akd,corebrightnessd,apsd,identityservicesd,'
          'imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,bluetoothd,BlueTool,AppleIDSettings,accountsd,appleaccountd,cdpd '
-         'baldur-wifi=2 baldur-awdl=1 awdl=1 baldur-audio=2 baldur-sensors=2 baldur-dp=2 baldur-haptics=2 baldur-charge=2 baldur-sd=1 baldur-light=1 baldur-video=2 baldur-mic=2 baldur-gpurecover=2 baldur-drivers=8 baldur-drivers-gap=2 baldur-camera=2 baldur-shots=0"')
+         'baldur-wifi=2 baldur-awdl=1 awdl=1 baldur-audio=2 baldur-sensors=2 baldur-dp=2 baldur-haptics=2 baldur-charge=2 baldur-sd=1 baldur-light=2 baldur-portrait=1 baldur-video=2 baldur-mic=2 baldur-gpurecover=2 baldur-drivers=8 baldur-drivers-gap=2 baldur-camera=2 baldur-shots=0"')
 
 
 def upstream_patch(repo: Path, target: Path, base: str, leave_out=()):
@@ -154,6 +154,13 @@ def main():
         path.write_text(''.join(line for line in path.read_text().splitlines(True) if '127.0.0.1:7890' not in line))
     for path in (LAB / 'patches/nm').glob('*.patch'):
         copy(path, out / 'patches/nm' / path.name)
+    # Written, but in no image: for people who want to go on from there.
+    drivers = LAB / 'work/drivers'
+    copy(drivers / 'platform/0114-baldur-shutdown.patch', out / 'experiments/kernel/baldur-shutdown.patch')
+    copy(drivers / 'usb/iokit-usb-ports-stay-on.patch', out / 'experiments/kernel/iokit-usb-ports-stay-on.patch')
+    tree(drivers / 'platform/host', out / 'experiments/platform-tests', ['work/drivers/platform/host/build/'])
+    edit(out / 'experiments/platform-tests/run.sh', re.escape('$H/../../../../src'), '$H/../../src')
+    tree(drivers / 'sleep/public', out / 'experiments/sleep-test')
     # PinnedExtentsTable.h says where the macOS file lies on ONE tablet's flash: with another tablet's table the driver would write into foreign data.
     upstream_patch(LAB / 'src/ShengUfs', out / 'patches/ShengUfs.patch', 'https://github.com/UniXNU/ShengUfs', {'PinnedExtentsTable.h'})
     check(out)

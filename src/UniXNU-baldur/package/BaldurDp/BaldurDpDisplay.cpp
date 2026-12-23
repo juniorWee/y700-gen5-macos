@@ -135,7 +135,7 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
     IOTimerEventSource *vsync;
     uint64_t interval, nextVsync, swapTime;
     SwapInfo infos[kInfos];
-    unsigned infoRead, infoWrite, refused;
+    unsigned infoRead, infoWrite, refused, lost;
     uint32_t remap;
     IOService *monitor;                                             // the IODisplay below this one, with the EDID
 
@@ -143,7 +143,7 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
     Job job;
     bool waiting, copying;                                          // a job waits; the thread has one
     View view[kViews];                                              // copy thread only
-    uint32_t viewClock, drawInto, frames, late;
+    uint32_t viewClock, drawInto, frames, late, failed;
 
     // ---- the family's calls ------------------------------------------------------------------------------------------------------------
 public:
@@ -274,7 +274,9 @@ public:
         return value;
     }
     // The surface and rectangles of a request as a job without the request; false: not something this display shows.
-    bool describe(const OriginalLegacySwapRequest *r, Job &j)
+    // submitted: the layer masks still say what the window server asked for. Between validateSwap and kickSwapQueue the family marks every layer
+    // whose surface is ready in the second mask (26C5035r, 0xfffffe000ac2b640), so a queued request is not asked about its masks again.
+    bool describe(const OriginalLegacySwapRequest *r, Job &j, bool submitted)
     {
         const uint8_t *bytes = reinterpret_cast<const uint8_t *>(r);
         OSObject *surface[4];
@@ -284,8 +286,8 @@ public:
         j.request = r;
         getDisplayDimensions(&j.width, &j.height);
         if (!j.width || !j.height || surface[1] || surface[2] || surface[3]) return false;
-        if (!surface[0]) return j.dark = native_legacy_blank_state(m0, m1, m2);
-        if (!surface[0]->metaCast("IOSurface") || !native_legacy_single_layer_state(m0, m1, m2)) return false;
+        if (!surface[0]) return j.dark = !submitted || native_legacy_blank_state(m0, m1, m2);
+        if (!surface[0]->metaCast("IOSurface") || (submitted && !native_legacy_single_layer_state(m0, m1, m2))) return false;
         memcpy(j.source, bytes + kRequestRect0, 16);
         memcpy(j.target, bytes + kRequestRect1, 16);
         const uint64_t w = native_legacy_surface_width(surface[0]), h = native_legacy_surface_height(surface[0]);
@@ -306,7 +308,7 @@ public:
         Job j;
         if (!r) return false;
         forget(r);
-        if (!describe(r, j)) {
+        if (!describe(r, j, true)) {
             OSObject *surface = nullptr;
             memcpy(&surface, reinterpret_cast<const uint8_t *>(r) + kRequestSurfaces, sizeof surface);
             if (refused++ < 6)
@@ -343,7 +345,10 @@ public:
         const OriginalLegacySwapRequest *r = flying ? nullptr : pendingSwapRequest();
         Job j;
         if (!r) return;
-        if (!isChecked(r) || !describe(r, j)) {
+        if (!isChecked(r) || !describe(r, j, false)) {
+            if (lost++ < 6)
+                say("a queued picture is not shown: %s, masks %x %x %x", isChecked(r) ? "not understood any more" : "never checked", word(r, kRequestMasks), word(r, kRequestMasks + 4),
+                    word(r, kRequestMasks + 8));
             again = retire(r, 0);
             return;
         }
@@ -402,9 +407,11 @@ public:
             self->copying = true;
             IOLockUnlock(self->lock);
             uint64_t shownAt = 0;
-            const bool there = self->plugged && j.request && baldur_dp_frame(1);
-            if (there) shownAt = self->present(j);
+            const bool there = self->plugged && j.request;
+            const char *why = "there is no memory for it";
+            if (there && baldur_dp_frame(1)) shownAt = self->present(j, why);
             else IOSleep(16);                                       // nothing plugged in: at an even pace, or the window server spins
+            if (there && !shownAt && self->plugged && self->failed++ < 6) say("a picture is not shown: %s", why);
             if (!self->plugged || !j.request) self->dropViews();
             if (j.memory) j.memory->release();
             IOLockLock(self->lock);
@@ -455,18 +462,24 @@ public:
         }
         if (late++ < 5) say("the GPU did not finish a picture in time");
     }
-    uint64_t present(const Job &j)                                  // when it was shown; 0: it was not
+    uint64_t present(const Job &j, const char *&why)                        // when it was shown; 0: it was not, for this reason
     {
         uint8_t *frame = baldur_dp_frame(drawInto);
         const uint64_t stride = uint64_t(j.width) * 4, bytes = stride * j.height;
-        if (bytes > kFrameBytes) return 0;
+        if (bytes > kFrameBytes) {
+            why = "larger than the memory for it";
+            return 0;
+        }
         if (j.dark) (void)native_legacy_fill_pixels(frame, bytes, stride, j.width, j.height, 0xff000000u);
         else {
             waitForGpu(j);
             uint64_t length = 0;
             const uint8_t *from = viewOf(j.memory, &length);
             const uint64_t used = j.stride * (j.source[1] + j.source[3]);
-            if (!from || j.offset > length || used > length - j.offset) return 0;
+            if (!from || j.offset > length || used > length - j.offset) {
+                why = from ? "outside its memory" : "its memory cannot be mapped";
+                return 0;
+            }
             from += j.offset;
             for (uint64_t at = 0; at < used; at += 1u << 30) flush_dcache64(addr64_t(from + at), unsigned(used - at < 1u << 30 ? used - at : 1u << 30), false);
             const bool whole = !j.half && !j.source[0] && !j.source[1] && !j.target[0] && !j.target[1] && j.source[2] == j.width && j.source[3] == j.height &&
@@ -475,11 +488,17 @@ public:
                 for (uint32_t y = 0; y < j.height && plugged; ++y) memcpy(frame + y * stride, from + y * j.stride, stride);
             else {
                 const uint8_t *table = j.half ? halfTable() : nullptr;
-                if ((j.half && !table) || !native_legacy_blit_scaled(frame, bytes, stride, j.width, j.height, from, used, j.stride, j.source, j.target, j.half, table, 0xff000000u)) return 0;
+                if ((j.half && !table) || !native_legacy_blit_scaled(frame, bytes, stride, j.width, j.height, from, used, j.stride, j.source, j.target, j.half, table, 0xff000000u)) {
+                    why = "it cannot be scaled";
+                    return 0;
+                }
             }
         }
         __asm__ volatile("dsb sy" ::: "memory");
-        if (!baldur_dp_show(drawInto)) return 0;
+        if (!baldur_dp_show(drawInto)) {
+            why = "the monitor is going";
+            return 0;
+        }
         for (unsigned i = 0; i < 100 && !baldur_dp_shown(); ++i) IODelay(i < 20 ? 100 : 500);
         drawInto ^= 1;
         if (++frames == 1) say("first picture from macOS, %ux%u of %ux%u%s", j.source[2], j.source[3], j.width, j.height, j.half ? ", half float" : "");
@@ -725,7 +744,7 @@ public:
             self->installBootDimensions(m->w, m->h);
             self->interval = ticksOf(1000000000000ull / m->millihertz);
             self->drawInto = 1;
-            self->frames = self->late = self->refused = 0;
+            self->frames = self->late = self->refused = self->lost = self->failed = 0;
             self->plugged = true;
         } else {
             self->plugged = false;

@@ -57,12 +57,13 @@ static inline bool osk_contacts(OskContact c[OskSlots], const uint8_t *report, l
     return true;
 }
 
-// From the display's own axes to the desktop, both 0..1. The angle is one set in macOS on top (CGDisplayRotation): 0 unless the user turned it.
+// From the display's own axes to the desktop, both 0..1. The angle is what macOS turns on top (CGDisplayRotation, clockwise: with 90 the
+// display's top edge is the desktop's right one and its left edge the top); 0 in landscape as a rule, others when the tablet is held upright.
 static inline void osk_to_desktop(int angle, double u, double v, double *x, double *y) {
     switch (((angle % 360) + 360) % 360) {
-        case 90:  *x = v;     *y = 1 - u; break;
+        case 90:  *x = 1 - v; *y = u;     break;
         case 180: *x = 1 - u; *y = 1 - v; break;
-        case 270: *x = 1 - v; *y = u;     break;
+        case 270: *x = v;     *y = 1 - u; break;
         default:  *x = u;     *y = v;     break;
     }
 }

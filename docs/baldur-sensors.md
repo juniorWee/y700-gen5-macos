@@ -27,7 +27,7 @@ and a failure in between hands the session back. The battery (SOCCP), Type-C and
 They are in `local/sensors-fw` since test 27 (471 entries, 1.1 MiB). Without them the driver builds and only looks. From Android with root, reading only,
 into that folder (private: it holds this tablet's calibration; never commit it):
 
-    mkdir -p ~/Y700-macOS-lab/local/sensors-fw && cd ~/Y700-macOS-lab/local/sensors-fw && chmod 700 .
+    mkdir -p local/sensors-fw && cd local/sensors-fw && chmod 700 .
     adb exec-out "su -c 'cd / && tar -chf - vendor/etc/sensors mnt/vendor/persist/sensors 2>/dev/null'" | tar -xf -
     adb exec-out "su -c 'cd / && tar -chf - odm/etc/sensor 2>/dev/null'" | tar -xf -        # may not exist
 
@@ -52,6 +52,15 @@ needs nothing new. `BALDUR_SENSORS_FW_DIR` names another directory.
 
 Needs `baldur-audio=2` or `3` (3 never powers the amplifiers). First boots: `baldur-audio=3`; `baldur-audio=3 baldur-sensors=1`;
 `baldur-audio=3 baldur-sensors=2`. State: `ioreg -p IODeviceTree -n chosen | grep baldur-sensors`, renewed every 3 s at most.
+
+## Upright
+
+With `baldur-portrait=1` the Y700 menu has "Allow Portrait", off until chosen. Then all four directions follow the tablet. Between the two landscape
+directions, and between the two upright ones, our driver turns the picture over as before. From landscape to upright `baldur-rotated` asks WindowServer
+to turn the desktop: 952 x 1520 points at the same scale, on the same surface, so refresh rate, colours and touch stay as they are.
+`baldur-rotated --state` tells how things stand, `--hold 0|90|180|270|sensor` pretends a direction, `--tour 5` goes through all of them.
+Test 47: every step right after 0.2 to 0.5 s, the keyboard as wide as the upright screen. Not judged by hand yet: pen, corners, a restart while upright,
+a monitor beside it. The camera's picture stays a quarter turn off when upright.
 
 ## The log, in order (all `BALDUR Sensors: …`)
 
@@ -121,7 +130,7 @@ request 3, then 2). The log of test 27 has no packet counters, so there the ten 
 
 ## Build and test
 
-    source ~/Y700-macOS-lab/tools/driver-env.sh && cp $UNIXNU_DEVICE/scripts/build-baldur-sensors.py scripts/ && python3 -B scripts/build-baldur-sensors.py
+    source tools/driver-env.sh && cp $UNIXNU_DEVICE/scripts/build-baldur-sensors.py scripts/ && python3 -B scripts/build-baldur-sensors.py
     package/BaldurSensors/tests/run.sh          # half a minute; SHOW=1 prints the driver's log; BALDUR_SENSORS_FW_DIR=… also serves the real files
 
 The tests run the unchanged driver on the real GLINK and router code against a DSP that reaches memory only through stream entry, context bank and

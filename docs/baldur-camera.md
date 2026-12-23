@@ -1,7 +1,11 @@
 # baldur-camera: the front and rear camera of the Y700 Gen 5 under macOS
 
-Status 2026-12-23: **nothing of this has run on the tablet.** It compiles, links without missing symbols, and passes tests on the Mac against a model
-of the hardware and a played kernel. Package `package/BaldurCamera`, archive `libBaldurCamera.a`, build `scripts/build-baldur-camera.py`.
+Status 2026-12-23: **both sensors work on the tablet.** Each answers with its right number, and their built-in colour bars arrive whole in memory: 88
+frames in 3 s from the front one, 84 from the rear one, none damaged. macOS accepted the camera extension. **No program has shown a real picture yet**,
+so colours, exposure, direction, focus and the green dot are not judged. Package `package/BaldurCamera`, archive `libBaldurCamera.a`, build `scripts/build-baldur-camera.py`.
+Photo Booth closed at once when it was opened by hand (2026-12-23): Core Image compiles its older filters at run time and needs `CIKernelMetalLib.h`,
+which the Metal plug-in did not find for it, so the list of effects was empty. `patches/nm/0004-core-image-kernel-headers.patch` (from NativeMetal upstream)
+is meant to cure that; not tried again yet.
 `baldur-camera` is 0 unless a boot argument says otherwise. The flash is not supported.
 
 ## What it does
@@ -10,7 +14,7 @@ of the hardware and a played kernel. Package `package/BaldurCamera`, archive `li
 2. Kernel, level 2: the service `BaldurCamera`. When a program wants a camera: sensor on, sensor -> CSIPHY -> CSID 0 -> TFE 0 -> memory as raw 10 bit
    pixels, 30 frames a second. No image processor block and no camera firmware takes part. Exposure, gain and the rear lens follow the picture.
 3. User space: `BaldurCameraExtension`, a CoreMediaIO camera extension, makes pictures of the raw frames on the CPU and gives macOS two devices,
-   "Front Camera" and "Rear Camera": 1280x720, 1920x1080, 1280x960, 640x480.
+   "Front Camera" and "Rear Camera" (in Chinese on a Chinese system), the front one first: 1280x720, 1920x1080, 1280x960, 640x480.
 
 | camera | sensor | raw picture | lens |
 |---|---|---|---|

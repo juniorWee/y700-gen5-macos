@@ -35,6 +35,13 @@ int main(void) {
         for (int i = 0; i < 4; ++i) osk_to_desktop(angle, x, y, &x, &y);
         assert(fabs(x - 0.2) < 1e-9 && fabs(y - 0.7) < 1e-9);
     }
+    {                                                        // CGDisplayConfiguration.h: 90 is clockwise, "what was the physical top is now the right side"
+        double x, y;
+        osk_to_desktop(90, 0.3, 0, &x, &y);
+        assert(fabs(x - 1) < 1e-9 && fabs(y - 0.3) < 1e-9);
+        osk_to_desktop(270, 0.3, 0, &x, &y);
+        assert(fabs(x) < 1e-9 && fabs(y - 0.7) < 1e-9);
+    }
     OskContact c[OskSlots];
     assert(!osk_contacts(c, report(2, true, 0.2, 0.7, false), 12));
     assert(osk_contacts(c, report(2, true, 0.2, 0.7, false), OskReportBytes) && c[2].down && !c[2].taken && !c[1].down && fabs(c[2].x - 0.2) < 0.001 && fabs(c[2].y - 0.7) < 0.001);

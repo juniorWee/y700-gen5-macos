@@ -1,0 +1,568 @@
+Subject: [PATCH] baldur: system sleep as suspend-to-idle (boot argument baldur-sleep, off without it)
+
+IOCPUSleepKernel() switches the other cores off and the boot core into a state from which this board does not come back. With this patch and a
+board driver that arms it (package/BaldurIdle/BaldurSleep.cpp) all cores stand still in bound threads instead, interrupts masked, and the boot
+core waits in short steps and asks the driver whether to wake. mach_absolute_time() is set back to where it stood; the calendar gets the time.
+IOPMrootDomain lets macOS sleep although the device tree says sleep-disabled, and wakes it fully: nobody else would light the display.
+Nothing changes while no driver has armed it.
+
+The method is that of Linux's s2idle and of k27 patch 0062 in yzddmr6/onepluspad-2pro-macos (from UniXNU-xiaomipad8pro, APSL-2.0). Written anew.
+APSL-2.0 like the files it changes.
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -36,6 +36,8 @@
+ #include <kern/machine.h>
+ #include <kern/cpu_number.h>
+ #include <kern/percpu.h>
++#include <kern/processor.h>
++#include <kern/sched_prim.h>
+ #include <kern/thread.h>
+ #include <kern/timer_queue.h>
+ #include <kern/cpc.h>
+@@ -49,6 +51,7 @@
+ #include <arm/machine_cpu.h>
+ #include <arm/rtclock.h>
+ #include <arm64/proc_reg.h>
++#include <arm/commpage/commpage.h>
+ #include <mach/processor_info.h>
+ #include <vm/pmap.h>
+ #include <vm/vm_kern_xnu.h>
+@@ -1355,6 +1358,405 @@
+ 
+ 		/* Map the page into the kernel space */
+ 		sleepTokenBuffer = ml_io_map(((vm_offset_t const *)prop)[0], ((vm_size_t const *)prop)[1]);
++	}
++}
++#endif
++
++/* ---- baldur sleep: begin ---- */
++/*
++ * System sleep as suspend-to-idle, for package/BaldurIdle/BaldurSleep.cpp (boot argument baldur-sleep; without it nobody calls any of this).
++ *
++ * IOPMrootDomain takes the drivers down as on every Mac; then, instead of switching cores off, baldur_sleep_run() keeps all of them but the
++ * boot core in a kernel thread bound to each, first with interrupts (whoever still waits for an answer gets it), then without. Nothing runs
++ * any more and nothing reads the clock. The boot core waits in short steps by its own timer and asks the board each time whether to wake.
++ * No core loses power, so nothing has to be restored but the clock: mach_absolute_time() stands still while the system sleeps.
++ *
++ * The method is the one of Linux's s2idle and of lenzhang's/yzddmr6's k27 patch 0062 (onepluspad-2pro-macos, APSL-2.0 with XNU); written anew.
++ */
++struct baldur_sleep_board {
++	uint32_t size;                          /* sizeof, so that another version is refused */
++	uint32_t look_ms;                       /* how often look() is asked */
++	void     (*before)(void);               /* a thread, everything still runs */
++	void     (*lines)(bool off);            /* the devices' interrupt lines; off is asked twice */
++	void     (*wait)(int cpu);              /* a core, interrupts masked: returns with one pending, or for no reason */
++	int      (*look)(bool first);           /* the boot core, all others stand still; not 0: wake up, that is why. No kernel clock, no lock */
++	void     (*awake)(int why);             /* the same, once */
++};
++
++struct baldur_sleep_told {
++	uint32_t size;
++	int32_t  why;                           /* look()'s answer, or one of the BALDUR_NO_* */
++	uint32_t missing;                       /* the cores that did not follow */
++	uint32_t looks, early, taken, line;     /* boot core: looks; waits that ended early; stray IPIs; the last early one's INTID */
++	uint32_t stray;                         /* the other cores: stray IPIs */
++	uint32_t park_us, stop_us, back_us;
++	uint32_t runs;
++	uint64_t slept;                         /* in mach_absolute_time's ticks */
++};
++
++#define BALDUR_NO_BOARD   (-1)          /* nobody armed it, or a core has no thread */
++#define BALDUR_NO_PARK    (-2)          /* a core was busy for a second: nothing slept */
++#define BALDUR_NO_STOP    (-3)          /* a core did not answer: nothing slept */
++
++enum { BALDUR_GO = 0, BALDUR_PARK, BALDUR_DRAIN, BALDUR_STOP, BALDUR_PHASES };
++
++static const struct baldur_sleep_board *_Atomic baldur_board;
++static _Atomic uint32_t baldur_sleep_may, baldur_sleep_forced, baldur_sleep_busy;
++static thread_t baldur_park_thread[MAX_CPUS];
++static _Atomic uint32_t baldur_park_turn;               /* counts the sleeps; the threads wait for the next */
++static _Atomic uint32_t baldur_park_phase;
++static _Atomic uint32_t baldur_park_at[BALDUR_PHASES];  /* the cores that have seen the phase */
++static _Atomic uint32_t baldur_park_stray;
++static struct baldur_sleep_told baldur_told;
++static _Atomic uint32_t baldur_slept_known;
++static uint64_t baldur_slept;                           /* for the calendar */
++
++static inline uint64_t
++baldur_counter(void)
++{
++	__builtin_arm_isb(ISB_SY);
++	return __builtin_arm_rsr64("CNTVCT_EL0");
++}
++
++/*
++ * Interrupts are masked for good. An IPI that was still on its way would end every further wait at once: it is taken here. Its signal bits
++ * stay set; the core reminds itself of them when it goes on. Anything else stays pending for its driver.
++ */
++static bool
++baldur_take_ipi(uint32_t *line)
++{
++	uint32_t id = (uint32_t)__builtin_arm_rsr64("S3_0_C12_C12_2") & 0xffffff;       /* ICC_HPPIR1_EL1 */
++
++	if (id >= 1020) {
++		return false;
+ 	}
++	*line = id;
++	if (id >= 16) {
++		return false;
++	}
++	id = (uint32_t)__builtin_arm_rsr64("S3_0_C12_C12_0") & 0xffffff;                /* ICC_IAR1_EL1 */
++	if (id >= 1020) {
++		return false;
++	}
++	__builtin_arm_wsr64("S3_0_C12_C12_1", id);                                      /* ICC_EOIR1_EL1 */
++	__builtin_arm_isb(ISB_SY);
++	return id < 16;
+ }
++
++/* This core goes on: its timer follows the clock that was set back, and the masked time is nobody's fault. */
++static void
++baldur_core_goes_on(uint64_t timer, boolean_t interrupts, bool stray)
++{
++	__builtin_arm_wsr64("CNTV_CTL_EL0", timer);
++	__builtin_arm_isb(ISB_SY);
++	timer_resync_deadlines();
++	ClearIdlePop(FALSE);
++#if SCHED_HYGIENE_DEBUG
++	ml_spin_debug_clear_self();
++	abandon_preemption_disable_measurement();
+ #endif
++	ml_set_interrupts_enabled(interrupts);
++	enable_preemption();
++	if (stray) {
++		(void)cpu_signal(getCpuDatap(), SIGPnop, NULL, NULL);
++	}
++}
++
++static void
++baldur_park_here(int cpu)
++{
++	const uint32_t bit = 1u << cpu;
++	uint32_t seen = BALDUR_GO, line;
++	bool stray = false;
++
++	disable_preemption();
++	const boolean_t interrupts = ml_set_interrupts_enabled(FALSE);
++	const uint64_t timer = __builtin_arm_rsr64("CNTV_CTL_EL0");
++	__builtin_arm_wsr64("CNTV_CTL_EL0", timer | CNTV_CTL_EL0_IMASKED);
++	__builtin_arm_isb(ISB_SY);
++	for (;;) {
++		/* The phase changes first, then the IPI comes: with interrupts masked it stays pending and the wait returns. */
++		const uint32_t phase = os_atomic_load(&baldur_park_phase, acquire);
++		const struct baldur_sleep_board *board = os_atomic_load(&baldur_board, acquire);
++		if (phase == BALDUR_GO || board == NULL) {
++			break;
++		}
++		if (phase != seen) {
++			seen = phase;
++			os_atomic_or(&baldur_park_at[phase], bit, release);
++		}
++		board->wait(cpu);
++		if (seen != BALDUR_STOP) {
++#if SCHED_HYGIENE_DEBUG
++			ml_spin_debug_clear_self();
++#endif
++			ml_set_interrupts_enabled(TRUE);
++			__builtin_arm_isb(ISB_SY);
++			ml_set_interrupts_enabled(FALSE);
++		} else if (os_atomic_load(&baldur_park_phase, acquire) == BALDUR_STOP && baldur_take_ipi(&line)) {
++			stray = true;
++			os_atomic_inc(&baldur_park_stray, relaxed);
++		}
++	}
++	os_atomic_andnot(&baldur_park_at[BALDUR_PARK], bit, release);
++	baldur_core_goes_on(timer, interrupts, stray);
++}
++
++__attribute__((noreturn))
++static void
++baldur_park_main(void *argument, wait_result_t result __unused)
++{
++	const int cpu = (int)(uintptr_t)argument;
++	uint32_t seen = 0;
++
++	thread_bind(cpu_to_processor(cpu));
++	thread_block(THREAD_CONTINUE_NULL);
++	for (;;) {
++		assert_wait((event_t)&baldur_park_turn, THREAD_UNINT);
++		if (os_atomic_load(&baldur_park_turn, acquire) != seen) {
++			clear_wait(current_thread(), THREAD_AWAKENED);
++		}
++		thread_block(THREAD_CONTINUE_NULL);
++		const uint32_t turn = os_atomic_load(&baldur_park_turn, acquire);
++		if (turn != seen) {
++			seen = turn;
++			if (cpu_number() == cpu) {
++				baldur_park_here(cpu);
++			}
++		}
++	}
++}
++
++static void
++baldur_ring(uint32_t cores)
++{
++	__builtin_arm_dsb(DSB_SY);
++	for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
++		if (cores & (1u << cpu)) {
++			(void)cpu_signal(cpu_datap(cpu), SIGPnop, NULL, NULL);
++		}
++	}
++}
++
++/* Every core of the set has seen the phase; returns the ones that have not after that many counter ticks. */
++static uint32_t
++baldur_phase(uint32_t phase, uint32_t cores, uint64_t ticks)
++{
++	const uint64_t begin = baldur_counter();
++	uint32_t missing;
++
++	os_atomic_store(&baldur_park_phase, phase, release);
++	baldur_ring(cores);
++	do {
++		missing = cores & ~os_atomic_load(&baldur_park_at[phase], acquire);
++	} while (missing != 0 && baldur_counter() - begin < ticks);
++	return missing;
++}
++
++/*
++ * Arms it. MAY: 1 also lifts the device tree's sleep-disabled, so that macOS sleeps this way; 0 leaves only baldur_sleep_run() for tests.
++ * 0: done. From a thread, once all cores run.
++ */
++int baldur_sleep_arm(const struct baldur_sleep_board *board, uint32_t may);
++int
++baldur_sleep_arm(const struct baldur_sleep_board *board, uint32_t may)
++{
++	const int boot = ml_get_boot_cpu_number();
++
++	if (board == NULL || board->size != sizeof(*board) || board->look_ms == 0 || board->look_ms > 1000) {
++		return BALDUR_NO_BOARD;
++	}
++	for (int cpu = 0; cpu <= ml_get_max_cpu_number() && cpu < MAX_CPUS; cpu++) {
++		thread_t thread = THREAD_NULL;
++		if (cpu == boot || cpu_datap(cpu) == NULL || baldur_park_thread[cpu] != THREAD_NULL) {
++			continue;
++		}
++		if (kernel_thread_start_priority(baldur_park_main, (void *)(uintptr_t)cpu, MAXPRI_KERNEL, &thread) != KERN_SUCCESS) {
++			return BALDUR_NO_BOARD;
++		}
++		thread_set_thread_name(thread, "baldur-park");
++		baldur_park_thread[cpu] = thread;
++	}
++	os_atomic_store(&baldur_board, board, release);
++	os_atomic_store(&baldur_sleep_may, may, release);
++	return 0;
++}
++
++/* For IOPMrootDomain: may macOS sleep this way? BY_USER: even though pmset forbids it (a test asked for it)? */
++bool baldur_sleep_allowed(bool by_user);
++bool
++baldur_sleep_allowed(bool by_user)
++{
++	return os_atomic_load(&baldur_sleep_may, acquire) != 0 && (!by_user || os_atomic_load(&baldur_sleep_forced, acquire) != 0);
++}
++
++void baldur_sleep_force(bool on);
++void
++baldur_sleep_force(bool on)
++{
++	os_atomic_store(&baldur_sleep_forced, on ? 1 : 0, release);
++}
++
++/* The last sleep, for the log. */
++void baldur_sleep_last(struct baldur_sleep_told *out, uint32_t size);
++void
++baldur_sleep_last(struct baldur_sleep_told *out, uint32_t size)
++{
++	if (size == sizeof(baldur_told)) {
++		*out = baldur_told;
++	}
++}
++
++/* For clock_wakeup_calendar, once after every sleep: how long it was. False: the last sleep was not of this kind. */
++bool baldur_sleep_take(uint64_t *slept);
++bool
++baldur_sleep_take(uint64_t *slept)
++{
++	if (os_atomic_xchg(&baldur_slept_known, 0, acquire) == 0) {
++		return false;
++	}
++	*slept = baldur_slept;
++	baldur_slept = 0;
++	return true;
++}
++
++/*
++ * One sleep. QUIESCE and ACTIVE (NULL for a test) run on the boot core around it, interrupts masked. From a thread. Returns why it ended.
++ */
++int baldur_sleep_run(void (*quiesce)(void), void (*active)(void));
++int
++baldur_sleep_run(void (*quiesce)(void), void (*active)(void))
++{
++	const struct baldur_sleep_board *board = os_atomic_load(&baldur_board, acquire);
++	const uint64_t hz = __builtin_arm_rsr64("CNTFRQ_EL0");
++	struct baldur_sleep_told told = {.size = sizeof(told), .why = BALDUR_NO_BOARD, .line = 1023, .runs = baldur_told.runs + 1};
++	uint32_t others = 0;
++	bool lines = false, stray = false;
++
++	if (board == NULL || hz < 1000000 || !os_atomic_cmpxchg(&baldur_sleep_busy, 0, 1, acquire)) {
++		return BALDUR_NO_BOARD;
++	}
++	board->before();
++
++	const thread_t self = current_thread();
++	const integer_t priority = thread_kern_get_pri(self);
++	thread_kern_set_pri(self, thread_kern_get_kernel_maxpri());
++	const processor_t bound = thread_bind(master_processor);
++	thread_block(THREAD_CONTINUE_NULL);
++	const int me = cpu_number();
++	for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
++		if (cpu == me || cpu_datap(cpu) == NULL || cpu_to_processor(cpu) == PROCESSOR_NULL ||
++		    cpu_to_processor(cpu)->state == PROCESSOR_OFF_LINE) {
++			continue;
++		}
++		others |= 1u << cpu;
++		if (baldur_park_thread[cpu] == THREAD_NULL) {
++			told.missing |= 1u << cpu;
++		}
++	}
++	if (told.missing != 0) {
++		goto unbind;                                    /* a core that goes on while the others stand still would be the end */
++	}
++
++	/* 1. a thread on every other core; what they were doing is preempted, so none of them holds a spin lock */
++	for (int n = 0; n < BALDUR_PHASES; n++) {
++		os_atomic_store(&baldur_park_at[n], 0, relaxed);
++	}
++	os_atomic_store(&baldur_park_stray, 0, relaxed);
++	uint64_t mark = baldur_counter();
++	os_atomic_store(&baldur_park_phase, BALDUR_PARK, release);
++	os_atomic_inc(&baldur_park_turn, release);
++	thread_wakeup((event_t)&baldur_park_turn);
++	while ((told.missing = others & ~os_atomic_load(&baldur_park_at[BALDUR_PARK], acquire)) != 0 && baldur_counter() - mark < hz) {
++		delay(50);
++	}
++	told.park_us = (uint32_t)((baldur_counter() - mark) * 1000000 / hz);
++
++	/* 2. no device interrupts any more, and the handlers that were running have ended; 3. no interrupts at all */
++	disable_preemption();
++	mark = baldur_counter();
++	if (told.missing != 0) {
++		told.why = BALDUR_NO_PARK;
++	} else {
++		board->lines(true);
++		lines = true;
++		told.missing = baldur_phase(BALDUR_DRAIN, others, hz / 10);
++	}
++	const boolean_t interrupts = ml_set_interrupts_enabled(FALSE);
++	const uint64_t timer = __builtin_arm_rsr64("CNTV_CTL_EL0");
++	if (lines) {
++		if (told.missing == 0) {
++			told.missing = baldur_phase(BALDUR_STOP, others, hz / 10);
++		}
++		if (told.missing != 0) {
++			told.why = BALDUR_NO_STOP;
++		}
++	}
++	told.stop_us = (uint32_t)((baldur_counter() - mark) * 1000000 / hz);
++
++	if (told.missing == 0) {
++		board->lines(true);                             /* what a last handler switched on again */
++		if (quiesce != NULL) {
++			quiesce();
++		}
++		const uint64_t period = hz * board->look_ms / 1000;
++		const uint64_t stands = mach_absolute_time();
++		for (bool first = true; (told.why = board->look(first)) == 0; first = false) {
++			const uint64_t until = baldur_counter() + period;
++			__builtin_arm_wsr64("CNTV_CVAL_EL0", until);
++			__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_ENABLE);
++			__builtin_arm_isb(ISB_SY);
++			told.looks++;
++			for (;;) {
++				board->wait(me);
++				if (baldur_counter() >= until) {
++					break;
++				}
++				told.early++;
++				if (baldur_take_ipi(&told.line)) {
++					told.taken++;
++					stray = true;
++				}
++			}
++		}
++		board->awake(told.why);
++
++		/* The clock goes on where it stood; every core and user space (the comm page) read it through this offset. */
++		const uint64_t base = stands - ml_get_hwclock();        /* one reading for both, so that no time falls between them */
++		told.slept = rtclock_base_abstime - base;
++		rtclock_base_abstime = base;
++		for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
++			if (cpu_datap(cpu) != NULL) {
++				cpu_datap(cpu)->cpu_base_timebase = rtclock_base_abstime;
++			}
++		}
++		commpage_update_timebase();
++		if (active != NULL) {
++			active();
++		}
++	}
++	if (lines) {
++		board->lines(false);
++	}
++	mark = baldur_counter();
++	os_atomic_store(&baldur_park_phase, BALDUR_GO, release);
++	baldur_ring(others);
++	uint32_t still;
++	while ((still = os_atomic_load(&baldur_park_at[BALDUR_PARK], acquire)) != 0 && baldur_counter() - mark < hz / 2) {
++	}
++	told.back_us = (uint32_t)((baldur_counter() - mark) * 1000000 / hz);
++	told.missing |= still;
++	told.stray = os_atomic_load(&baldur_park_stray, relaxed);
++	baldur_core_goes_on(timer, interrupts, stray);
++
++unbind:
++	thread_bind(bound);
++	thread_block(THREAD_CONTINUE_NULL);
++	thread_kern_set_pri(self, priority);
++	baldur_slept += told.slept;
++	os_atomic_store(&baldur_slept_known, 1, release);
++	baldur_told = told;
++	os_atomic_store(&baldur_sleep_busy, 0, release);
++	return told.why;
++}
++/* ---- baldur sleep: end ---- */
+--- a/osfmk/kern/clock.c
++++ b/osfmk/kern/clock.c
+@@ -1294,7 +1294,21 @@
+ 		/*
+ 		 * Get UTC time and corresponding sys time
+ 		 */
+-		PEGetUTCTimeOfDay(&wake_sec, &wake_usec);
++		extern bool baldur_sleep_take(uint64_t *slept);
++		uint64_t baldur_slept = 0;
++		if (baldur_sleep_take(&baldur_slept)) {
++			/*
++			 * baldur (osfmk/arm64/cpu.c): the counter ran on while the system slept, so the time asleep is known exactly; the
++			 * PMIC's clock has whole seconds only. The calendar plus that time.
++			 */
++			clock_sec_t  baldur_sec;
++			clock_usec_t baldur_usec;
++			clock_get_calendar_microtime(&wake_sec, &wake_usec);
++			absolutetime_to_microtime(baldur_slept, &baldur_sec, &baldur_usec);
++			TIME_ADD(wake_sec, baldur_sec, wake_usec, baldur_usec, USEC_PER_SEC);
++		} else {
++			PEGetUTCTimeOfDay(&wake_sec, &wake_usec);
++		}
+ 		wake_abs = mach_absolute_time();
+ 		absolutetime_to_microtime(wake_abs, &wake_sys_sec, &wake_sys_usec);
+ 	}
+--- a/iokit/Kernel/IOCPU.cpp
++++ b/iokit/Kernel/IOCPU.cpp
+@@ -253,6 +253,47 @@
+ /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
+ #if !USE_APPLEARMSMP
++#if defined(__arm64__)
++/*
++ * baldur: this board's cores are not switched off for a sleep, they wait (osfmk/arm64/cpu.c, boot argument baldur-sleep). What macOS does
++ * around it stays: the platform actions, the trace points, the watchdog over the whole transition.
++ */
++#include <IOKit/IOPlatformActions.h>
++extern "C" bool baldur_sleep_allowed(bool by_user);
++extern "C" int baldur_sleep_run(void (*quiesce)(void), void (*active)(void));
++
++static void
++baldur_quiesce(void)
++{
++	(void)IOCPURunPlatformQuiesceActions();
++}
++
++static void
++baldur_active(void)
++{
++	(void)IOCPURunPlatformActiveActions();
++}
++
++static void
++baldur_sleep_kernel(IOPMrootDomain *rootDomain)
++{
++	printf("IOCPUSleepKernel enter (baldur)\n");
++	rootDomain->tracePoint( kIOPMTracePointSleepPlatformActions );
++	IOPlatformActionsPreSleep();
++	rootDomain->tracePoint( kIOPMTracePointSleepCPUs );
++	rootDomain->tracePoint( kIOPMTracePointSleepPlatformDriver );
++	rootDomain->stop_watchdog_timer();
++
++	const int why = baldur_sleep_run(&baldur_quiesce, &baldur_active);
++
++	rootDomain->start_watchdog_timer();
++	rootDomain->tracePoint( kIOPMTracePointWakeCPUs );
++	rootDomain->tracePoint( kIOPMTracePointWakePlatformActions );
++	IOPlatformActionsPostResume();
++	printf("IOCPUSleepKernel exit (baldur: %d)\n", why);
++}
++#endif /* defined(__arm64__) */
++
+ void
+ IOCPUSleepKernel(void)
+ {
+@@ -264,6 +305,12 @@
+ 	IOCPU *bootCPU = NULL;
+ 	IOPMrootDomain  *rootDomain = IOService::getPMRootDomain();
+ 
++#if defined(__arm64__)
++	if (baldur_sleep_allowed(false)) {
++		baldur_sleep_kernel(rootDomain);
++		return;
++	}
++#endif
+ 	printf("IOCPUSleepKernel enter\n");
+ 	sched_override_available_cores_for_sleep();
+ 
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -529,6 +529,9 @@
+ };
+ 
+ static IOPMrootDomain * gRootDomain;
++
++// baldur (osfmk/arm64/cpu.c, boot argument baldur-sleep): macOS may sleep although the device tree says sleep-disabled, by waiting cores.
++extern "C" bool baldur_sleep_allowed(bool by_user);
+ static IORootParent *   gPatriarch;
+ static IONotifier *     gSysPowerDownNotifier = NULL;
+ static UInt32           gSleepOrShutdownPending = 0;
+@@ -3393,9 +3396,15 @@
+ 		timeSinceReset = ml_get_time_since_reset();
+ 		kdebugTrace(kPMLogSystemWake, 0, (uintptr_t)(timeSinceReset >> 32), (uintptr_t) timeSinceReset);
+ 
+-		if ((gDarkWakeFlags & kDarkWakeFlagPromotionMask) == kDarkWakeFlagPromotionEarly) {
++		if (baldur_sleep_allowed(false)) {
++			// baldur: the power key, or the time limit of a test. Nothing else wakes this tablet, so every wake is a full one.
++			claimSystemWakeEvent(this, kIOPMWakeEventSource, "baldur", NULL);
+ 			wranglerTickled = true;
+ 			fullWakeReason = kFullWakeReasonLocalUser;
++			requestUserActive(this, "baldur wake");
++		} else if ((gDarkWakeFlags & kDarkWakeFlagPromotionMask) == kDarkWakeFlagPromotionEarly) {
++			wranglerTickled = true;
++			fullWakeReason = kFullWakeReasonLocalUser;
+ 			requestUserActive(this, "Full wake on dark wake promotion boot-arg");
+ 		} else if ((lastDebugWakeSeconds != 0) && !(gDarkWakeFlags & kDarkWakeFlagAlarmIsDark)) {
+ 			isRTCAlarmWake = true;
+@@ -7809,12 +7818,12 @@
+ 	// Conditions that prevent idle and demand system sleep.
+ 
+ 	do {
+-		if (gSleepDisabledFlag) {
++		if (gSleepDisabledFlag && !baldur_sleep_allowed(false)) {
+ 			err = kPMConfigPreventSystemSleep;
+ 			break;
+ 		}
+ 
+-		if (userDisabledAllSleep) {
++		if (userDisabledAllSleep && !baldur_sleep_allowed(true)) {
+ 			err = kPMUserDisabledAllSleep; // 1. user-space sleep kill switch
+ 			break;
+ 		}
