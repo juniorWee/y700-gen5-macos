@@ -4,9 +4,10 @@
 // the output stream (3), the output volume (5) and the output mute (7).
 //
 // UniXNU-sheng's hal/ShengAudioPlugIn.c (sheng is a Xiaomi tablet; "i5xx" and "run32" are its test runs), reduced to what this tablet's
-// macOS uses: no microphone stream in this device (4, 6: the microphones are a device of their own, Microphone.h), no iOS code (setting
-// CoreAudio's clock constant, watching VirtualAudio.plugin). New: sheng's service exists before the audio server starts; this tablet's
-// comes when the speakers can play, up to minutes later or never. So the plug-in waits for it, and there is no device until then.
+// macOS uses: no microphone stream in this device (4, 6: the microphones are a device of their own, Microphone.h, and so is a monitor on
+// the USB-C connector, Monitor.h), no iOS code (setting CoreAudio's clock constant, watching VirtualAudio.plugin). New: sheng's service
+// exists before the audio server starts; this tablet's comes when the speakers can play, up to minutes later or never. So the plug-in waits
+// for it, and there is no device until then.
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
@@ -69,6 +70,7 @@ static int mapType(uint32_t type, void **out) {
     return 0;
 }
 static void micExpect(void);
+static void monitorExpect(void);
 static int connectService(void) {
     if (gControl) {
         syncMutedState();
@@ -97,6 +99,7 @@ static int connectService(void) {
     __atomic_store_n(&gControl, c, __ATOMIC_RELEASE);   // last: from here on there is a device
     syncMutedState();
     micExpect();
+    monitorExpect();
     return 0;
 }
 static Boolean haveDevice(void) {return __atomic_load_n(&gControl, __ATOMIC_ACQUIRE) != NULL;}
@@ -121,6 +124,7 @@ static UInt32 outputLatencyFrames(void) {return periodFrames();}
 static UInt32 outputSafetyOffsetFrames(void) {return gControl && gControl->lead_frames ? gControl->lead_frames : 3 * periodFrames();}
 
 #include "Microphone.h"
+#include "Monitor.h"
 
 // ---- IUnknown --------------------------------------------------------------------------------------------------------------------
 static HRESULT QueryInterface(void *self, REFIID uuid, LPVOID *out);
@@ -211,7 +215,7 @@ static void trace(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 k
 
 static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t pid, const AudioObjectPropertyAddress *a, Boolean *out) {
     (void)d; (void)pid;
-    *out = micSettable(o, a->mSelector) || (o == kVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
+    *out = micSettable(o, a->mSelector) || monitorSettable(o, a->mSelector) || (o == kVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
            (o == kMute && a->mSelector == kAudioBooleanControlPropertyValue) ||
            (o == kOutStream && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat ||
                                 a->mSelector == kAudioStreamPropertyIsActive)) ||
@@ -231,6 +235,7 @@ static Float32 gain(void) {
 
 static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 size, const void *data) {
     if (o != kPlugIn && !haveDevice()) return kAudioHardwareBadObjectError;
+    if (o >= kMonitorDevice) return monitorSet(o, a, size, data);
     if (o >= kMicDevice) return micSet(o, a, size, data);
     if (o == kDevice && a->mSelector == SHENG_AUDIO_EFFECTS_PROPERTY) {
         if(size != sizeof(CFPropertyListRef) || !data) return kAudioHardwareBadPropertySizeError;
@@ -301,6 +306,7 @@ static OSStatus GetPropertyDataSize(AudioServerPlugInDriverRef d, AudioObjectID 
     UInt32 written = 0;
     OSStatus r = GetPropertyData(d, o, pid, a, qs, q, sizeof scratch, &written, scratch);
     if (r == 0) *size = written;
+    if (r == 0 && monitorString(o, a->mSelector)) CFRelease(*(CFStringRef *)scratch);
     return r;
 }
 
@@ -317,6 +323,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
                              UInt32 *outDataSize, void *outData) {
     const AudioObjectPropertySelector s = a->mSelector;
     if (o != kPlugIn && !haveDevice()) return kAudioHardwareBadObjectError;
+    if (o >= kMonitorDevice) return monitorProperty(o, a, inDataSize, outDataSize, outData);
     if (o >= kMicDevice) return micProperty(o, a, inDataSize, outDataSize, outData);
     if(o==kDevice && s==SHENG_AUDIO_EFFECTS_PROPERTY) {
         if(inDataSize<sizeof(CFPropertyListRef))return kAudioHardwareBadPropertySizeError;
@@ -348,11 +355,14 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioObjectPropertyOwnedObjects:
         case kAudioPlugInPropertyDeviceList: {
             if (inDataSize < sizeof(AudioObjectID) || !haveDevice()) {*outDataSize = 0; return 0;}
-            return micList((const AudioObjectID[]){kDevice, kMicDevice}, haveMic() ? 2 : 1, inDataSize, outDataSize, outData);
+            AudioObjectID list[3];
+            const UInt32 n = devices(list);
+            return micList(list, n, inDataSize, outDataSize, outData);
         }
         case kAudioPlugInPropertyTranslateUIDToDevice: {
             CFStringRef uid = qs >= sizeof(CFStringRef) ? *(const CFStringRef *)q : NULL;
             if (haveMic() && uid && CFStringCompare(uid, CFSTR(kMicUID), 0) == kCFCompareEqualTo) REPLY(AudioObjectID, kMicDevice);
+            if (monitorIs(uid)) REPLY(AudioObjectID, kMonitorDevice);
             REPLY(AudioObjectID, haveDevice() && uid && CFStringCompare(uid, CFSTR(kDeviceUID), 0) == kCFCompareEqualTo ? kDevice : kAudioObjectUnknown);
         }
         case kAudioPlugInPropertyResourceBundle: REPLY_STR("");
@@ -519,6 +529,7 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
 static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)d; (void)client;
     if (o == kMicDevice) return micStart();
+    if (o == kMonitorDevice) return monitorStart();
     if (o != kDevice) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
     OSStatus r = 0;
@@ -541,6 +552,7 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
 static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)d; (void)client;
     if (o == kMicDevice) return micStop();
+    if (o == kMonitorDevice) return monitorStop();
     if (o != kDevice) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
     if (gIoUsers && --gIoUsers == 0) (void)call(ShengAudioStopOutput);
@@ -550,6 +562,7 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
 static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client, Float64 *sampleTime, UInt64 *hostTime, UInt64 *seed) {
     (void)d; (void)client;
     if (o == kMicDevice) return micZero(sampleTime, hostTime, seed);
+    if (o == kMonitorDevice) return monitorZero(sampleTime, hostTime, seed);
     if (!gControl) return kAudioHardwareNotRunningError;
     uint32_t seq;
     uint64_t anchor;
@@ -615,6 +628,10 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
     if (!gControl) return 0;
     if (o == kMicDevice) {
         if (op == kAudioServerPlugInIOOperationReadInput && stream == kInStream && haveMic()) micRead(frames, info, main);
+        return 0;
+    }
+    if (o == kMonitorDevice) {
+        if (op == kAudioServerPlugInIOOperationWriteMix && stream == kMonitorStream && haveMonitor()) monitorWrite(client, frames, info, main);
         return 0;
     }
     // The play position now, on the timeline GetZeroTimeStamp gives the audio server.

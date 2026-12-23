@@ -85,7 +85,7 @@ Three failures with the same monitor end the attempts until it is pulled. Everyt
 | C, E (plain adapters) | 4 | 25.9 Gbit/s | yes, HBR2 is enough |
 | D, F (docks with USB 3) | 2 | 12.96 Gbit/s | no (14.3 needed); 4K60 with short blanking (533 MHz, 12.8) fits |
 
-At most 5120 wide. No DSC, no 10 bits, no sound, no MST: a dock with two outputs shows one.
+At most 5120 wide. No DSC, no 10 bits, no MST: a dock with two outputs shows one. Sound: `baldur-dp-audio.md`, not tried yet.
 
 ## Board differences
 

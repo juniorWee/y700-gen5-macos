@@ -328,6 +328,8 @@ archives = [
   "build-baldur-sensors.py",
   # The two vibration motors: a click for each key of the on-screen keyboard (docs/baldur-haptics.md).
   "build-baldur-haptics.py",
+  # The rear camera's LED as a torch (docs/baldur-torch.md).
+  "build-baldur-torch.py",
   # DisplayPort on the bottom connector (docs/baldur-dp.md); after the display, whose class description it uses.
   "build-baldur-dp.py",
   # Both cameras (docs/baldur-camera.md) and the microSD slot (docs/baldur-sd.md, after the source storage, whose classes it uses).
@@ -363,10 +365,10 @@ kernel_args = [
   "-v", "serial=3", "debug=0x14e", "vc-text=1", "boot-progress=2", "kt_fixed_zones=120", "-no_slto_panic",
   "timebase-hz=24000000", "smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1", "cpus=8", "acm_fastsim=1", "use_contiguous_hint=0",
   "interrupt-masked-debug-mode=0", "sched_preemption_disable_debug_mode=0",
-  "native-source-storage=1", "native-ufs-root=1", "native-ufs-diagnostics=1", "native-ufs-coherent=0",
-  # userdata is Android F2FS: no WriteBooster flags. The Data store and log windows lie inside the pinned file
-  # /data/local/tmp/macos-root.img, and ShengUfs (PinnedMap.h) refuses any write outside its blocks.
-  "native-ufs-wb=0", "data-persist=2", "log=1",
+  "native-source-storage=1", "native-ufs-root=1", "native-ufs-diagnostics=1",
+  # The Data store and log windows lie inside the pinned file /data/local/tmp/macos-root.img in Android's F2FS userdata, and ShengUfs
+  # (PinnedMap.h) refuses any write outside its blocks. native-ufs-coherent and native-ufs-wb are in the second line below.
+  "data-persist=2", "log=1",
   "panic-hold=1",
   # As wuji on the same SoC: no watchdog backend (watchdogd job off).
   "disable-watchdogd=1",
@@ -404,6 +406,8 @@ kernel_args = [
 # (1000 bytes) and is the only one user space sees (kern.bootargs, which NMAdrenoMetal's nm-* switches come from).
 # baldur-gpu=2: start the Adreno 840 and hand it to Metal once its self test passed, else the CPU draws (1: self test only; 0: off).
 # baldur-shots=<s>: pictures of the panel every so often for tools/pull-lab.py; baldur-lab=<s>: restart (into Android) after that time.
+# native-ufs-coherent=0: cache maintenance around every transfer; 1 or absent: the controller uses the processors' caches, once it has proved at the
+# start that it does (tests/ufs). native-ufs-wb=0: the flash's fast write buffer stays as Android left it; 1 or absent: on.
 [os_overrides."macos-27.3-26C5035r".adt.chosen.string]
 # iceland-gpu-perf=14: starts at 902 MHz; iceland-gpu-dcvs-max=18: up to 1200 MHz while cool (the same chip runs so in UniXNU-iceland and in
 # MiaM1ku's port, also without Android's adaptive clock distribution). The driver steps down from 82 C.

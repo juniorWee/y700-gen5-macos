@@ -17,11 +17,18 @@ The microphones
     iceland IcelandAudioProbe.cpp -> BaldurAudioMic.cpp (graphs, their order, 40 ms buffers)
     sheng package/ShengAudioReach.c -> the capture packets in BaldurAudioReach.c (compared byte for byte, iceland's graph numbers)
     yzddmr6/onepluspad-2pro-macos (BSD-2-Clause-Patent) SoundWire.cpp, CaptureHardware.cpp: how the SoundWire port and bank switch are done
+Sound over DisplayPort
+    mzakamin-hub/UniXNU-iceland a059578 (BSD-2-Clause-Patent, Copyright (c) 2026, UniXNU-iceland contributors; the same SoC),
+    drivers/xnu/bsd/dev/hakios_iceland_adsp.c -> the DisplayPort packets in BaldurAudioReach.c, their order and the 4096-byte pieces in
+    BaldurAudioDp.cpp. tests/dp_packets.inc: what its packet functions give, to compare byte for byte. Its graphs' numbers are those of
+    Linaro's audioreach-topology (BSD-3-Clause), as its NOTICE says.
+    BaldurAudioDp.cpp and hal/Monitor.h themselves: written anew on the pattern of BaldurAudioMic.cpp and hal/Microphone.h
 Facts only, no code
     Awinic's aw882xx driver as in joonhoekim/tb323fu-linux 26d6c9172850 (GPL-2.0): registers and order of the AW88461, layout of the
     parameter file; the same repository's device tree and notes: port, data line and slot width of this tablet's speakers; the microphones'
     SoundWire port, interval, lane, converter mode and the decimators' tuning block
     Linux wcd939x.c, wcd939x-sdw.c, lpass-tx-macro.c, lpass-va-macro.c, soundwire/qcom.c (GPL-2.0): registers
+    joonhoekim/tb323fu-linux 26d6c91: sound over DisplayPort works on this tablet, through DISPLAY_PORT_RX_0 and controller 0
     Linux gcc-kaanapali.c, qcom_q6v5_pas.c, qcom_scm-smc.c (GPL-2.0): clock vote bits, order of the start, wait queue answers
     This tablet under Android: device tree, the amplifiers' registers while music played, the files of the modem partition
 Private, never in this folder: aw882xx_acf.bin (Awinic/Lenovo), which the build links in from local/audio-fw.

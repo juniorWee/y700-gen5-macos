@@ -95,8 +95,10 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchd
 #endif
     ;
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+// prngseedd asks the Secure Enclave for random numbers, finds none, ends at once and was started again every ten seconds. modelcatalogd looks after
+// models for hardware that is not here. "launchctl disable" does not reach either: this file is written anew at every start.
 static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
- "com.apple.ReportMemoryException";
+ "com.apple.ReportMemoryException,com.apple.prngseedd,com.apple.modelcatalogd";
 #endif
 static char policy[6144],jobs[200],enable_jobs[200];
 volatile int sheng_watchdog_policy_status=-1;

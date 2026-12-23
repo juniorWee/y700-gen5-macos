@@ -57,3 +57,7 @@
 0127-baldur-quiet-console.patch
 # A system sleep that switches nothing off, for package/BaldurIdle (boot argument baldur-sleep, off).
 0130-baldur-s2idle.patch
+# Speed: signed cache pages shared by all processes (boot argument shared-auth, on), one address space ID per process, the compressor's reserve.
+0131-shared-auth-cache.patch
+0132-16-bit-asids.patch
+0133-compressor-reserve-4k.patch

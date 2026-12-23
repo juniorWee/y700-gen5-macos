@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* WujiAudioReach.c of UniXNU-wuji (ixame), itself UniXNU-sheng's ShengAudioReach.c and ShengGpr.c: packets unchanged byte for byte
  * (tests/run.sh compares them with the original), only the function prefix changed and the tables are ordinary constants. The capture
- * packets are ShengAudioReach.c's own (package/BaldurQcom), compared in the same way. */
+ * packets are ShengAudioReach.c's own (package/BaldurQcom), compared in the same way. The DisplayPort packets carry the same words as
+ * UniXNU-iceland's hakios_iceland_adsp.c (a059578), compared too. */
 #include "BaldurAudioReach.h"
 
 #define PARAM_HEADER 16u
@@ -45,6 +46,13 @@
 #define POS_GLOBAL_DEV 4u
 #define LPAIF_RXTX 1u
 #define CODEC_TX3 4u
+#define PARAM_MODULE_ENABLE 0x08001026u
+#define PARAM_DATA_LOG 0x08001031u
+#define PARAM_MFC_OUTPUT 0x08001024u
+#define PARAM_VOL_MASTER 0x08001035u
+#define PARAM_DISPLAY_PORT_INTF 0x08001154u
+#define VOL_FULL 8192u                          /* Q13: 0 dB, so what macOS mixes arrives unchanged */
+#define NO_TIME_STAMP 0xff00u
 
 #define AR_MOD_WR_SHMEM 0x07001000u
 #define AR_MOD_PCM_CNV 0x07001003u
@@ -61,6 +69,18 @@
 #define AR_IID_CAP_CNV 0x6022u
 #define AR_IID_CAP_ENC 0x6023u
 #define AR_IID_CAP_SHMEM 0x6024u
+#define AR_MOD_LOG 0x0700101Au
+#define AR_MOD_VOL 0x0700101Bu
+#define AR_MOD_MFC 0x07001015u
+#define AR_MOD_DISPLAY_PORT_SINK 0x07001069u
+#define AR_IID_DP_SHMEM 0x60A0u
+#define AR_IID_DP_DEC 0x60A1u
+#define AR_IID_DP_CNV 0x60A2u
+#define AR_IID_DP_VOL 0x60A3u
+#define AR_IID_DP_MFC 0x60A4u
+#define AR_IID_DP_LOG 0x60A5u
+#define AR_IID_DP_DEVICE_LOG 0x60B0u
+#define AR_IID_DP_SINK 0x60B1u
 
 typedef struct {uint8_t *p; uint32_t n, cap; int bad;} W;
 
@@ -74,7 +94,7 @@ static void set32(W *w, uint32_t at, uint32_t v) {if (at + 4 <= w->n) {w->p[at] 
 
 static void begin(W *w, uint8_t *out, uint32_t capacity, uint32_t port, uint32_t dst, uint32_t token, uint32_t opcode)
 {
-    w->p = out; w->n = 0; w->cap = capacity < WGPR_MAX_PACKET ? capacity : WGPR_MAX_PACKET; w->bad = 0;
+    w->p = out; w->n = 0; w->cap = capacity < WGPR_MAX_LONG_PACKET ? capacity : WGPR_MAX_LONG_PACKET; w->bad = 0;
     put32(w, 0); put32(w, WGPR_DOMAIN_ADSP | WGPR_DOMAIN_APPS << 8); put32(w, port); put32(w, dst); put32(w, token); put32(w, opcode);
 }
 static uint32_t finish(W *w)
@@ -212,18 +232,23 @@ uint32_t baldur_audio_ar_config_playback_stream(uint8_t *out, uint32_t capacity,
     return finish(&w);
 }
 
+static void media_format(W *w, uint32_t iid, const WarFormat *f)
+{
+    const uint32_t at = param_begin(w, iid, PARAM_MEDIA_FORMAT);
+    const uint32_t body = align8(12u + 16u + f->channels);
+    put32(w, 1); put32(w, MEDIA_PCM); put32(w, body + PARAM_HEADER - 12u);
+    put32(w, f->rate); put16(w, f->bits); put16(w, 1); put16(w, f->bits); put16(w, f->bits - 1u); put16(w, 1);
+    put16(w, f->channels);
+    channel_map(w, f->channels);
+    param_end(w, at);
+}
+
 uint32_t baldur_audio_ar_config_playback_shmem(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const WarFormat *f)
 {
     W w;
     begin(&w, out, capacity, port, AR_IID_PLAY_SHMEM, token, WAR_OP_SET_CFG);
     const uint32_t cmd = cmd_payload_start(&w);
-    const uint32_t at = param_begin(&w, AR_IID_PLAY_SHMEM, PARAM_MEDIA_FORMAT);
-    const uint32_t body = align8(12u + 16u + f->channels);
-    put32(&w, 1); put32(&w, MEDIA_PCM); put32(&w, body + PARAM_HEADER - 12u);
-    put32(&w, f->rate); put16(&w, f->bits); put16(&w, 1); put16(&w, f->bits); put16(&w, f->bits - 1u); put16(&w, 1);
-    put16(&w, f->channels);
-    channel_map(&w, f->channels);
-    param_end(&w, at);
+    media_format(&w, AR_IID_PLAY_SHMEM, f);
     cmd_payload_end(&w, cmd);
     return finish(&w);
 }
@@ -336,6 +361,82 @@ uint32_t baldur_audio_ar_read(uint8_t *out, uint32_t capacity, uint32_t port, ui
     W w;
     begin(&w, out, capacity, port, AR_IID_CAP_SHMEM, token, WAR_OP_READ);
     put32(&w, (uint32_t)address); put32(&w, (uint32_t)(address >> 32)); put32(&w, handle); put32(&w, bytes);
+    put32(&w, 0); put32(&w, 0); put32(&w, 0); put32(&w, 0);         /* no metadata */
+    return finish(&w);
+}
+
+/* ---- DisplayPort ---- */
+static const Sg kDpDeviceSg = {WAR_SG_DP_DEVICE, PERF_LOW_LATENCY, DIR_TX, SCENARIO_PLAYBACK}, kDpSg = {WAR_SG_DP, PERF_LOW_LATENCY, DIR_RX, SCENARIO_PLAYBACK};
+static const Container kDpDeviceC = {WAR_SG_DP_DEVICE, POS_STREAM}, kDpC = {WAR_SG_DP, POS_STREAM};
+static const Module kDpDeviceM[2] = {{AR_MOD_LOG, AR_IID_DP_DEVICE_LOG, 1, 1}, {AR_MOD_DISPLAY_PORT_SINK, AR_IID_DP_SINK, 1, 0}};
+static const Link kDpDeviceL[1] = {{AR_IID_DP_DEVICE_LOG, AR_IID_DP_SINK}};
+static const Module kDpM[6] = {{AR_MOD_WR_SHMEM, AR_IID_DP_SHMEM, 0, 1}, {AR_MOD_PCM_DEC, AR_IID_DP_DEC, 1, 1}, {AR_MOD_PCM_CNV, AR_IID_DP_CNV, 1, 1},
+                               {AR_MOD_VOL, AR_IID_DP_VOL, 1, 1}, {AR_MOD_MFC, AR_IID_DP_MFC, 1, 1}, {AR_MOD_LOG, AR_IID_DP_LOG, 1, 1}};
+static const Link kDpL[6] = {{AR_IID_DP_SHMEM, AR_IID_DP_DEC}, {AR_IID_DP_DEC, AR_IID_DP_CNV}, {AR_IID_DP_CNV, AR_IID_DP_VOL},
+                             {AR_IID_DP_VOL, AR_IID_DP_MFC}, {AR_IID_DP_MFC, AR_IID_DP_LOG}, {AR_IID_DP_LOG, AR_IID_DP_DEVICE_LOG}};
+
+static void words(W *w, uint32_t iid, uint32_t id, const uint32_t *v, unsigned n)
+{
+    const uint32_t at = param_begin(w, iid, id);
+    for (unsigned i = 0; i < n; ++i) put32(w, v[i]);
+    set32(w, at + 8, w->n - at - PARAM_HEADER);                      /* exact size, as the reference */
+}
+
+uint32_t baldur_audio_ar_dp_step(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t step, uint32_t *opcode)
+{
+    static const WarFormat kFormat = {48000, 16, 2};
+    static const uint32_t kOn[1] = {1}, kDeviceTap[3] = {0x19ab, 1, 0}, kTap[3] = {0x19af, 1, 0};
+    static const uint32_t kMfc[3] = {48000, 16 | 2 << 16, 1 | 2 << 16}, kVolume[1] = {VOL_FULL}, kInterface[4] = {0, 0, 0, 0};
+    const uint32_t sg = step < WarDpOpen ? WAR_SG_DP_DEVICE : WAR_SG_DP;
+    *opcode = WAR_OP_SET_CFG;
+    switch (step) {
+    case WarDpDeviceOpen:
+        *opcode = WAR_OP_GRAPH_OPEN;
+        return graph_open(out, capacity, port, token, &kDpDeviceSg, &kDpDeviceC, kDpDeviceM, 2, kDpDeviceL, 1);
+    case WarDpOpen:
+        *opcode = WAR_OP_GRAPH_OPEN;
+        return graph_open(out, capacity, port, token, &kDpSg, &kDpC, kDpM, 6, kDpL, 6);
+    case WarDpDevicePrepare:
+    case WarDpPrepare:
+        *opcode = WAR_OP_GRAPH_PREPARE;
+        return baldur_audio_ar_graph_command(out, capacity, port, token, *opcode, sg);
+    case WarDpDeviceStart:
+    case WarDpStart:
+        *opcode = WAR_OP_GRAPH_START;
+        return baldur_audio_ar_graph_command(out, capacity, port, token, *opcode, sg);
+    default:
+        break;
+    }
+    W w;
+    begin(&w, out, capacity, port, step == WarDpMemory ? AR_IID_DP_SHMEM : WAR_APM_IID, token, WAR_OP_SET_CFG);
+    const uint32_t cmd = cmd_payload_start(&w);
+    switch (step) {
+    case WarDpDeviceLog: words(&w, AR_IID_DP_DEVICE_LOG, PARAM_MODULE_ENABLE, kOn, 1); break;
+    case WarDpDeviceLogCode: words(&w, AR_IID_DP_DEVICE_LOG, PARAM_DATA_LOG, kDeviceTap, 3); break;
+    case WarDpDeviceFormat:
+        hw_ep_mf(&w, AR_IID_DP_SINK, &kFormat);
+        frame_size_factor(&w, AR_IID_DP_SINK);
+        words(&w, AR_IID_DP_SINK, PARAM_DISPLAY_PORT_INTF, kInterface, 4);    /* two channels, no multi-stream, controller 0; padding */
+        break;
+    case WarDpDecoder: pcm_output(&w, AR_IID_DP_DEC, &kFormat, INTERLEAVED); break;
+    case WarDpConverter: pcm_output(&w, AR_IID_DP_CNV, &kFormat, DEINTERLEAVED_UNPACKED); break;
+    case WarDpChannels: words(&w, AR_IID_DP_MFC, PARAM_MFC_OUTPUT, kMfc, 3); break;
+    case WarDpLog: words(&w, AR_IID_DP_LOG, PARAM_MODULE_ENABLE, kOn, 1); break;
+    case WarDpLogCode: words(&w, AR_IID_DP_LOG, PARAM_DATA_LOG, kTap, 3); break;
+    case WarDpMemory: media_format(&w, AR_IID_DP_SHMEM, &kFormat); break;
+    case WarDpVolume: words(&w, AR_IID_DP_VOL, PARAM_VOL_MASTER, kVolume, 1); break;
+    default: return 0;
+    }
+    cmd_payload_end(&w, cmd);
+    return finish(&w);
+}
+
+uint32_t baldur_audio_ar_dp_write(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint64_t address, uint32_t handle, uint32_t bytes)
+{
+    W w;
+    begin(&w, out, capacity, port, AR_IID_DP_SHMEM, token, WAR_OP_WRITE);
+    put32(&w, (uint32_t)address); put32(&w, (uint32_t)(address >> 32)); put32(&w, handle); put32(&w, bytes);
+    put32(&w, 0); put32(&w, 0); put32(&w, NO_TIME_STAMP);
     put32(&w, 0); put32(&w, 0); put32(&w, 0); put32(&w, 0);         /* no metadata */
     return finish(&w);
 }

@@ -191,3 +191,5 @@ up to 0.25 s later, so the gap lies inside the run (test scenario `again`).
 Tests: `tests/run.sh` also runs a model of codec, SoundWire and macros with the capture graph, next to playback, with 27 situations and in every second random
 run. It checks every recorded frame's place in time, that no converter runs and no sample stays when nobody records, and that no LPASS register is touched
 without its clock.
+
+Sound to a monitor on the USB-C connector is a third device of the same driver: `baldur-dp-audio.md`.

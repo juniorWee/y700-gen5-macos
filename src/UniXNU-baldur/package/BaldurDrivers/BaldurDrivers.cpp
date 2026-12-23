@@ -40,6 +40,7 @@ const Driver kDrivers[] = {
     {"camera", baldur_camera_start, {"baldur-camera"}, 5, true},
     {"sd", baldur_sd_start, {"baldur-sd"}, 10, true},
     {"video", baldur_video_start, {"baldur-video"}, 5, true},
+    {"torch", baldur_torch_start, {"baldur-torch"}, 2, true},
 };
 
 uint32_t gBegin = 45, gLate, gGap = 60;

@@ -6,6 +6,7 @@
 // baldur-dp-display=0: no display for macOS, the monitor shows colour bars. baldur-dp-mode=1080: 1920x1080 at 60 Hz before the monitor's own
 // wish. baldur-dp-wide=0: no pictures that need two pixels a clock or two mixers (over 2560 wide or 300 MHz). baldur-dp-rate=1..4: at most RBR,
 // HBR, HBR2, HBR3. baldur-dp-test=<s>: the DisplayPort block's own test picture for so long before the display controller's.
+// baldur-dp-audio=1 looks what sound the monitor takes, 2 plays (BaldurDpSound.h).
 #include "BaldurDpDisplay.h"
 #include "BaldurDpEngine.h"
 #include <IOKit/IOLocks.h>
@@ -14,6 +15,9 @@
 
 extern "C" boolean_t ml_set_interrupts_enabled(boolean_t on);
 extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t physical, vm_size_t bytes);
+// package/BaldurAudio/BaldurAudioDp.cpp; a kernel without the sound driver has neither.
+extern "C" bool baldur_audio_dp_on(const char *name, const char *maker, uint32_t product) __attribute__((weak_import));
+extern "C" bool baldur_audio_dp_off(bool leaves, uint32_t ms) __attribute__((weak_import));
 
 namespace {
 
@@ -126,6 +130,12 @@ void releaseDisplay(void *)
     baldur_dp_display_hold(false);
 }
 
+bool openSound(void *, const ModeList &list)
+{
+    return &baldur_audio_dp_on && baldur_audio_dp_on(soundName(list), list.maker, list.product);
+}
+bool closeSound(void *, bool leaves, uint32_t ms) {return !&baldur_audio_dp_off || baldur_audio_dp_off(leaves, ms);}
+
 void run(void *, wait_result_t)
 {
     if (!gEngine.link.open() || !gEngine.scan.open()) {
@@ -166,6 +176,9 @@ extern "C" void baldur_dp_start(void)
     const uint32_t rate = argument("baldur-dp-rate", kRates), test = argument("baldur-dp-test", 0);
     gEngine.link.rateLimit = rate >= 1 && rate <= kRates ? rate : kRates;
     gEngine.display = {nullptr, connectDisplay, disconnectDisplay, clearFrames, holdDisplay, releaseDisplay};
+    const uint32_t sound = argument("baldur-dp-audio", 0);
+    gEngine.sound.level = sound > 2 ? 0 : sound;
+    gEngine.sound.sink = {nullptr, openSound, closeSound};
     gEngine.begin(&gPlug, gLevel, int(argument("baldur-dp-mode", 0)), !argument("baldur-dp-wide", 1), (test > 60 ? 60 : test) * 1000);
     __atomic_store_n(&gPlug.enabled, true, __ATOMIC_RELEASE);
     thread_t thread = nullptr;

@@ -35,15 +35,23 @@ static kern_return_t simCall(io_connect_t c, uint32_t s, const uint64_t *in, uin
     (void)c; (void)in; (void)n; (void)out; (void)m;
     return sim_service_request(s);
 }
-/* The plug-in's one timer, in virtual time. */
-static struct {uint64_t at; void *context; dispatch_function_t f;} timer;
-static void simAfter(uint64_t due, dispatch_queue_t q, void *context, dispatch_function_t f) {(void)q; timer.at = due; timer.context = context; timer.f = f;}
+/* The plug-in's timers, in virtual time: the look for the microphones and the one for a monitor. */
+static struct {uint64_t at; void *context; dispatch_function_t f;} timers[2];
+static void simAfter(uint64_t due, dispatch_queue_t q, void *context, dispatch_function_t f)
+{
+    (void)q;
+    const int i = timers[0].f != NULL;
+    if (timers[i].f) sim_wrong("more timers than looks", 0);
+    timers[i].at = due; timers[i].context = context; timers[i].f = f;
+}
 void sim_hal_timer(void)
 {
-    if (!timer.f || sim_ticks() < timer.at) return;
-    const dispatch_function_t f = timer.f;
-    timer.f = NULL;
-    f(timer.context);
+    for (int i = 0; i < 2; ++i) {
+        if (!timers[i].f || sim_ticks() < timers[i].at) continue;
+        const dispatch_function_t f = timers[i].f;
+        timers[i].f = NULL;
+        f(timers[i].context);
+    }
 }
 #define dispatch_after_f(when, queue, context, f) simAfter(when, queue, context, f)
 #define dispatch_time(base, delta) (sim_ticks() + (uint64_t)(delta) * 3 / 125)
@@ -72,7 +80,8 @@ static OSStatus hostChanged(AudioServerPlugInHostRef h, AudioObjectID o, UInt32 
 static AudioServerPlugInHostInterface host = {.PropertiesChanged = hostChanged};
 static AudioServerPlugInDriverRef plugIn;
 static unsigned offset;
-static int microphones;
+static int microphones, monitor;
+static unsigned monitorOffset;
 
 int sim_hal_load(void)
 {
@@ -85,8 +94,15 @@ int sim_hal_devices(void)
     UInt32 v = 0, got = 0, list[4] = {0};
     if ((*plugIn)->GetPropertyData(plugIn, kPlugIn, 0, &a, 0, NULL, sizeof list, &got, list)) return -1;
     if (!got) return 0;
-    if (list[0] != kDevice || (got != 4 && (got != 8 || list[1] != kMicDevice))) return -1;
-    microphones = got == 8;
+    const int named = list[got / 4 - 1] == kMonitorDevice, others = (int)(got / 4) - named;
+    if (list[0] != kDevice || others < 1 || others > 2 || (others == 2 && list[1] != kMicDevice)) return -1;
+    microphones = others == 2;
+    monitor = named;
+    if (named) {
+        a.mSelector = kAudioDevicePropertySafetyOffset; a.mScope = kAudioObjectPropertyScopeOutput;
+        if ((*plugIn)->GetPropertyData(plugIn, kMonitorDevice, 0, &a, 0, NULL, sizeof v, &got, &v) || got != 4) return -1;
+        monitorOffset = v;
+    }
     a.mSelector = kAudioDevicePropertySafetyOffset; a.mScope = kAudioObjectPropertyScopeOutput;
     if ((*plugIn)->GetPropertyData(plugIn, kDevice, 0, &a, 0, NULL, sizeof v, &got, &v) || got != 4) return -1;
     offset = v;                                 /* read once, when the device appears */
@@ -141,6 +157,52 @@ void sim_hal_mic_level(float v, int muted)
 }
 unsigned sim_hal_mic_misses(void) {return gControl ? ((ShengAudioDiag *)((uint8_t *)gControl + SHENG_AUDIO_DIAG_OFFSET))->in_misses : 0;}
 unsigned sim_hal_period(void) {return gZeroPeriod;}
+int sim_hal_monitor(void) {return monitor;}
+unsigned sim_hal_monitor_offset(void) {return monitorOffset;}
+int sim_hal_monitor_start(void) {return (*plugIn)->StartIO(plugIn, kMonitorDevice, 3);}
+int sim_hal_monitor_stop(void) {return (*plugIn)->StopIO(plugIn, kMonitorDevice, 3);}
+void sim_hal_monitor_time(double *sample, uint64_t *at, uint64_t *seed)
+{
+    UInt64 h = 0, s = 0;
+    if ((*plugIn)->GetZeroTimeStamp(plugIn, kMonitorDevice, 3, sample, &h, &s)) return;
+    *at = h; *seed = s;
+}
+void sim_hal_monitor_write(double sample, unsigned frames, const float *mix)
+{
+    AudioServerPlugInIOCycleInfo info;
+    memset(&info, 0, sizeof info);
+    info.mOutputTime.mSampleTime = sample;
+    (*plugIn)->DoIOOperation(plugIn, kMonitorDevice, kMonitorStream, 3, kAudioServerPlugInIOOperationWriteMix, frames, &info, (void *)(uintptr_t)mix, NULL);
+}
+int16_t sim_hal_monitor_sample(uint64_t t, int channel, float value)
+{
+    const uint32_t seed = sheng_audio_hash((uint32_t)t ^ (uint32_t)(t >> 32) ^ 3u);
+    return sheng_audio_quantize(value, channel ? seed ^ 0x9e3779b9u : seed, value != 0);
+}
+void sim_hal_monitor_level(float v, int muted)
+{
+    AudioObjectPropertyAddress a = {kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, 0};
+    const UInt32 m = muted ? 1 : 0;
+    (*plugIn)->SetPropertyData(plugIn, kMonitorVolume, 0, &a, 0, NULL, sizeof v, &v);
+    a.mSelector = kAudioBooleanControlPropertyValue;
+    (*plugIn)->SetPropertyData(plugIn, kMonitorMute, 0, &a, 0, NULL, sizeof m, &m);
+}
+int sim_hal_monitor_named(const char *name, const char *uid)
+{
+    static const AudioObjectPropertySelector ask[2] = {kAudioObjectPropertyName, kAudioDevicePropertyDeviceUID};
+    int same = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        const AudioObjectPropertyAddress a = {ask[i], kAudioObjectPropertyScopeGlobal, 0};
+        CFStringRef s = NULL;
+        UInt32 got = 0;
+        char text[64] = "";
+        if ((*plugIn)->GetPropertyData(plugIn, kMonitorDevice, 0, &a, 0, NULL, sizeof s, &got, &s) || !s) return 0;
+        (void)CFStringGetCString(s, text, sizeof text, kCFStringEncodingISOLatin1);
+        CFRelease(s);
+        same += !strcmp(text, i ? uid : name);
+    }
+    return same == 2;
+}
 
 /* Everything a new device is asked, for every object, in every scope: an answer has the size that was announced, fits, and each object
  * that is listed answers what its class must answer. */
@@ -162,9 +224,10 @@ int sim_hal_properties(void)
         kAudioLevelControlPropertyDecibelRange, kAudioBooleanControlPropertyValue};
     static const AudioObjectPropertyScope scopes[] = {kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyScopeInput};
     int wrong = 0;
-    for (AudioObjectID o = 1; o < 20; ++o) {
+    for (AudioObjectID o = 1; o < 30; ++o) {
         const int real = o == kPlugIn || (gControl && (o == kDevice || o == kOutStream || o == kVolume || o == kMute)) ||
-                         (gIn && (o == kMicDevice || o == kInStream || o == kInVolume || o == kInMute));
+                         (gIn && (o == kMicDevice || o == kInStream || o == kInVolume || o == kInMute)) ||
+                         (monitor && (o == kMonitorDevice || o == kMonitorStream || o == kMonitorVolume || o == kMonitorMute));
         int answered = 0;
         for (unsigned s = 0; s < 3; ++s)
             for (unsigned k = 0; k < sizeof ask / sizeof *ask; ++k) {
@@ -204,9 +267,36 @@ int sim_hal_properties(void)
         if (op >= sizeof ops / sizeof *ops) break;
         (*plugIn)->WillDoIOOperation(plugIn, kDevice, 1, ops[op], &will, &inPlace);
         if (will != (ops[op] == kAudioServerPlugInIOOperationWriteMix)) {printf("operation %#x: %d\n", ops[op], will); ++wrong;}
+        (*plugIn)->WillDoIOOperation(plugIn, kMonitorDevice, 3, ops[op], &will, &inPlace);
+        if (will != (ops[op] == kAudioServerPlugInIOOperationWriteMix)) {printf("monitor operation %#x: %d\n", ops[op], will); ++wrong;}
         if (!gIn) continue;
         (*plugIn)->WillDoIOOperation(plugIn, kMicDevice, 2, ops[op], &will, &inPlace);
         if (will != (ops[op] == kAudioServerPlugInIOOperationReadInput)) {printf("microphone operation %#x: %d\n", ops[op], will); ++wrong;}
+    }
+    if (monitor) {                              /* a device that only plays, known by its name */
+        static const struct {AudioObjectPropertySelector s; AudioObjectPropertyScope scope; UInt32 bytes; AudioObjectID first;} lists[] = {
+            {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, 0, 0}, {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, 4, kMonitorStream},
+            {kAudioObjectPropertyControlList, kAudioObjectPropertyScopeGlobal, 8, kMonitorVolume}, {kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, 12, kMonitorStream},
+            {kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, 4, kAudioDeviceTransportTypeDisplayPort},
+            {kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeOutput, 4, 1}, {kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeInput, 4, 0}};
+        for (unsigned i = 0; i < sizeof lists / sizeof *lists; ++i) {
+            const AudioObjectPropertyAddress q = {lists[i].s, lists[i].scope, 0};
+            memset(list, 0, sizeof list);
+            (*plugIn)->GetPropertyData(plugIn, kMonitorDevice, 0, &q, 0, NULL, sizeof list, &got, list);
+            if (got != lists[i].bytes || list[0] != lists[i].first) {printf("monitor list %u: %u bytes, first %u\n", i, got, list[0]); ++wrong;}
+        }
+        AudioObjectPropertyAddress q = {kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, 0};
+        CFStringRef uid = NULL;
+        (*plugIn)->GetPropertyData(plugIn, kMonitorDevice, 0, &q, 0, NULL, sizeof uid, &got, &uid);
+        q.mSelector = kAudioPlugInPropertyTranslateUIDToDevice;
+        list[0] = 0;
+        if (uid) {(*plugIn)->GetPropertyData(plugIn, kPlugIn, 0, &q, sizeof uid, &uid, sizeof list, &got, list); CFRelease(uid);}
+        if (list[0] != kMonitorDevice) {printf("the monitor's name leads to %u\n", list[0]); ++wrong;}
+        q.mSelector = kAudioStreamPropertyVirtualFormat;
+        AudioStreamBasicDescription f = format(2);
+        if ((*plugIn)->SetPropertyData(plugIn, kMonitorStream, 0, &q, 0, NULL, sizeof f, &f)) {printf("the monitor refuses its own format\n"); ++wrong;}
+        f.mSampleRate = 44100;
+        if (!(*plugIn)->SetPropertyData(plugIn, kMonitorStream, 0, &q, 0, NULL, sizeof f, &f)) {printf("the monitor accepts another rate\n"); ++wrong;}
     }
     if (!gIn) return wrong;
     /* The microphones: a device that only takes. */

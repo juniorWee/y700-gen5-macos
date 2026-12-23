@@ -50,6 +50,7 @@ def main():
     build([SOURCE / 'pace/baldur-smooth.m'], out / 'bin/baldur-smooth', 'org.baldur.smooth', ('AppKit', 'Foundation', 'CoreGraphics'))
     build([SOURCE / 'gl/baldur-gl-test.c'], out / 'bin/baldur-gl-test', 'org.baldur.gl-test', ('OpenGL', 'IOSurface', 'IOKit', 'CoreFoundation'))
     build([SOURCE / 'memory/baldur-membench.c'], out / 'bin/baldur-membench', 'org.baldur.membench', ())
+    build([SOURCE / 'disk/baldur-diskbench.c'], out / 'bin/baldur-diskbench', 'org.baldur.diskbench', ())
     build([SOURCE / 'threads/baldur-threads.c'], out / 'bin/baldur-threads', 'org.baldur.threads', ())
     build([SOURCE / 'pace/baldur-night.m'], out / 'bin/baldur-night', 'org.baldur.night', ('Foundation',))
     location = DEVICE / 'package/BaldurLocation/userland'

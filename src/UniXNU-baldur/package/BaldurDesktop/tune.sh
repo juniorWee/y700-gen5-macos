@@ -8,11 +8,7 @@ apps=/private/var/db/.baldur-no-relaunch-1
 powerkey=/private/var/db/.baldur-power-key-1
 user=$(/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null) || exit 0
 uid=$(/usr/bin/id -u "$user") || exit 0
-# From onepluspad-2pro-macos image/disabled-jobs: jobs that respawn or download models this hardware cannot use.
-for job in com.apple.modelcatalogd com.apple.prngseedd com.apple.security.xprotectd com.apple.endpointsecurity.endpointsecurityd; do
-    /bin/launchctl disable "system/$job"
-    /bin/launchctl bootout "system/$job" 2>/dev/null
-done
+# System services are switched off in the kernel (package/BootWatchdogPolicy.c), which writes launchd's list before launchd reads it.
 /bin/launchctl disable "gui/$uid/com.apple.ModelCatalogAgent"
 # At every login it opens a window about old crash reports; the reports themselves are still written.
 /bin/launchctl disable "gui/$uid/com.apple.DiagnosticsReporter"

@@ -20,6 +20,7 @@ void baldur_sensors_start(void);   // before audio: it waits for the DSP that au
 void baldur_haptics_start(void);
 void baldur_camera_start(void);
 void baldur_video_start(void);
+void baldur_torch_start(void);
 void baldur_sd_start(void);
 bool baldur_sd_shutdown(void);      // nothing is being written to the card any more (6 s at most)
 void baldur_dp_early(void);        // the external display for macOS, unplugged; touches no hardware

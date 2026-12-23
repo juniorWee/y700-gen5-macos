@@ -75,6 +75,7 @@ def kernel() -> None:
         (cxx, SOURCE / "BaldurAudioI2c.cpp"),
         (cxx, SOURCE / "BaldurAudioPas.cpp"),
         (cxx, SOURCE / "BaldurAudioMic.cpp"),
+        (cxx, SOURCE / "BaldurAudioDp.cpp"),
         (cxx, SOURCE / "BaldurAudio.cpp"),
         (cxx, SOURCE / SERVICE),
     ):

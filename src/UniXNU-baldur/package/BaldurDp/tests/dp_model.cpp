@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The driver against a model of the hardware: registers with clocks that must run, an I2C switch on two pins, a PHY that locks when it is set up,
 // a monitor behind the AUX channel that trains only with the right levels and patterns, a display controller that counts frames. The model stops
-// the test when a block without clock is touched, as the tablet would.
+// the test when a block without clock is touched, as the tablet would. The sound driver is a few lines that say when the DSP sends.
 #define BALDUR_DP_MODEL 1
 #include "../BaldurDpEngine.h"
 #include <assert.h>
@@ -52,6 +52,7 @@ struct Model {
     bool reading = false, underrunning = false, frozen = false, translated = false, busyIntf = false;
     Sink sink;
     std::function<void()> tick;
+    std::function<void(uint64_t, uint32_t)> wrote;
     // switch
     uint8_t fsa[256] = {};
     int bit = 0, byteNo = 0;
@@ -262,6 +263,7 @@ struct Model {
     void store(uint64_t at, uint32_t v)
     {
         clocked(at);
+        if (wrote) wrote(at, v);
         // The panel's blocks are only read.
         if (at >= kMdp && at < kMdp + kMdpBytes) {
             const uint32_t o = uint32_t(at - kMdp);
@@ -815,6 +817,265 @@ static void pulledAnywhere()
     printf("pulled at %u moments\n", stages);
 }
 
+// ---- sound -----------------------------------------------------------------------------------------------------------------------------
+
+using Bytes = std::vector<uint8_t>;
+static Bytes soundEdid(uint8_t flags, std::vector<Bytes> blocks, uint8_t revision = 3)      // data blocks of the CTA extension: header byte and content
+{
+    Bytes e = monitorEdid(vic(97), {});
+    memset(&e[128], 0, 128);
+    unsigned at = 132;
+    for (const Bytes &b : blocks) for (uint8_t v : b) e[at++] = v;
+    e[128] = 2, e[129] = revision, e[130] = uint8_t(at - 128), e[131] = flags;
+    sum(&e[128]);
+    return e;
+}
+static void soundEdidTests()
+{
+    SoundOffer o;
+    const auto reads = [&](const Bytes &e) {readSound(e.data(), unsigned(e.size()), o); return o.enough();};
+    const Bytes vics = {0x42, 97, 16}, speakers = {0x83, 1, 0, 0};
+    CHECK(!reads(monitorEdid(vic(16), {16, 4})) && o.blocks == 1 && !o.descriptors);        // CTA block without a word about sound
+    CHECK(reads(soundEdid(0x40, {vics})) && o.basic && !o.pcm);
+    CHECK(reads(soundEdid(0x00, {{0x23, 0x09, 0x04, 0x01}})) && !o.basic && o.pcm && o.channels == 2 && o.rates == 4 && o.sizes == 1);
+    CHECK(reads(soundEdid(0x40, {vics, {0x29, 0x0f, 0x7f, 0x07, 0x15, 0x07, 0x50, 0x09, 0x1f, 0x07}, speakers})) && o.descriptors == 3 && o.channels == 8 && o.rates == 0x7f);
+    CHECK(!reads(soundEdid(0, {{0x23, 0x09, 0x03, 0x01}})) && o.descriptors == 1);           // no 48 kHz
+    CHECK(!reads(soundEdid(0, {{0x23, 0x09, 0x04, 0x06}})));                                 // no 16 bits
+    CHECK(!reads(soundEdid(0, {{0x23, 0x08, 0x04, 0x01}})));                                 // one channel
+    CHECK(!reads(soundEdid(0, {{0x23, 0x15, 0x04, 0x01}})));                                 // AC-3 only
+    CHECK(!reads(soundEdid(0, {{0x22, 0x09, 0x04}, vics})));                                 // cut off
+    CHECK(reads(soundEdid(0x40, {}, 2)) && !reads(soundEdid(0x40, {}, 1)));                  // the first revision has other flags
+    CHECK(!reads(soundEdid(0, {{0x23, 0x09, 0x04, 0x01}}, 2)));                              // and no data blocks before the third
+    Bytes e = soundEdid(0x40, {});
+    e[255] ^= 1;
+    CHECK(!reads(e) && !o.blocks);
+    readSound(e.data(), 0, o), CHECK(!o.enough());
+    readSound(e.data(), 128, o), CHECK(!o.enough());
+    e = soundEdid(0x40, {});
+    e.resize(384), memcpy(&e[256], &e[128], 128), e[128] = 0x70, sum(&e[128]);               // behind a DisplayID block
+    CHECK(reads(e) && o.blocks == 1);
+    uint32_t seed = 7;
+    for (int round = 0; round < 40000; ++round) {
+        Bytes g(256);
+        for (uint8_t &v : g) seed = seed * 1103515245 + 12345, v = uint8_t(seed >> 20);
+        g[128] = 2, sum(&g[128]);
+        (void)reads(g);
+    }
+    ModeList l = {};
+    const auto named = [&](const char *name) {snprintf(l.name, sizeof l.name, "%s", name); return std::string(soundName(l));};
+    CHECK(named("Mi 27 NU") == "Mi 27 NU" && named("") == "DisplayPort" && named("--") == "DisplayPort" && named("XXXX") == "DisplayPort" && named("2700") == "DisplayPort" && named("U2") == "U2");
+}
+
+struct Player {                                                     // the sound driver and the DSP
+    Machine &x;
+    bool up = false, there = false, deaf = false, absent = false;
+    unsigned opens = 0, closes = 0, leaves = 0, late = 0, closeMs = 40;
+    std::string name;
+    std::vector<std::pair<uint32_t, uint32_t>> words;               // written to the engine's registers, in order
+
+    explicit Player(Machine &machine, unsigned level = 2) : x(machine)
+    {
+        x.m.sink.edid = soundEdid(0x40, {{0x42, 97, 4}, {0x23, 0x09, 0x04, 0x01}});
+        x.e->sound.level = level;
+        x.e->sound.sink = {this,
+                           [](void *c, const ModeList &l) {
+                               Player *p = static_cast<Player *>(c);
+                               CHECK(p->engine() && !p->up);
+                               ++p->opens, p->name = soundName(l);
+                               return p->up = p->there = !p->absent;
+                           },
+                           [](void *c, bool leaves, uint32_t ms) {
+                               Player *p = static_cast<Player *>(c);
+                               CHECK(p->up ? p->engine() && ms >= 500 : leaves);
+                               ++p->closes, p->leaves += leaves;
+                               if (leaves) p->there = false;
+                               if (!p->up) return true;
+                               dp_pause((p->deaf ? ms : p->closeMs) * 1000);
+                               p->late += p->deaf;
+                               p->up = false;
+                               return !p->deaf;
+                           }};
+        x.m.wrote = [this](uint64_t at, uint32_t v) {
+            const uint32_t o = uint32_t(at - kLink);
+            const bool ours = o == 0x44 || (o >= 0x200 && o < 0x300);
+            if (at >= kLink && at < kLink + 0x400 && ours) {
+                words.push_back({o, v});
+                if (o == 0x200 && !(v & 1)) CHECK(!up);             // never under the DSP's feet
+                return;
+            }
+            // While the engine runs nobody changes the link, the mode, a clock or the PHY.
+            const bool link = (at >= kLink && at < kPixel + 0x400) || (at >= kDispCc && at < kDispCc + 0xa000) || (at >= kPhy && at < kPhy + 0x4000) || at == kMdp + Scan::kIntf;
+            if (link) CHECK(!engine() && !up);
+        };
+    }
+    bool engine() {return x.m.r[kLink + 0x200] & 1;}
+    bool untouched()                                                // every word as the model began
+    {
+        for (uint32_t at = 0x200; at < 0x300; at += 4) if (x.m.r[kLink + at] != (at == 0x228 ? 0x1000u : at == 0x22c ? 0xfu : at == 0x200 ? 0x10u : 0)) return false;
+        return x.m.r[kLink + 0x44] == 0x1003f;
+    }
+    void before()
+    {
+        x.m.r[kLink + 0x228] = 0x1000, x.m.r[kLink + 0x22c] = 0xf, x.m.r[kLink + 0x200] = 0x10, x.m.r[kLink + 0x44] = 0x1003f;
+    }
+};
+
+static void soundTests()
+{
+    soundEdidTests();
+    {   // off: not one word, whatever the monitor offers
+        Machine x;
+        Player p(x, 0);
+        p.before();
+        x.report(3, true), x.run(8000);
+        CHECK(x.drawing && !p.opens && !p.closes && p.words.empty() && p.untouched() && !x.says("DpAudio"));
+        x.pull(), x.run(1000), x.same();
+        CHECK(p.words.empty() && !p.closes && !x.says("DpAudio"));
+    }
+    {   // looks only
+        Machine x;
+        Player p(x, 1);
+        p.before();
+        x.report(3, true), x.run(8000);
+        CHECK(x.drawing && !p.opens && p.words.empty() && p.untouched());
+        CHECK(x.says("DpAudio: capability: 1 CTA blocks, basic audio yes, 1 descriptors, stereo PCM at 48 kHz described") && x.says("would write 228: 00101066 (is 00001000)") &&
+              x.says("would write 210: 80004130") && x.says("nothing is written"));
+        x.pull(), x.run(1000), x.same();
+        CHECK(p.words.empty() && !p.closes);
+    }
+    {   // a monitor without sound
+        Machine x;
+        Player p(x);
+        x.m.sink.edid = monitorEdid(vic(97), {16});
+        x.report(3, true), x.run(8000);
+        CHECK(x.drawing && !p.opens && p.words.empty() && x.says("this monitor has no sound for us"));
+        x.m.sink.edid.clear();
+        x.pull(), x.run(1000), x.report(3, true), x.run(9000);
+        CHECK(x.drawing && !p.opens && p.words.empty());
+    }
+    {   // the words and their order, from UniXNU-iceland; then off, everything as before, and once more with the next plug
+        Machine x;
+        Player p(x);
+        p.before();
+        x.report(3, true), x.run(8000);
+        const std::vector<std::pair<uint32_t, uint32_t>> on = {
+            {0x228, 0x00101066}, {0x22c, 0x0000000c}, {0x240, 0xce020000}, {0x244, 0x67010000}, {0x230, 0x67010000}, {0x234, 0x33443517}, {0x2a8, 0x84840000}, {0x2ac, 0x3344d71b},
+            {0x278, 0xd8050000}, {0x27c, 0x00004b0f}, {0x290, 0x71060000}, {0x294, 0x00004b0f}, {0x210, 0x80004130}, {0x044, 0x00000025}, {0x200, 0x11}};
+        CHECK(x.drawing && p.up && p.opens == 1 && p.engine() && p.words == on && p.name == "TEST 1");
+        CHECK(!x.says("read otherwise 1") && x.says("engine on: HBR3, 4 lanes, 14 words set, 0 read otherwise"));
+        x.run(20000);
+        CHECK(p.up && p.opens == 1 && p.words == on && x.says("DpAudio: engine: config 00000011"));
+        x.pull(), x.run(1000), x.same();
+        CHECK(!p.up && !p.there && p.closes == 1 && p.leaves == 1 && p.untouched() && x.says("words put back"));
+        p.words.clear();
+        x.report(3, true), x.run(8000);
+        CHECK(p.up && p.opens == 2 && p.words == on);
+        x.pull(), x.run(1000), x.same();
+        CHECK(p.untouched());
+    }
+    {   // every rate and width of the link; a packet somebody else has set up stays
+        const uint32_t clock[4] = {0x80004100, 0x80004110, 0x80004120, 0x80004130}, levels[5] = {0, 14, 8, 0, 5};
+        for (unsigned rate = 0; rate < 4; ++rate)
+            for (unsigned lanes : {1u, 2u, 4u}) {
+                Machine x;
+                Player p(x);
+                x.m.sink.worksRate = rate, x.m.sink.worksLanes = lanes, x.m.sink.edid[54 + 0] = 0;
+                Mode small = vic(4);
+                detailed(&x.m.sink.edid[54], small), sum(&x.m.sink.edid[0]);
+                x.m.r[kLink + 0x294] = 0x00120000;
+                x.report(3, true), x.run(12000);
+                CHECK(x.drawing && p.up && x.e->link.rate == rate && x.e->link.lanes == lanes);
+                CHECK(x.m.r[kLink + 0x210] == clock[rate] && x.m.r[kLink + 0x44] == levels[lanes] && x.m.r[kLink + 0x228] == 0x100026 && !x.m.r[kLink + 0x290] && x.m.r[kLink + 0x294] == 0x120000);
+                x.pull(), x.run(1000), x.same();
+            }
+    }
+    {   // another mode, and the same one again after a fault: off before, on after, the monitor stays known
+        Machine x;
+        Player p(x);
+        p.before();
+        x.report(3, true), x.run(8000);
+        unsigned i = 0;
+        while (x.e->list.mode[i].h != 720) ++i;
+        for (unsigned round = 1; round < 6; ++round) {
+            p.words.clear();
+            x.e->wantedMode = round & 1 ? int(i) : 0, x.run(3000);
+            CHECK(x.drawing && x.connects == 1 && p.up && p.there && p.opens == round + 1 && p.closes == round && !p.leaves && p.engine());
+        }
+        x.m.sink.dpcd[0x202] = 0, x.m.sink.dpcd[0x204] = 0;
+        x.report(3, true, true), x.run(9000);
+        CHECK(x.drawing && p.up && p.there && p.opens == 7 && !p.leaves);
+        x.m.tick = [&] {x.m.underrunning = x.m.r[kMdp + Scan::kIntf + 0x60] & 1;};           // the asked mode does not work: macOS sees a plug
+        x.e->wantedMode = 0, x.run(15000);
+        CHECK(x.drawing && x.connects == 2 && p.up && p.opens == 8 && p.leaves == 1);
+        x.m.tick = nullptr;
+        x.pull(), x.run(1000), x.same();
+        CHECK(!p.up && !p.there && p.untouched());
+    }
+    {   // the DSP does not answer: the picture waits a second and goes on
+        Machine x;
+        Player p(x);
+        p.before(), p.deaf = true;
+        x.report(3, true), x.run(8000);
+        unsigned i = 0;
+        while (x.e->list.mode[i].h != 720) ++i;
+        x.e->wantedMode = int(i), x.run(4000);
+        CHECK(x.drawing && p.opens == 2 && p.late == 1 && x.says("the stream is not closed after 1000 ms"));
+        x.pull(), x.run(1500), x.same();
+        CHECK(p.late == 2 && p.untouched());
+    }
+    {   // no sound driver: the engine does not stay on
+        Machine x;
+        Player p(x);
+        p.before(), p.absent = true;
+        x.report(3, true), x.run(8000);
+        CHECK(x.drawing && p.opens == 1 && !p.engine() && p.untouched() && x.says("no sound driver takes the monitor"));
+        x.pull(), x.run(1000), x.same();
+        CHECK(!p.closes);
+    }
+    {   // the adapter loses its monitor
+        Machine x;
+        Player p(x);
+        x.m.sink.dpcd[5] = 0x11, x.m.sink.dpcd[0x80] = 3, x.m.sink.dpcd[0x81] = 120, x.m.sink.dpcd[0x200] = 1;
+        x.report(3, true), x.run(9000);
+        CHECK(x.drawing && p.up);
+        x.m.sink.dpcd[0x200] = 0;
+        x.report(3, true, true), x.run(1500);
+        CHECK(!x.drawing && !p.up && !p.there && x.e->state == Engine::kNoMonitor);
+        x.m.sink.dpcd[0x200] = 1;
+        x.report(3, true, true), x.run(9000);
+        CHECK(x.drawing && p.up && p.opens == 2);
+        x.pull(), x.run(1000), x.same();
+    }
+    // Pulled at any moment while it plays and while the mode changes, with a DSP that answers and one that does not.
+    unsigned pulls = 0;
+    for (uint64_t at = 0; at < 3000; at += at < 400 ? 3 : 41) {
+        Machine x;
+        Player p(x);
+        p.before(), p.deaf = pulls & 1, p.closeMs = 40 + pulls % 90;
+        x.report(3, true), x.run(5000);
+        CHECK(p.up);
+        unsigned i = 0;
+        while (x.e->list.mode[i].h != 720) ++i;
+        x.e->wantedMode = int(i);
+        x.m.steps = 0;
+        bool done = false;
+        x.m.tick = [&] {
+            if (done || x.m.steps < at) return;
+            done = true, x.m.sink.dead = true;
+            if (pulls & 2) x.report(3, false);
+            else x.pull();
+        };
+        while (!done) dp_pause(x.e->step() * 1000);
+        const uint64_t from = x.m.us;
+        while (x.e->used && x.m.us - from < 5000000) dp_pause(x.e->step() * 1000);
+        CHECK(x.m.us - from < 3500000);
+        x.run(500), x.same();
+        CHECK(!p.up && !p.there && p.untouched());
+        ++pulls;
+    }
+    printf("sound: all passed, pulled at %u moments\n", pulls);
+}
+
 int main(int count, char **)
 {
     verbose = count > 1;
@@ -824,5 +1085,6 @@ int main(int count, char **)
     goodDay();
     badDays();
     pulledAnywhere();
+    soundTests();
     printf("all tests passed\n");
 }

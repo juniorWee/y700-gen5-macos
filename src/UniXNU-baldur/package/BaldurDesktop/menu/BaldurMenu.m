@@ -8,6 +8,7 @@
 #include <notify.h>
 #include "HardwareGpu.h"
 #include "PanelProfile.h"
+#include "TorchSwitch.h"
 #include "rotate/Portrait.h"
 
 static NSString *say(NSString *en, NSString *zh) {
@@ -201,7 +202,7 @@ static BOOL somethingPlays(void) {
 @interface BaldurMenu : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong) NSStatusItem *item;
 @property(strong) NSMenu *angles;
-@property(strong) NSMenuItem *automatic, *floating, *apple, *bySensor, *portrait, *white;
+@property(strong) NSMenuItem *automatic, *floating, *apple, *bySensor, *portrait, *white, *torch;
 @property(strong) NSMenu *sounds, *clicks;
 @property(strong) NSMenuItem *charge, *chargeState, *rest;
 @property(strong) NSMenu *minutes;
@@ -317,10 +318,24 @@ static BOOL somethingPlays(void) {
     self.clicksTold = tellKernel(@"BaldurHapticStrength", @(sender.tag));
     tellKernel(@"BaldurClick", @1);      // to feel it
 }
+- (void)chooseTorch:(NSMenuItem *)sender {
+    const int error = torch_set((int)sender.tag);
+    if (!error) return;
+    NSLog(@"BaldurMenu: torch %ld -> %s", (long)sender.tag, strerror(error));
+    NSBeep();
+}
+// Not kept: the kernel switches it off by itself, after ten minutes at the latest.
+- (void)showTorch {
+    const int level = torch_level();
+    self.torch.hidden = level < 0;                                             // no torch in this kernel (baldur-torch)
+    self.torch.state = level > 0 ? NSControlStateValueOn : NSControlStateValueOff;
+    for (NSMenuItem *entry in self.torch.submenu.itemArray) entry.state = entry.tag == level ? NSControlStateValueOn : NSControlStateValueOff;
+}
 - (void)pair:(id)sender { (void)sender; [self run:@"baldur-bt-pair" args:@[]]; }
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     (void)menu;
     [self showCharge];
+    [self showTorch];
     self.automatic.state = self.keyboardIsAutomatic ? NSControlStateValueOn : NSControlStateValueOff;
     self.apple.state = self.keyboardIsApple ? NSControlStateValueOn : NSControlStateValueOff;
     for (NSMenuItem *entry in self.sounds.itemArray) entry.state = entry.tag == self.sound ? NSControlStateValueOn : NSControlStateValueOff;
@@ -376,6 +391,15 @@ static BOOL somethingPlays(void) {
         entry.target = self;
     }
     [menu addItemWithTitle:say(@"Sound Effect", @"音效") action:nil keyEquivalent:@""].submenu = self.sounds;
+    NSMenu *levels = [NSMenu new];
+    NSArray<NSString *> *lights = @[say(@"Off", @"关闭"), say(@"Low", @"弱"), say(@"Middle", @"中"), say(@"High", @"强")];
+    for (NSInteger i = 0; i < kTorchLevels; ++i) {
+        NSMenuItem *entry = [levels addItemWithTitle:lights[i] action:@selector(chooseTorch:) keyEquivalent:@""];
+        entry.tag = i;
+        entry.target = self;
+    }
+    self.torch = [menu addItemWithTitle:say(@"Torch", @"手电筒") action:nil keyEquivalent:@""];
+    self.torch.submenu = levels;
     NSMenu *charge = [NSMenu new];
     self.chargeState = [charge addItemWithTitle:@"" action:nil keyEquivalent:@""];
     self.rest = [charge addItemWithTitle:say(@"Rest the Battery at This Charge", @"旁路供电（电池停在当前电量）") action:@selector(restBattery:) keyEquivalent:@""];

@@ -22,13 +22,16 @@
 #define SHENG_AUDIO_PERIOD_FRAMES 480u        /* 10 ms */
 #define SHENG_AUDIO_RING_FRAMES 65536u        /* 1.37 s: room for the 300 ms lead and the audio server's late IO cycles */
 
-enum {ShengAudioMemoryControl = 0, ShengAudioMemoryOutput = 1, ShengAudioMemoryInput = 2};
+enum {ShengAudioMemoryControl = 0, ShengAudioMemoryOutput = 1, ShengAudioMemoryInput = 2,
+      ShengAudioMemoryMonitor = 3, ShengAudioMemoryMonitorOutput = 4};     /* baldur: a ShengAudioMonitor; the monitor's ring */
 enum {ShengAudioStartOutput = 0, ShengAudioStopOutput = 1, ShengAudioStartInput = 2, ShengAudioStopInput = 3};
 /* Scalar input: the address of CoreAudio's host clock frequency constant in the caller (24 MHz, the timer of Apple's chips); the service
  * sets it to this board's timer frequency. */
 enum {ShengAudioSetHostClock = 4};
+enum {ShengAudioStartMonitor = 6, ShengAudioStopMonitor = 7};            /* baldur: sound over DisplayPort */
 enum {ShengAudioOutputRunning = 1u << 0, ShengAudioInputRunning = 1u << 1, ShengAudioOutputReady = 1u << 2, ShengAudioInputReady = 1u << 3,
-      ShengAudioOutputShaped = 1u << 5};      /* baldur: the plug-in: the samples it writes have the speakers' correction in them */
+      ShengAudioOutputShaped = 1u << 5,       /* baldur: the plug-in: the samples it writes have the speakers' correction in them */
+      ShengAudioMonitorPath = 1u << 6};       /* baldur: the service: memory types 3 and 4 exist, a monitor may come */
 
 typedef struct {
     uint32_t magic, version;
@@ -52,6 +55,23 @@ typedef struct {
     volatile int32_t base_capture, cap_resyncs, dsp_status;
     volatile uint32_t periods_sent, periods_done, late_drops;
 } ShengAudioControl;
+
+/* baldur: the monitor's page (memory type 3). Its ring (type 4) has ring_frames frames on the time line of the speakers. The service writes
+ * everything but the last block. */
+#define SHENG_AUDIO_MONITOR_MAGIC 0x4d4f4e31u /* 'MON1' */
+typedef struct {
+    uint32_t magic, rate, ring_frames;
+    volatile uint32_t lead_frames;           /* how far ahead of now the ring has to be written */
+    uint64_t ticks_per_frame_q32, anchor_host;
+    volatile uint32_t plugged;               /* 0: no monitor with sound; else the number of the plug, and the three below belong to it */
+    volatile uint32_t product;
+    char maker[4], name[16];
+    volatile uint32_t running;               /* the DSP plays */
+    volatile uint32_t late;                  /* pieces sent without fresh samples */
+    volatile uint64_t consumed;              /* frames before this one are not taken any more */
+    volatile uint64_t written, written_host; /* the plug-in: the frame after its last one, and when */
+    volatile uint32_t late_drops, muted;     /* the plug-in: frames that came too late; muted or volume zero */
+} ShengAudioMonitor;
 
 /* Second half of the control page: the plug-in records what the audio server asked for and it does not answer (selector, object id
  * << 24 | scope fourcc's first byte), so the kernel log names them without the unified log. */

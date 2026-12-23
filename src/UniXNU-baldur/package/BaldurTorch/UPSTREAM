@@ -1,0 +1,16 @@
+BaldurTorch was written for the TB323FU (baldur). Licence: BSD-2-Clause-Patent (LICENSE). What it builds on:
+
+- lenzhang/UniXNU-xiaomipad8pro, package/PianoTorch at 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb, as carried by miaoyu114514-coder/Y700-macOS,
+  y700-macos/drivers/soc/torch (TorchCore.h, TorchSpmi.h, FlashHw.h; Copyright (c) 2026, Leo Zhang, BSD-2-Clause-Patent; the author's later
+  versions are GPL-2.0-or-later and were not used): the division into registers, logic without kernel calls, and arbiter access; the list of
+  registers that may be written; reading back every write; keeping what was found and putting it back; outputs off first. Written anew here for
+  the PMH0101 and arbiter version 8. The experience that an open second output is no fault is from the changelog of the latter project.
+- Read from this tablet's device tree: led-controller@ee00 of the PMH0101 with led-0 to led-2 and their limits, the camera's flash node, the
+  arbiter's windows and execution environment.
+- Linux drivers/leds/flash/leds-qcom-flash.c with its binding qcom,spmi-flash-led.yaml, Qualcomm's leds-qti-flash.c (tree of a SM8750 phone) and
+  drivers/spmi/spmi-pmic-arb.c (all GPL-2.0): facts only, no code: identification, registers and bits, current steps, order.
+- joonhoekim/tb323fu-linux, kernel/dts/baldur-haptics-flash.dtsi and docs/hardware-status.md (Linux tested on this tablet by its authors): facts
+  only: one white LED, on outputs 1 and 4; nothing on 2 and 3.
+- package/BaldurCamera/BaldurCameraPower.h, package/BaldurWifi/BaldurWcnPower.cpp: how this tablet's arbiter is read and written, and that single
+  reads can bring the register asked for before.
+- The levels, the time limit and what ends the light are our own.

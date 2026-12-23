@@ -31,7 +31,7 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 | Part | State | Notes |
 | --- | --- | --- |
 | UEFI, UniXNU, XNU | Verified | Mu-Silicium platform package `baldurPkg` |
-| Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition |
+| Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition. New, not run yet: transfers without cache maintenance and several reads at once ([docs/baldur-storage.md](docs/baldur-storage.md)) |
 | Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, one picture pixel per panel pixel. No notch: the menu bar runs across the whole width |
 | Colours | Verified | White is set to D65 from the factory calibration that the tablet carries, or from the vendor's typical values; it can be switched off in the Y700 menu. The menu app installs a colour profile with the panel's real primaries (about P3), and macOS converts sRGB pictures to it |
 | Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves. Small animations of windows run at 165 pictures a second with 0.2 % of them late; a window going to full screen still has one short pause |
@@ -56,9 +56,11 @@ As of 23 December 2026, macOS starts, logs in by itself and shows a landscape de
 | Memory | Verified | macOS gets 13 GB of 16 GB |
 | Restart into Android | Verified | File systems are written first. See the note on Android's start below |
 | External display (USB-C DisplayPort) | In progress | On the connector at the long edge. With a 4K monitor macOS's desktop appears at 3840 x 2160 and 60 Hz, so far only on its left half, and it went black after another resolution was chosen. Both causes are found and changed, and three rarer faults were found by reading. Scaled sizes such as "looks like 2560 x 1440" with sharp text are new. The next test will show |
+| Sound over the external display | Not tried yet | A second output named after the monitor, 48 kHz stereo ([docs/baldur-dp-audio.md](docs/baldur-dp-audio.md)), off by default (`baldur-dp-audio`) |
 | Processor idle states | Partly | One retention state below WFI. Runs without trouble; the power it saves is not measured yet, so it is off by default |
 | Apple Account | Verified | Signing in works, with password and verification code. macOS's account programs must not see a virtual machine for this (`vmm-hide`), and the serial numbers must be the tablet's own random ones |
 | Vibration | Verified | Two AW86937 motors; used by the on-screen keyboard, can be switched off in the Y700 menu |
+| Torch | Not tried yet | The rear camera's LED, three levels, from the Y700 menu ([docs/baldur-torch.md](docs/baldur-torch.md)), off by default (`baldur-torch`) |
 | Ambient light sensor | Verified | macOS sees it as its own light sensor and can adjust the brightness by itself. Small changes are kept from it, because each one started a fade that made animations stutter |
 | Video decoding in hardware | Verified | H.264 and HEVC, 8 and 10 bit, up to 4K, through VideoToolbox. Four test clips came out bit for bit as from software, at 293 to 967 pictures per second. VP9 and AV1 are in the driver and have test clips now, but have not run yet. Protected films do not play |
 | Microphones | Partly | Both record and appear as an input. Their level in a quiet room is plausible; nobody has judged a recording yet |

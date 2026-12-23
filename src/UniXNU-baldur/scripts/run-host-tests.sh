@@ -34,6 +34,9 @@ skip() { wanted "$1" || return 0; left=$((left + 1)); printf 'left    %-40s %s\n
 for p in BaldurAudio BaldurBluetooth BaldurCamera BaldurDp BaldurHaptics BaldurSd BaldurSensors BaldurVideo; do runner $p; done
 if [ -d "${BALDUR_ATH12K_DIR:-$lab/work/drivers/wifi/Ath12kWifi}" ]; then runner BaldurWifi; else skip BaldurWifi/run.sh "needs tools/setup-sources.sh"; fi
 
+if [ -f "${BALDUR_UFS_DIR:-$lab/src/ShengUfs}/PinnedMap.h" ]; then
+    if wanted ufs/run.sh; then from=$SECONDS; bash tests/ufs/run.sh >"$out/log" 2>&1; result ufs/run.sh $? $((SECONDS - from)); fi
+else skip ufs/run.sh "needs tools/setup-sources.sh"; fi
 one BaldurBacklight/backlight_host "$cpp package/BaldurBacklight/tests/backlight_host.cpp"
 one BaldurClock/clock_host "$c package/BaldurClock/tests/clock_host.c"
 for t in panel_color panel_night panel_timing quiet_bar panel_pace panel_tiles panel_turn; do one BaldurGopDisplay/$t "$cpp -I$panel $panel/tests/$t.cpp"; done
@@ -57,6 +60,8 @@ for t in osk_focus osk_keys osk_room; do one BaldurDesktop/$t "$c -I$desk/osk $d
 one BaldurDesktop/osk_pinyin "$c -fobjc-arc -I$desk/osk $desk/tests/osk_pinyin.m $desk/osk/BaldurPinyin.m -framework Foundation" "$(mktemp -d)"
 for t in pace_stats gpu_times; do one BaldurDesktop/$t "$c -O1 $desk/tests/$t.c"; done
 one BaldurDesktop/panel_profile "$c -fobjc-arc -I$desk/menu $desk/tests/panel_profile.m -framework AppKit -framework ColorSync"
+one BaldurDesktop/torch_switch "$c -I$desk/menu $desk/tests/torch_switch.c"
+runner BaldurTorch
 one BaldurDesktop/rotate_follow "$c -I$desk/rotate $desk/tests/rotate_follow.c -framework CoreFoundation"
 one BaldurDesktop/rotated_agent "$c -fobjc-arc -fblocks -I$desk $desk/tests/rotated_agent.m -framework Foundation -framework CoreGraphics -framework IOKit"
 if wanted BaldurDesktop/pace_rehearsal; then

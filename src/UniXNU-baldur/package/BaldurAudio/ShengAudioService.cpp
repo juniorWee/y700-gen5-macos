@@ -88,7 +88,8 @@ public:
                             void *reference) override {
         if (!args || !audio) return kIOReturnBadArgument;
         if (selector == ShengAudioSetHostClock) return kIOReturnUnsupported;
-        if (selector > ShengAudioStopInput || args->scalarInputCount || args->structureInputSize) return kIOReturnBadArgument;
+        const bool known = selector <= ShengAudioStopInput || selector == ShengAudioStartMonitor || selector == ShengAudioStopMonitor;
+        if (!known || args->scalarInputCount || args->structureInputSize) return kIOReturnBadArgument;
         native_audio_service[3] = native_audio_service[3] + 1;
         const IOReturn result = audio->request(client, selector);
         if (result != kIOReturnSuccess) native_audio_service[4] = native_audio_service[4] + 1;

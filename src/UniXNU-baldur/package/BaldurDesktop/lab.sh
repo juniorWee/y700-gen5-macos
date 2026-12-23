@@ -62,6 +62,8 @@ exercise() {
     [ -x /private/var/ngpu/bin/baldur-membench ] && report memory.txt 80 'b=/private/var/ngpu/bin/baldur-membench
         was=$(sysctl -n debug.baldur_mem 2>/dev/null) || { $b; exit; }
         for m in 1 2 3; do echo "baldur_mem=$m"; sysctl debug.baldur_mem=$m >/dev/null; sleep 1; $b; done; sysctl debug.baldur_mem=$was'
+    # How fast the disk is, whether what was written comes back, and what the storage driver counted (coh=1: without cache maintenance).
+    [ -x /private/var/ngpu/bin/baldur-diskbench ] && report disk.txt 90 'sysctl -n debug.baldur_ufs; /private/var/ngpu/bin/baldur-diskbench; sysctl -n debug.baldur_ufs'
     launchctl asuser "$uid" sudo -H -u "$user" afplay -v 0.3 /System/Library/Sounds/Glass.aiff     # the log then has the speakers' figures
     # Dark and lit again, upside down and back: the kernel's log and its pictures say whether that worked.
     launchctl asuser "$uid" sudo -H -u "$user" open -a TextEdit

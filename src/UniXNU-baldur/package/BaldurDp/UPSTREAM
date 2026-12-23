@@ -9,10 +9,13 @@ UniXNU, drivers/GopFramebuffer/NativeLegacyDisplay.cpp, through this repository'
     swap checks, swap info, power state, the borrowed method table
 torvalds/linux, drivers/gpu/drm/msm/dp, .../disp/dpu1, drivers/phy/qualcomm/phy-qcom-qmp-combo.c, drivers/usb/typec/mux/fsa4480.c,
 drivers/soc/qcom/pmic_glink_altmode.c (GPL-2.0)
-    facts only, no code: HBR3 and four-lane values, two pixels a clock, two mixers, FSA4480 registers, PAN message layout; tests/tu_rows.inc holds
-    numbers computed with its transfer unit function
+    facts only, no code: HBR3 and four-lane values, two pixels a clock, two mixers, FSA4480 registers, PAN message layout, names and meanings of
+    the audio registers (dp_audio.c, dp_reg.h); tests/tu_rows.inc holds numbers computed with its transfer unit function
+mzakamin-hub/UniXNU-iceland a059578, drivers/xnu/bsd/dev/hakios_iceland_dp.c (BSD-2-Clause-Patent, Copyright (c) 2026, UniXNU-iceland contributors; the
+same SoC, sound on a television)
+    BaldurDpSound.h: the controller's audio registers, their values and order; written anew
 joonhoekim/tb323fu-linux 26d6c91
-    facts about this tablet only: DisplayPort on the bottom connector with FSA4480, HBR3 on four lanes works there
+    facts about this tablet only: DisplayPort on the bottom connector with FSA4480, HBR3 on four lanes and sound work there
 MiaM1ku/Y700-5th-Gen-macOS b64570d (display and power parts from lenzhang/UniXNU-xiaomipad8pro 751a0a1)
     a comparison only, no code. Its DpPort.h names a WCD939x switch; its notes, this tablet's device tree and Linux name the FSA4480
 

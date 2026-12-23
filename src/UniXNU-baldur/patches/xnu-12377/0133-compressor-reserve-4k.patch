@@ -1,0 +1,18 @@
+Subject: [PATCH] vm: the compressor's reserve in bytes, not pages
+
+128 pages are 2 MiB on Apple's 16 KiB kernels and only 512 KiB here. The free-page limits next to it are scaled already.
+
+From yzddmr6/onepluspad-2pro-macos (snwct, APSL-2.0).
+
+--- a/osfmk/vm/vm_compressor_xnu.h
++++ b/osfmk/vm/vm_compressor_xnu.h
+@@ -442,6 +442,9 @@
+ 
+ #if !XNU_TARGET_OS_OSX
+ #define COMPRESSOR_FREE_RESERVED_LIMIT          28
++#elif defined(__arm64__)
++/* In pages: 2 MiB with either page size. */
++#define COMPRESSOR_FREE_RESERVED_LIMIT          ((PAGE_SHIFT == 12) ? 512 : 128)
+ #else /* !XNU_TARGET_OS_OSX */
+ #define COMPRESSOR_FREE_RESERVED_LIMIT          128
+ #endif /* !XNU_TARGET_OS_OSX */

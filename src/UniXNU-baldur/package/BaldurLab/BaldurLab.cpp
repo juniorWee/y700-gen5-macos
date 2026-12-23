@@ -16,6 +16,7 @@
 #include <sys/conf.h>
 #include <sys/errno.h>
 #include <sys/fcntl.h>
+#include <sys/sysctl.h>
 #include <sys/uio.h>
 
 extern "C" {
@@ -23,6 +24,8 @@ void baldur_lab_start(void);
 uint64_t native_ufs_export_blocks(void) __attribute__((weak_import));
 int native_ufs_export_write(uint64_t rel, uint32_t blocks, const void *src) __attribute__((weak_import));
 int native_ufs_log_sync(void) __attribute__((weak_import));
+void native_ufs_stats_text(char *text, size_t size) __attribute__((weak_import));
+void native_ufs_pinned_text(char *text, size_t size) __attribute__((weak_import));
 const volatile void *baldur_scan_picture(void) __attribute__((weak_import));
 uint32_t baldur_panel_shown(void) __attribute__((weak_import));        // PanelHold.cpp
 void boot_log_flush_now(void) __attribute__((weak_import));
@@ -298,6 +301,34 @@ const struct cdevsw kDevice = {
     .d_reset = eno_reset, .d_ttys = nullptr, .d_select = eno_select, .d_mmap = eno_mmap, .d_strategy = eno_strat,
     .d_reserved_1 = nullptr, .d_reserved_2 = nullptr, .d_type = 0};
 
+// debug.baldur_ufs: the storage driver's counters (ShengUfs, native_ufs_stats_text) and how often the pieces of the pinned file cut a request.
+int storageSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    constexpr size_t kText = 1200;
+    char *text = static_cast<char *>(IOMallocZeroData(kText));
+    if (!text) return ENOMEM;
+    if (&native_ufs_stats_text) native_ufs_stats_text(text, kText - 100);
+    const size_t used = strnlen(text, kText - 100);
+    if (&native_ufs_pinned_text) native_ufs_pinned_text(text + used, kText - used);
+    const int error = SYSCTL_OUT(request, text, strnlen(text, kText - 1) + 1);
+    IOFreeData(text, kText);
+    return error;
+}
+struct sysctl_oid gStorageOid;
+
+void storageCounters()
+{
+    gStorageOid.oid_parent = &sysctl__debug_children;
+    gStorageOid.oid_number = OID_AUTO;
+    gStorageOid.oid_kind = CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2;
+    gStorageOid.oid_name = "baldur_ufs";
+    gStorageOid.oid_handler = storageSysctl;
+    gStorageOid.oid_fmt = "A";
+    gStorageOid.oid_descr = "the storage driver's counters";
+    gStorageOid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gStorageOid);
+}
+
 void startThread(void *, wait_result_t)
 {
     if (!waitForRegion()) {
@@ -317,6 +348,7 @@ void startThread(void *, wait_result_t)
         }
         IOLog("BALDUR Lab: pictures every %u s, restart after %u s, device %s\n", gShotEvery, gLab, gNodes[0] && gNodes[1] ? "ready" : "failed");
     }
+    storageCounters();
     timeThread(nullptr, 0);
 }
 

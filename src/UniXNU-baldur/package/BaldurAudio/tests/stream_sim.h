@@ -36,6 +36,14 @@ void sim_hal_mic_time(double *sample, uint64_t *host, uint64_t *seed);
 void sim_hal_mic_read(double sample, unsigned frames, float *to);
 void sim_hal_mic_level(float scalar, int muted);
 unsigned sim_hal_mic_misses(void);
+int sim_hal_monitor(void);                          /* the plug-in lists a monitor */
+unsigned sim_hal_monitor_offset(void);
+int sim_hal_monitor_start(void), sim_hal_monitor_stop(void);
+void sim_hal_monitor_time(double *sample, uint64_t *host, uint64_t *seed);
+void sim_hal_monitor_write(double sample, unsigned frames, const float *mix);
+int16_t sim_hal_monitor_sample(uint64_t frame, int channel, float value);
+void sim_hal_monitor_level(float scalar, int muted);
+int sim_hal_monitor_named(const char *name, const char *uid);
 /* stream_codec.c: from the microphones to the DSP's codec DMA */
 struct sim_codec {
     unsigned rails, wiring, stubborn;               /* supplies on; which bus setting is the right one; a register that does not change */
@@ -51,6 +59,18 @@ int sim_codec_hears(int channel), sim_codec_live(void), sim_codec_reset(void), s
 struct sim_mic {int exists, up, running, ready, runs, faults, early, bad, late, strays, resyncs, slipped, taken, dead; const char *why;};
 struct sim_mic sim_mic(void);
 int sim_mic_ring_silent(void);
+/* stream_dp.cpp: inside BaldurAudioDp.cpp */
+struct sim_dp {
+    int exists, up, running, runs, faults, serving, dead, want;
+    unsigned plugged, lost, bad, late, resyncs, strays, sent, back;
+    long long slipped, target;
+    uint64_t consumed;                              /* ~0: nobody takes samples */
+    const char *why;
+};
+struct sim_dp sim_dp(void);
+int sim_dp_ring_silent(void);
+/* Before a piece goes to the DSP: frames taken from the ring from first on, the ring filled up to written; begins: it is faded in. */
+void sim_dp_piece(uint32_t token, uint64_t first, uint32_t frames, int begins, int run, uint64_t written);
 /* stream_host.cpp */
 uint64_t sim_ticks(void);
 int sim_pin(unsigned pin, unsigned function, unsigned pull, unsigned milliamps, int out);    /* every pin but the amplifiers' reset pins */

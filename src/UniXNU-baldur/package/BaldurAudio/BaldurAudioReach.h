@@ -14,6 +14,7 @@ extern "C" {
 #define WGPR_DOMAIN_ADSP 2u
 #define WGPR_DOMAIN_APPS 3u
 #define WGPR_MAX_PACKET 512u
+#define WGPR_MAX_LONG_PACKET 576u               /* for the one packet that is longer: WarDpOpen, 552 bytes */
 #define WGPR_OP_BASIC_RESULT 0x02001005u        /* payload {opcode, status} */
 #define WGPR_OP_APM_GET_SPF_STATE 0x01001021u
 #define WGPR_OP_APM_SPF_STATE 0x02001007u       /* payload {status}: 1 ready */
@@ -42,6 +43,8 @@ extern "C" {
 #define WAR_SG_SPEAKER 0x4005u
 #define WAR_SG_CAPTURE 0x4003u                  /* iceland's numbers for the microphones (sheng has 0x4e03, 0x4e07) */
 #define WAR_SG_MIC 0x4007u
+#define WAR_SG_DP 0x400Bu                       /* the DisplayPort stream and its device, iceland's numbers (audioreach-topology's) */
+#define WAR_SG_DP_DEVICE 0x4010u
 
 /* LPASS clock ids of the PRM (AudioReach lpass_clk_id / Linux q6prm.h) and hardware votes. */
 #define WAR_CLK_PRI_MI2S_IBIT 0x100u
@@ -83,6 +86,11 @@ uint32_t baldur_audio_ar_config_mic_device(uint8_t *out, uint32_t capacity, uint
 uint32_t baldur_audio_ar_open_capture_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token);
 uint32_t baldur_audio_ar_config_capture_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const WarFormat *f);
 uint32_t baldur_audio_ar_read(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint64_t address, uint32_t handle, uint32_t bytes);
+/* The DisplayPort path, one command after the other in this order; 48 kHz, 16-bit stereo. The device comes first and is closed last. */
+enum {WarDpDeviceOpen = 0, WarDpDeviceLog, WarDpDeviceLogCode, WarDpDeviceFormat, WarDpDevicePrepare, WarDpDeviceStart, WarDpOpen, WarDpDecoder,
+      WarDpConverter, WarDpChannels, WarDpLog, WarDpLogCode, WarDpMemory, WarDpVolume, WarDpPrepare, WarDpStart, WarDpSteps};
+uint32_t baldur_audio_ar_dp_step(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t step, uint32_t *opcode);
+uint32_t baldur_audio_ar_dp_write(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint64_t address, uint32_t handle, uint32_t bytes);
 uint32_t baldur_audio_ar_prm_clock(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t clock_id, uint32_t hz, uint32_t attribute);
 uint32_t baldur_audio_ar_prm_vote(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t block, int enable);
 

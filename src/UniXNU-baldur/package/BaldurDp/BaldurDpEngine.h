@@ -7,6 +7,7 @@
 #include "BaldurDpLink.h"
 #include "BaldurDpPlug.h"
 #include "BaldurDpScan.h"
+#include "BaldurDpSound.h"
 
 namespace {
 
@@ -26,6 +27,7 @@ struct Engine {
     Display display;
     Link link;
     Scan scan;
+    Sound sound;                                                    // on only between shows() and the next change of anything
     ModeList list;
     PlugReport now;                                                 // the bottom connector's last report
     bool pulse, used, connected, plain, narrow;                     // pulse: the monitor wants to be asked; used: the session below runs
@@ -97,6 +99,7 @@ struct Engine {
             connected = false;
             display.disconnect(display.context);
         }
+        sound.stop(link, true);
         link.idle();
         scan.stop();
         link.stopStream();
@@ -141,12 +144,13 @@ struct Engine {
     }
     void readMonitor()
     {
-        if (link.readEdidBlocks() && readEdid(link.edid, link.edidBytes, list)) return;
+        if (link.readEdidBlocks() && readEdid(link.edid, link.edidBytes, list)) return sound.look(link.edid, link.edidBytes);
         memset(&list, 0, sizeof list);                              // the sizes every monitor knows
         for (const Known &k : kKnown)
             if ((k.w == 640 && k.h == 480) || k.w == 1024 || k.vic == 4) addMode(list, ofKnown(k));
         link.edidBytes = 0;
         dp_log("no usable EDID: three common sizes are offered");
+        sound.look(link.edid, 0);
     }
 
     // keep: the size is the one before, so the pictures in memory still fit. macOS draws a still picture only once: cleared, it would stay black.
@@ -196,6 +200,7 @@ struct Engine {
         if (!connected) return false;
         const bool same = list.mode[index].w == list.mode[chosen].w && list.mode[index].h == list.mode[chosen].h;
         display.hold(display.context);
+        sound.stop(link, false);
         link.idle();
         scan.stop();
         bool kept = false;
@@ -215,6 +220,7 @@ struct Engine {
         shows(index);
         display.release(display.context);
         dp_log("mode %u is shown, macOS goes on", index);
+        sound.start(link, list);
         return true;
     }
 
@@ -244,6 +250,7 @@ struct Engine {
                     dp_log("the display is not taken by macOS; the first picture stays");
                 } else connected = true;
                 shows(chosen);
+                sound.start(link, list);
                 return true;
             }
             pictureOff();
@@ -350,6 +357,7 @@ struct Engine {
             const uint64_t shown = (t - shownAt) / 1000;
             dp_log("showing for %llu s: frame %u (+%u), %u looks with underruns (+%u), %u AUX retries", static_cast<unsigned long long>(shown), frames, frames - lastBase, late,
                    late - toldUnderruns, link.auxFailures);
+            sound.tell(link);
             toldUnderruns = late;
             lastBase = frames;
             tellAt = t + (shown < 10 ? 10000 : shown < 120 ? 60000 : 600000);

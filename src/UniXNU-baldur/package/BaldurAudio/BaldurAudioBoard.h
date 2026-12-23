@@ -40,6 +40,7 @@
 
 /* Samples: low DRAM that is not in reserved-memory (the DSP refuses addresses above 4 GiB); XNU's memory starts at 0x8c0000000. */
 #define BA_DMA_PA           0xac000000ull
+#define BA_DP_DMA_OFFSET    0x8000u         /* its upper half: the DisplayPort stream; the speakers use 30 KiB */
 #define BA_DMA_BYTES        0x10000u
 #define BA_DSP_STREAM       1u              /* msm-audio-ion: iommus 0x1001 with sid-mask 0xf -> bits 63:32 of a DSP address */
 #define BA_SMMU_PA          0x15000000ull   /* apps-smmu@15000000 */

@@ -44,9 +44,10 @@ State on this tablet: **works**; **partly** (see README); **unproven** (runs, bu
 | `BaldurTouch` | Novatek NT36536 on GENI SPI with GPI DMA: firmware download, ten fingers, pen | `BaldurGopDisplay` (direction of the picture) | `baldur-touch`, `baldur-pen`, `baldur-touch-latch`; not in the start table | works; pen not tried by us | BSD-2-Clause-Patent; parts Apache-2.0 (`LICENSE.PianoTouch`) |
 | `BaldurWifi` | WCN7860 on PCIe with Linux's ath12k core; also the power sequence that Bluetooth uses | sources of Ath12kWifi (`tools/setup-sources.sh`), kernel patch 0114 | `baldur-wifi`: 1 look, 3 link, 4 firmware and a scan, **2 everything**; `baldur-awdl=1` AirDrop's interface | works, AirDrop too | mixed: BSD-2-Clause-Patent, ath12k BSD-3-Clause-Clear, mac80211, cfg80211, MHI and QRTR GPL-2.0. **A kernel with it is for private use** |
 | `BaldurBluetooth` | WCN7860 over a GENI UART (HCI H4); answers the vendor commands Apple's own bluetoothd sends to a Broadcom chip | `BaldurWifi` (power) | `baldur-bt` (3 goes on after a refused rail), `vmm-hide=bluetoothd,BlueTool` | works | BSD-2-Clause-Patent |
-| `BaldurAudio` | Audio DSP (loader through TrustZone, GLINK, GPR, AudioReach), two Awinic AW88461 on I2C, I2S; microphones on WCD9395 over SoundWire | none | `baldur-audio` (3: amplifiers held in reset), `baldur-adsp` stops early, `baldur-mic` | speakers work; microphones partly | BSD-2-Clause-Patent |
+| `BaldurAudio` | Audio DSP (loader through TrustZone, GLINK, GPR, AudioReach), two Awinic AW88461 on I2C, I2S; microphones on WCD9395 over SoundWire; sound to a monitor (not run yet) | none; the monitor: `BaldurDp` | `baldur-audio` (3: amplifiers held in reset), `baldur-adsp` stops early, `baldur-mic`, `baldur-dp-audio` | speakers work; microphones partly | BSD-2-Clause-Patent |
 | `BaldurSensors` | Accelerometer and light sensor behind the DSP's sensor domain (FastRPC file service, QRTR, SSC) | `BaldurAudio` (starts the DSP and owns its link), `BaldurGopDisplay` | `baldur-sensors`, `baldur-light` (3: own loop) | works | BSD-2-Clause-Patent |
 | `BaldurHaptics` | Two Awinic AW86937 on I2C | called by the on-screen keyboard | `baldur-haptics`, `baldur-haptics-test=1` | works | BSD-2-Clause-Patent |
+| `BaldurTorch` | Flash LED block of the PMH0101 over the SPMI arbiter version 8 | none; switched from `BaldurDesktop`'s menu | `baldur-torch`: 1 looks only, 2 switch | **unproven: not run yet** | BSD-2-Clause-Patent |
 | `BaldurBacklight` | Awinic AW99706 on two bit-banged pins; Apple's backlight service | none; tells `BaldurGopDisplay` and `BaldurPlatform` | `baldur-backlight` | works | BSD-2-Clause-Patent |
 | `BaldurClock` | PMK8850's counter over the SPMI arbiter version 8; Android's offset from the `persist` partition (ext4) | none | `baldur-clock` | works | BSD-2-Clause-Patent |
 | `BaldurPlatform` | Battery through the SOCCP (GLINK, battery manager), power and volume keys, restart by PSCI, SysCfg, thermal levels, charge limit, software ACM (`acm/`) | `BaldurTouch` (HID device) | `baldur-battery`, `-buttons`, `-poweroff`, `-syscfg`, `-thermal`, `-charge` | works; charge limit partly, ACM not tried | BSD-2-Clause-Patent |
@@ -63,7 +64,7 @@ State on this tablet: **works**; **partly** (see README); **unproven** (runs, bu
 | `BaldurLab` | Test help: pictures of the panel and reports into the log area, restart after some seconds | `BaldurGopDisplay` | `baldur-lab`, `baldur-shots` | works | BSD-2-Clause-Patent |
 
 Outside this folder: the UEFI platform (`src/UniXNU-baldur/firmware/mu-silicium/baldurPkg`), the storage driver's map of a pinned file
-(`patches/ShengUfs.patch`; useful on every Android device whose data partition is F2FS), and the kernel patches in
+(`patches/ShengUfs.patch`; useful on every Android device whose data partition is F2FS; [baldur-storage.md](baldur-storage.md)), and the kernel patches in
 `src/UniXNU-baldur/patches/xnu-12377/` (`series` there says in short what each one is for).
 
 ## What belongs to this board, and where it stands
@@ -82,6 +83,7 @@ then `dtc -I dtb -O dts live.dtb`. It holds serial numbers: keep it private.
 | `BaldurAudio` | `BaldurAudio/BaldurAudioBoard.h` | DSP memory 0xa1400000, shared memory 0x81d00000, doorbells 0x01106000, I2C engine 0x00a90000, amplifiers 0x34 and 0x37 with resets 114 and 71, I2S pins 122 to 125, a free piece of low memory 0xac000000 | `aw882xx_acf.bin` (this tablet's loudness and protection limits: **another speaker can be damaged with it**); DSP image read at run time |
 | `BaldurSensors` | `BaldurSensors/BaldurSensorsSmmu.h`, `BaldurSensors/BaldurSensorsTurn.h`, `scripts/build-baldur-sensors.py` | Window 0x10000000 for the DSP, how the sensor sits in the case, the list of settings files, the chip and board numbers the DSP asks for | Android's sensor settings and calibration |
 | `BaldurHaptics` | `BaldurHaptics/HapticsBus.cpp`, `BaldurHaptics/HapticsBus.h`, `BaldurHaptics/Aw86937.h` | I2C engine 0xa98000, addresses 0x5a and 0x5b, 8500 mV limit of these motors | none |
+| `BaldurTorch` | `docs/baldur-torch.md`, `BaldurTorch/` | Arbiter 0x0c400000, block 0xee00 of PMIC 1, outputs 1 and 4, 250 mA at most | none |
 | `BaldurBacklight` | `BaldurBacklight/BaldurBacklight.cpp`, `BaldurBacklight/Aw99706.h`, `BaldurBacklight/PanelCurve.h` | Pins 208 and 209, address 0x76, brightness curve | none |
 | `BaldurClock` | `BaldurClock/BaldurClock.cpp` | Arbiter 0x0c400000, Android's file with the offset | none; offset measured by `BaldurClock/measure.py` |
 | `BaldurPlatform` | `BaldurPlatform/BaldurBattery.cpp`, `BaldurPlatform/BaldurButtons.cpp` | Shared memory 0x81d00000, doorbells 0x1106000, client 13; which key is on which pin (101) | none |

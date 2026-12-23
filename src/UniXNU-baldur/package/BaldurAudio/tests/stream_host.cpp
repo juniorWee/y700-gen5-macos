@@ -3,7 +3,7 @@
 // the real driver thread (BaldurAudio.cpp), which talks GLINK and AudioReach to a simulated DSP and I2C to the chip model.
 //
 //   stream_host aw882xx_acf.bin            the scenarios below, then random trouble
-//   stream_host aw882xx_acf.bin NAME       one scenario with the driver's log
+//   stream_host aw882xx_acf.bin NAME       one scenario with the driver's log (a number: that random run; monitor NUMBER: one with a monitor)
 //
 // Checked in every 0.1 ms: an amplifier is only powered while the I2S clock runs; it becomes audible only while zeros play and more zeros
 // are queued; it is inaudible before the clock stops; both open and close together; the status is read at least every 100 ms (185 when
@@ -13,6 +13,8 @@
 // The microphones run beside it: BaldurAudioMic.cpp's thread, the codec and its bus (stream_codec.c), a room with a known sound, and a program
 // that records through the plug-in. Checked: what it hears is that sound, in step and without a gap; no converter runs when nobody records;
 // nothing recorded is left behind; no LPASS register is touched without its clock.
+//
+// And a monitor on the USB-C connector with BaldurAudioDp.cpp's thread: stream_screen.h.
 #include "mock_kernel.h"
 #include "stream_sim.h"
 #include <deque>
@@ -105,6 +107,9 @@ double room(double t, int channel)
 
 // ---- the DSP ------------------------------------------------------------------------------------------------------------------------
 
+void screenReceive(uint32_t token, uint32_t op, const uint8_t *d, uint32_t bytes);      // stream_screen.h
+void screenCrash();
+
 struct Dsp {
     struct Write {uint32_t offset, token; Period p; bool known;};
     bool booting, up, linked, crashed, deaf, lossy, stuck, clockLost, clockVote, keepsDone;
@@ -119,7 +124,8 @@ struct Dsp {
     double micAt, micSlower = 1;
     bool stopAsked[4], micRefused, macroClock, micStuck, keepsReads, micSilent;
     QcomSmem sm; QcomSmemPartition part; QcomSmp2p state; QcomGlink g; QcomGlinkChannel *c;
-    uint8_t store[24 * 512];
+    uint8_t store[24 * 1024];
+    bool meagre;                                // it grants no larger buffer than the 512 bytes it offers
     std::deque<Write> queue;
     std::deque<std::pair<uint64_t, std::vector<uint32_t>>> answers;
     std::vector<Period> played;
@@ -153,6 +159,7 @@ struct Dsp {
         const uint32_t port = le(m + 8), to = le(m + 12), token = le(m + 16), op = le(m + 20);
         const uint8_t *d = m + 24;
         const uint32_t bytes = n - 24;
+        if (port == 0x2003) {screenReceive(token, op, d, bytes); return;}
         auto names = [&](uint32_t v) {for (uint32_t i = 0; i + 4 <= bytes; i += 4) if (le(d + i) == v) return true; return false;};
         const int graph = names(WAR_SG_SPEAKER) ? 0 : names(WAR_SG_MIC) ? 2 : names(WAR_SG_CAPTURE) ? 3 : 1;
         const bool mic = port == 0x2002 || names(WAR_CLK_TX_CORE_MCLK);
@@ -335,6 +342,8 @@ struct Dsp {
             linked = true;
         }
         if (!linked) return;
+        // As the real one: small buffers from the start, a larger one when it is asked.
+        if (a->channel && a->channel->intent_asked && c->intent_count == 20 && !meagre) {c->intent_size = 1024; c->intent_count = 21;}
         (void)qcom_glink_poll(&g);
         play();
         capture();
@@ -349,6 +358,7 @@ struct Dsp {
     {
         crashed = true;
         running[0] = running[1] = running[2] = running[3] = false;
+        screenCrash();
         sim_chips_clock(0);
         (void)qcom_smp2p_update(&state, entry, 1, 1);
     }
@@ -654,8 +664,10 @@ struct Other {
         dispatch_semaphore_signal(back);
         dispatch_semaphore_wait(go, DISPATCH_TIME_FOREVER);
     }
-} other, second;                                // the shutdown's thread, the microphones' thread
+} other, second, third;                         // the shutdown's thread, the microphones' and the monitor's (or only the latter)
 Other *Other::current;
+
+#include "stream_screen.h"
 
 void step()
 {
@@ -665,9 +677,13 @@ void step()
     cleaning.step();
     server.step();
     recorder.step();
+    screen.play();
+    screen.step();
     if (server.loaded) sim_hal_timer();
     other.step();
     second.step();
+    third.step();
+    screen.cable.step();
     for (auto &e : gEvents)
         if (e.first && gTicks >= e.first) {e.first = 0; e.second();}
     watch.step();
@@ -769,7 +785,7 @@ bool PE_parse_boot_argn(const char *name, void *value, int bytes)
 static thread_continue_t gThread;
 kern_return_t kernel_thread_start(thread_continue_t f, void *, thread_t *)
 {
-    if (gThreads++) second.start([f] {f(nullptr, 0);}); else gThread = f;
+    if (gThreads++) (second.alive ? third : second).start([f] {f(nullptr, 0);}); else gThread = f;
     return KERN_SUCCESS;
 }
 IONotifier *registerPrioritySleepWakeInterest(IOReturn (*f)(void *, void *, UInt32, IOService *, void *, vm_size_t), void *, void *) {gPower = f; return nullptr;}
@@ -796,6 +812,12 @@ void IOLog(const char *format, ...)
     va_list v; va_start(v, format); vprintf(format, v); va_end(v);
 }
 uint64_t sim_ticks(void) {return gTicks;}
+void sim_dp_piece(uint32_t token, uint64_t first, uint32_t frames, int begins, int run, uint64_t written)
+{
+    if (token != screen.pieces.size()) wrong("the monitor's pieces do not follow", static_cast<int>(token));
+    screen.pieces.resize(token + 1);
+    screen.pieces[token] = {first, written, frames, begins != 0, run};
+}
 void sim_wrong(const char *what, int i) {wrong(what, i);}
 int sim_lpass_clocked(void) {return dsp.up && !dsp.crashed && dsp.votes == 2 && dsp.macroClock;}
 int sim_pin(unsigned pin, unsigned function, unsigned pull, unsigned milliamps, int out)
@@ -834,7 +856,7 @@ uint32_t gAcfLength __asm__("_baldur_audio_acf_len");
 
 // ---- scenarios ----------------------------------------------------------------------------------------------------------------------
 
-struct Result {uint64_t compared, silent; bool done;};
+struct Result {uint64_t compared, silent, monitor; bool done;};
 static Result simulate(uint64_t seconds)
 {
     Result r = {};
@@ -847,7 +869,7 @@ static Result simulate(uint64_t seconds)
         r.done = true;                          // the thread has ended by itself
         for (;;) IOSleep(10);
     } catch (const Stop &) {}
-    if (a && a->page) r.compared = compare(&r.silent);
+    if (a && a->page) {r.compared = compare(&r.silent); r.monitor = screen.compare();}
     gBroken += sim_chip_broken();
     return r;
 }
@@ -1096,6 +1118,137 @@ static const std::vector<Scenario> scenarios = {
         for (uint64_t t = 45500, i = 0; t < 80000; t += 300 + chance() % 7000, ++i) at(t, [i] {if (i & 1) server.stop(); else server.start();});
         at(81000, [] {recorder.stop(); server.stop();}); at(86000, [] {recorder.start(); server.start();});
     }, [](const Result &r) -> const char * {EXPECT(r.compared && !server.lost && !a->stalls && !sim_mic().faults && recorder.locked && sim_chip_audible(0)); return nullptr;}},
+
+    // ---- a monitor on the USB-C connector ----
+    {"dpoff", "without baldur-dp-audio: nothing at all of it, also with a monitor plugged in", 30, [] {
+        gArguments = {{"baldur-audio", 2}}; at(44000, [] {screen.plug();}); at(45000, [] {server.start(); screen.start();}); at(55000, [] {screen.pull();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared && !server.lost && !sim_dp().exists && gThreads == 1 && screen.refusedUs && !screen.commands && !screen.sessions && !sim_hal_monitor());
+        EXPECT(!(a->page->state & ShengAudioMonitorPath) && !sim_service_memory(3) && !sim_service_memory(4) && sim_service_request(6) && sim_service_request(7)); return nullptr;}},
+    {"dplook", "baldur-dp-audio=1: nothing here, either", 25, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 1}}; at(44000, [] {screen.plug();}); at(45000, [] {server.start(); screen.start();});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !sim_dp().exists && gThreads == 1 && screen.refusedUs && !screen.commands && !sim_hal_monitor()); return nullptr;}},
+    {"dpidle", "a monitor and nobody plays to it: the device is there, the DSP hears nothing", 30, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {server.start();});
+        at(47000, [] {if (!sim_hal_monitor_named("Mi Test", "BaldurMonitor-XYZ-1234")) wrong("another name");});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !server.lost && sim_hal_monitor() && !screen.commands && !sim_dp().runs && !screen.refusedUs); return nullptr;}},
+    {"monitor", "a program plays to the monitor, pauses for 1 s, stops, plays again; the speakers stay off", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();});
+        at(46000, [] {screen.start();}); at(66000, [] {screen.stop();}); at(67000, [] {screen.start();}); at(70000, [] {screen.stop();}); at(80000, [] {screen.start();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(sim_dp().runs == 2 && !sim_dp().faults && screen.sessions == 3 && r.monitor > 2 * 48000 * 30 && !watch.opened && !screen.holes && !screen.lost);
+        EXPECT(!sim_dp().late && !sim_dp().resyncs && !sim_dp().lost && !sim_dp().strays && !sim_dp().slipped && screen.most - screen.least < 1536); return nullptr;}},
+    {"dpfirst", "the monitor was plugged in before the speakers' driver came up", 40, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(40050, [] {screen.plug();}); at(40100, [] {screen.start(); server.start();});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && r.monitor > 2 * 48000 * 20 && sim_dp().runs == 1 && !screen.lost && !server.lost); return nullptr;}},
+    {"dpboth", "monitor, speakers and microphones at once, each starts and stops while the others run", 90, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}, {"baldur-dp-audio", 2}}; server.jitter = recorder.jitter = screen.jitter = 4;
+        at(44000, [] {screen.plug();}); at(46000, [] {screen.start();}); at(50000, [] {server.start();}); at(52000, [] {recorder.start();}); at(65000, [] {screen.stop();});
+        at(70000, [] {recorder.stop();}); at(72000, [] {screen.start();}); at(80000, [] {server.stop();}); at(95000, [] {server.start();}); at(100000, [] {recorder.start();});
+        at(110000, [] {screen.pull();}); at(115000, [] {screen.plug();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared > 2 * 48000 * 30 && !a->stalls && !a->page->out_late && !a->page->out_holes && !server.lost && !native_audio_sync[0] && a->starts == 2);
+        EXPECT(!recorder.gaps && !recorder.jumps && !sim_hal_mic_misses() && !sim_mic().faults);
+        EXPECT(r.monitor > 2 * 48000 * 40 && sim_dp().runs == 3 && !sim_dp().faults && !screen.holes && !screen.lost && !sim_dp().resyncs); return nullptr;}},
+    {"dpmode", "the resolution changes three times while a film plays", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {screen.start();});
+        at(55000, [] {screen.change();}); at(65000, [] {screen.change();}); at(65360, [] {screen.change();}); at(80000, [] {screen.stop();}); at(81000, [] {screen.change();});
+    }, [](const Result &r) -> const char * {
+        printf("    longest wait of the DisplayPort driver: %.1f ms\n", screen.longest / double(kMs));
+        EXPECT(sim_dp().runs == 4 && !sim_dp().faults && screen.sessions == 1 && r.monitor > 2 * 48000 * 30 && screen.longest < 60 * kMs && sim_hal_monitor() && !sim_dp().up); return nullptr;}},
+    {"dppull", "unplugged while a film plays: the speakers go on; plugged in again: the monitor", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {screen.start();});
+        at(60000, [] {screen.pull();}); at(61100, [] {if (screen.playing || sim_hal_monitor()) wrong("the monitor is still listed"); server.start();});
+        at(75000, [] {screen.plug();}); at(76100, [] {if (!screen.playing) wrong("the monitor is not back"); server.stop();});
+    }, [](const Result &r) -> const char * {
+        printf("    longest wait of the DisplayPort driver: %.1f ms\n", screen.longest / double(kMs));
+        EXPECT(sim_dp().runs == 2 && !sim_dp().faults && screen.sessions == 2 && r.monitor > 2 * 48000 * 30 && r.compared && !server.lost && screen.longest < 60 * kMs); return nullptr;}},
+    {"dpswap", "another monitor within the plug-in's second: the old device goes, the new one comes", 40, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {screen.start();});
+        at(60010, [] {screen.pull();}); at(60200, [] {screen.other();});
+        at(63000, [] {if (!sim_hal_monitor_named("Other", "BaldurMonitor-ABC-0a0b")) wrong("the old name");});
+    }, [](const Result &r) -> const char * {EXPECT(screen.sessions == 2 && r.monitor > 2 * 48000 * 25 && !sim_dp().faults && screen.playing && sim_dp().running); return nullptr;}},
+    {"dpmany", "unplugged at 120 moments, the first 60 while the graphs are opened", 420, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; screen.start();
+        for (uint64_t i = 0; i < 120; ++i) {
+            const uint64_t t = 44000 + i * 3000;
+            at(t, [i] {screen.pullAfter = (i < 60 ? i * 8 : 480 + (i - 60) * 100) * kMs / 10 + 1; screen.plug();});
+            at(t + 1800, [] {screen.pull();});
+        }
+    }, [](const Result &r) -> const char * {
+        printf("    %u runs, %u starts of a graph, longest wait of the DisplayPort driver: %.1f ms\n", static_cast<unsigned>(sim_dp().runs), screen.starts, screen.longest / double(kMs));
+        EXPECT(r.monitor && sim_dp().runs > 100 && !sim_dp().faults && screen.longest < 60 * kMs && !sim_dp().up && !screen.opened[0]); return nullptr;}},
+    {"dprefuse", "the DSP refuses to start the graph: three tries, then nothing until the monitor is plugged in again", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; screen.refuse = WAR_OP_GRAPH_START; at(44000, [] {screen.plug();}); at(46000, [] {screen.start(); server.start();});
+        at(60000, [] {if (sim_dp().faults != 3 || screen.opened[0] || screen.opened[1]) wrong("not three tries"); screen.refuse = 0; screen.pull();}); at(65000, [] {screen.plug();});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !server.lost && !a->stalls && r.monitor > 2 * 48000 * 20 && sim_dp().runs == 4 && !sim_dp().faults); return nullptr;}},
+    {"dpsmall", "the DSP gives no buffer for the long packet: three tries, the speakers go on", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; dsp.meagre = true; at(44000, [] {screen.plug();}); at(46000, [] {screen.start(); server.start();});
+        at(46500, [] {screen.pull();}); at(49000, [] {screen.plug();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(r.compared && !server.lost && !a->stalls && !a->page->out_late && sim_dp().faults == 3 && !sim_dp().up && !screen.opened[0] && !screen.opened[1] && screen.longest < 600 * kMs); return nullptr;}},
+    {"dpdeaf", "the DSP answers nothing for the monitor any more, then it is unplugged: the DisplayPort driver waits a second at most", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {screen.start(); server.start();});
+        at(55000, [] {screen.troubled = true; screen.deaf = true;}); at(55500, [] {screen.pull();}); at(60000, [] {screen.deaf = false;}); at(62000, [] {screen.plug();});
+        at(64000, [] {screen.troubled = false;});
+    }, [](const Result &r) -> const char * {
+        printf("    longest wait of the DisplayPort driver: %.1f ms\n", screen.longest / double(kMs));
+        EXPECT(r.compared && !server.lost && !a->stalls && sim_dp().runs == 2 && sim_dp().running && r.monitor > 2 * 48000 * 25 && screen.longest < 1000 * kMs && !screen.late); return nullptr;}},
+    {"dpstuck", "the controller takes no samples: three tries; the speakers go on", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; screen.stuck = true; at(44000, [] {screen.plug();}); at(46000, [] {screen.start(); server.start();});
+    }, [](const Result &r) -> const char * {EXPECT(r.compared && !server.lost && !a->stalls && sim_dp().faults == 3 && !sim_dp().up && !screen.opened[0] && !r.monitor); return nullptr;}},
+    {"dpstall", "it stands still for half a second: back in step", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {screen.start();});
+        at(60000, [] {screen.stuck = true;}); at(60500, [] {screen.stuck = false;});
+    }, [](const Result &r) -> const char * {EXPECT(r.monitor > 2 * 48000 * 40 && sim_dp().runs == 1 && !sim_dp().faults && sim_dp().resyncs >= 1 && sim_dp().resyncs <= 2 && sim_dp().running); return nullptr;}},
+    {"dplost", "answers get lost", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {screen.start();});
+        for (uint64_t t = 50000; t < 80000; t += 1700) at(t, [] {screen.loseDone = 1 + chance() % 3;});
+    }, [](const Result &r) -> const char * {EXPECT(r.monitor > 2 * 48000 * 40 && sim_dp().runs == 1 && !sim_dp().faults && sim_dp().lost > 10 && !screen.holes); return nullptr;}},
+    {"dpcrash", "the DSP crashes while a film plays: the device goes, the DisplayPort driver never waits for it", 40, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {screen.start(); server.start();});
+        at(55000, [] {screen.troubled = true; dsp.crash();}); at(55100, [] {watch.faulted = true;}); at(57000, [] {if (sim_hal_monitor()) wrong("the monitor is still listed"); screen.pull();}); at(60000, [] {screen.plug();});
+    }, [](const Result &r) -> const char * {EXPECT(r.done && sim_dp().dead && !sim_dp().up && !sim_hal_monitor() && screen.longest < 5 * kMs && sim_chip_reset(0)); return nullptr;}},
+    {"dpdrift", "the monitor's clock is 0.02 % off for five minutes, each way: no step, no gap", 620, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; screen.slower = 1.0002; at(44000, [] {screen.plug();}); at(46000, [] {screen.start();});
+        at(345000, [] {screen.slower = 0.9998;});
+    }, [](const Result &r) -> const char * {
+        printf("    a frame plays %.1f to %.1f ms after its time\n", screen.least / 48, screen.most / 48);
+        EXPECT(r.monitor > 2 * 48000 * 500ull && sim_dp().runs == 1 && !sim_dp().resyncs && !sim_dp().late && !screen.holes && !screen.lost && screen.most - screen.least < 2048); return nullptr;}},
+    {"dpwild", "it is 0.3 % off: still followed", 330, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; screen.slower = 1.003; at(44000, [] {screen.plug();}); at(46000, [] {screen.start();});
+    }, [](const Result &r) -> const char * {
+        printf("    a frame plays %.1f to %.1f ms after its time\n", screen.least / 48, screen.most / 48);
+        EXPECT(r.monitor && sim_dp().runs == 1 && !sim_dp().resyncs && !screen.holes && screen.most - screen.least < 4096); return nullptr;}},
+    {"dplevel", "volume and mute of the monitor; the speakers' stay as they are", 50, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; screen.levelled = true; at(44000, [] {screen.plug();}); at(46000, [] {screen.start(); server.start();});
+        at(52000, [] {sim_hal_monitor_level(0.5f, 0);}); at(58000, [] {sim_hal_monitor_level(0.5f, 1);}); at(64000, [] {sim_hal_monitor_level(0, 0);}); at(70000, [] {sim_hal_monitor_level(1, 0);});
+    }, [](const Result &r) -> const char * {
+        const int full = screen.peak(48000, 52000, 0), half = screen.peak(54000, 58000, 0), mute = screen.peak(60000, 64000, 0), zero = screen.peak(66000, 70000, 1), again = screen.peak(72000, 80000, 1);
+        printf("    peaks: full %d, at a half %d, muted %d, at nothing %d, full again %d\n", full, half, mute, zero, again);
+        EXPECT(full > 16300 && full < 16400 && half > 3600 && half < 3700 && !mute && !zero && again > 16300 && r.compared && !server.lost); return nullptr;}},
+    {"dplate", "the audio server misses half a second now and then", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {screen.start();});
+        for (uint64_t t = 60000; t < 80000; t += 5000) {at(t, [] {screen.absent = true;}); at(t + 500, [] {screen.absent = false;});}
+    }, [](const Result &r) -> const char * {EXPECT(r.monitor && sim_dp().runs == 1 && !sim_dp().faults && screen.lost > 0); return nullptr;}},
+    {"dprestart", "macOS restarts while both play: closed in time", 30, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {server.start(); screen.start();}); at(60000, [] {other.start([] {
+            (void)gPower(nullptr, nullptr, kIOMessageSystemWillRestart, nullptr, nullptr, 0);
+            if (gTicks > 60600 * kMs) wrong("shutdown takes too long");
+            if (screen.running[0] || screen.running[1]) wrong("the monitor's stream runs into the restart");
+            watch.faulted = true;
+        });}); at(62000, [] {screen.pull();});
+    }, [](const Result &) -> const char * {EXPECT(sim_chip_reset(0) && !sim_dp().up && screen.longest < 5 * kMs); return nullptr;}},
+    {"dpsleep", "sleep while a film plays: closed before, back afterwards", 50, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}}; at(44000, [] {screen.plug();}); at(46000, [] {screen.start();});
+        at(60000, [] {other.start([] {
+            (void)gPower(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
+            if (sim_dp().up || screen.opened[0]) wrong("the monitor's stream is open while macOS sleeps");
+            IOSleep(5000);
+            if (sim_dp().up) wrong("it opened again");
+            (void)gPower(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0);
+        });});
+    }, [](const Result &r) -> const char * {EXPECT(sim_dp().runs == 2 && sim_dp().running && r.monitor > 2 * 48000 * 25 && !sim_dp().faults); return nullptr;}},
 };
 
 static pid_t begin(const std::function<int()> &f, unsigned seconds)
@@ -1184,6 +1337,59 @@ static int fuzz(uint32_t seed)
     return r.compared ? 0 : 2;
 }
 
+// The same with a monitor: plugged in, pulled out and switched to other resolutions at random, with trouble on the DSP's side in half of the
+// runs. The rules hold; the speakers lose nothing; and in the end, plugged in afresh, the monitor plays.
+static int fuzzMonitor(uint32_t seed)
+{
+    gSeed = seed * 2246822519u + 54321;
+    gArguments = {{"baldur-audio", 2}, {"baldur-dp-audio", 2}};
+    const bool trouble = seed & 1;
+    server.jitter = 1 + chance() % 12;
+    screen.jitter = 1 + chance() % 12;
+    screen.keepsDone = chance() & 1;
+    screen.slower = 1 + (static_cast<double>(chance() % 801) - 400) * 1e-6;
+    if (seed & 2) {
+        gArguments.push_back({"baldur-mic", 2});
+        recorder.jitter = 1 + chance() % 12;
+        at(46000 + chance() % 20000, [] {recorder.start();});
+    }
+    const unsigned events = 4 + chance() % 24;
+    for (unsigned i = 0; i < events; ++i) {
+        const uint64_t t = 41000 + chance() % 45000, length = 1 + chance() % 2500;
+        switch (chance() % (trouble ? 18 : 13)) {
+        case 0: case 1: case 2: at(t, [] {screen.plug();}); break;
+        case 3: at(t, [] {screen.other();}); break;
+        case 4: case 5: at(t, [] {screen.pull();}); break;
+        case 6: at(t, [] {screen.change();}); break;
+        case 7: case 8: at(t, [] {screen.start();}); break;
+        case 9: at(t, [] {screen.stop();}); break;
+        case 10: case 11: at(t, [] {server.start();}); break;
+        case 12: at(t, [] {server.stop();}); break;
+        case 13: at(t, [] {screen.stuck = true;}); at(t + length, [] {screen.stuck = false;}); break;
+        case 14: at(t, [] {screen.deaf = true;}); at(t + length, [] {screen.deaf = false;}); break;
+        case 15: at(t, [] {screen.loseDone += 1 + chance() % 9;}); break;
+        case 16: case 17: {
+            static const uint32_t ops[] = {WAR_OP_GRAPH_OPEN, WAR_OP_SET_CFG, WAR_OP_GRAPH_PREPARE, WAR_OP_GRAPH_START, WAR_OP_GRAPH_STOP, WAR_OP_GRAPH_CLOSE};
+            const uint32_t op = ops[chance() % 6];
+            at(t, [op] {screen.refuse = op;}); at(t + length, [] {screen.refuse = 0;});
+            break;
+        }
+        }
+    }
+    screen.troubled = trouble;
+    at(89000, [] {screen.stuck = screen.deaf = false; screen.refuse = screen.loseDone = 0; screen.pull();});
+    at(92000, [] {screen.plug(); screen.start(); server.start();});
+    const Result r = simulate(60);
+    const struct sim_dp s = sim_dp();
+    if (gVerbose) printf("    monitor: %d runs, %d faults, %u sessions, %llu samples compared, longest wait %.1f ms\n", s.runs, s.faults, screen.sessions, r.monitor, screen.longest / double(kMs));
+    const char *what = gBroken ? "rules broken" : !a->serving ? nullptr : !s.running || s.back < 100 || !screen.playing ? "the monitor is silent at the end" : !r.monitor ? "nothing compared" :
+                       a->broken || a->stalls || server.lost || a->page->out_late || !sim_chip_audible(0) ? "the speakers suffer" :
+                       (seed & 2) && (recorder.gaps || !recorder.locked) ? "the microphones suffer" :
+                       !trouble && (s.runs == 0 || s.faults || s.lost || s.bad) ? "a fault without a reason" : nullptr;
+    if (what) {printf("    monitor seed %u: %s (%ld, why %s)\n", seed, what, gBroken, s.why ? s.why : "-"); return 1;}
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     FILE *f = argc > 1 ? fopen(argv[1], "rb") : nullptr;
@@ -1191,6 +1397,7 @@ int main(int argc, char **argv)
     gAcfLength = static_cast<uint32_t>(fread(gAcf, 1, sizeof gAcf, f));
     fclose(f);
     int failed = 0;
+    if (argc > 3) {gVerbose = true; return fuzzMonitor(static_cast<uint32_t>(atoi(argv[3])));}          // stream_host FILE monitor SEED
     if (argc > 2 && atoi(argv[2])) {gVerbose = true; return fuzz(static_cast<uint32_t>(atoi(argv[2])));}
     for (const Scenario &s : scenarios) {
         if (argc > 2 && strcmp(argv[2], s.name)) continue;
@@ -1206,6 +1413,8 @@ int main(int argc, char **argv)
                 printf("    recorded: %u blocks compared, %u gaps, %u jumps; what is heard is %.1f to %.1f ms behind its time, off by %.4f of 0.25; first sound after %.0f ms\n",
                        recorder.blocks, recorder.gaps, recorder.jumps, recorder.least / 48, recorder.most / 48, recorder.worst,
                        recorder.soundAt ? static_cast<double>(recorder.soundAt - recorder.startedAt) / kMs : 0.0);
+            if (screen.sessions)
+                printf("    monitor: %llu samples compared, %d runs, a frame plays %.1f to %.1f ms after its time\n", r.monitor, sim_dp().runs, r.monitor ? screen.least / 48 : 0, r.monitor ? screen.most / 48 : 0);
             printf("    %s: %llu samples compared, %llu silent ones, %ld rules broken, %ld log lines\n", missing || gBroken ? "FAILED" : "ok", r.compared, r.silent, gBroken, gLines);
             return missing || gBroken ? 1 : 0;
         }, 120)) != 0;
@@ -1225,6 +1434,15 @@ int main(int argc, char **argv)
         }
     }
     printf("random   %u runs: sound in %d, wrong %d\n", runs, sound, bad);
+    int wrongs = 0;
+    for (uint32_t seed = 1; seed <= runs;) {
+        pid_t p[8];
+        unsigned n = 0;
+        for (; n < 8 && seed <= runs; ++n, ++seed) p[n] = begin([seed] {return fuzzMonitor(seed);}, 300);
+        while (n) wrongs += finish(p[--n]) != 0;
+    }
+    printf("random   %u runs with a monitor: wrong %d\n", runs, wrongs);
+    bad += wrongs;
     printf(failed || bad ? "FAILED\n" : "ok\n");
     return failed || bad;
 }

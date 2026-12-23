@@ -41,7 +41,9 @@ clang++ -std=c++20 $flags -Wno-unused-parameter -Wno-missing-field-initializers 
     -I"$packages" -c "$here/stream_host.cpp" -o "$out/stream.o"
 clang++ -std=c++20 $flags -Wno-unused-parameter -Wno-missing-field-initializers -Wno-deprecated-volatile -I"$out/kernel" -I"$here" -I"$package" -I"$qcom" \
     -I"$packages" -c "$here/stream_mic.cpp" -o "$out/mic.o"
-clang++ $flags -framework CoreFoundation -framework IOKit -o "$out/stream" "$out/stream.o" "$out/mic.o" "$out/codec.o" "$out/chips.o" "$out/hal.o" "$out/reach.o" \
+clang++ -std=c++20 $flags -Wno-unused-parameter -Wno-missing-field-initializers -Wno-deprecated-volatile -I"$out/kernel" -I"$here" -I"$package" -I"$qcom" \
+    -I"$packages" -c "$here/stream_dp.cpp" -o "$out/dp.o"
+clang++ $flags -framework CoreFoundation -framework IOKit -o "$out/stream" "$out/stream.o" "$out/mic.o" "$out/dp.o" "$out/codec.o" "$out/chips.o" "$out/hal.o" "$out/reach.o" \
     "$out/QcomSmem.o" "$out/QcomSmp2p.o" "$out/QcomGlink.o"
 "$out/stream" "$acf"
 
@@ -54,6 +56,8 @@ else
 fi
 clang $flags -I"$qcom" -o "$out/reach_mic" "$here/reach_mic_host.c" "$package/BaldurAudioReach.c" "$qcom/ShengAudioReach.c" "$qcom/ShengGpr.c"
 "$out/reach_mic"
+clang $flags -o "$out/reach_dp" "$here/reach_dp_host.c" "$package/BaldurAudioReach.c"
+"$out/reach_dp"
 clang $flags -I"$qcom" -c "$package/BaldurAudioFirmware.c" -o "$out/firmware.o"
 clang++ -std=c++20 $flags -Wno-unused-parameter -Wno-missing-field-initializers -I"$out/kernel" -I"$here" -I"$package" -I"$qcom" \
     -c "$here/pas_host.cpp" -o "$out/pas.o"
