@@ -1311,6 +1311,68 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         if text.count(before) != 1:
             raise SystemExit(f'NativeLegacyDisplay.cpp EDID patch anchor changed ({text.count(before)}): ' + before.strip())
         text = text.replace(before, after, 1)
+    # baldur-modes=1: more than one refresh rate (PanelModes.h, PanelScan.cpp). Today's timing element stays the first, unchanged, the preferred one
+    # and the one with the highest score; the slower rates follow. With one rate nothing is published that was not before.
+    mode_patches = (
+        ('#include "PanelColor.h"\n',
+         '#include "PanelColor.h"\n#include "PanelModes.h"\n'
+         'extern "C" uint32_t baldur_scan_modes(uint32_t *,uint32_t);\n'
+         'extern "C" uint32_t baldur_scan_mode(void);\n'
+         'extern "C" bool baldur_scan_choose(uint32_t);\n'),
+        ('static constexpr uint64_t kDisplayColorID=100,kDisplayTimingID=1000;\n',
+         'static constexpr uint64_t kDisplayColorID=100,kDisplayTimingID=1000;\n'
+         'static_assert(kDisplayColorID==baldur_panel::kColourId && kDisplayTimingID==baldur_panel::kTimingId);\n'),
+        ('        bool done=false;\n        do {\n            if(!timing || !color || !attributes',
+         '        OSArray *preferredTiming=nullptr;\n'
+         '        bool done=false;\n        do {\n            if(!timing || !color || !attributes'),
+        ('            native_legacy_ioav_timing_colors(timing,timingColors);\n',
+         '            native_legacy_ioav_timing_colors(timing,timingColors);\n'
+         '            uint32_t rates[baldur_panel::kModes]={};const uint32_t rateCount=baldur_scan_modes(rates,baldur_panel::kModes);\n'
+         '            if(rateCount>1 && (preferredTiming=OSArray::withCapacity(1)) && !preferredTiming->setObject(timing))OSSafeReleaseNULL(preferredTiming);\n'
+         '            for(uint32_t i=1;preferredTiming && i<rateCount && i<baldur_panel::kModes;++i) {\n'
+         '                word(56,rates[i]<<16);word(68,(uint32_t)((uint64_t)hTotal*vTotal*rates[i]));\n'
+         '                OSObject *slower=native_legacy_ioav_timing(timingData,2,4);if(!slower)continue;\n'
+         '                const uint32_t score=(uint32_t)kDisplayTimingID-100*i;\n'
+         '                ident(slower,kDisplayTimingID+i);memcpy(reinterpret_cast<uint8_t *>(slower)+kIOAVElementScore,&score,4);\n'
+         '                native_legacy_ioav_timing_colors(slower,timingColors);\n'
+         '                (void)timings->setObject(slower);slower->release();\n'
+         '            }\n'),
+        ('setProperty("PreferredTimingElements",timings)', 'setProperty("PreferredTimingElements",preferredTiming?preferredTiming:timings)'),
+        ('        OSSafeReleaseNULL(timings);OSSafeReleaseNULL(timingColors);', '        OSSafeReleaseNULL(preferredTiming);OSSafeReleaseNULL(timings);OSSafeReleaseNULL(timingColors);'),
+        # At exactly 60 the family's own shortest interval is right and its longest is 1/24 s: vsync-fixed=1 has to hold there too.
+        ('        if(hz<=60 || hz>240)return true;\n', '        if(hz<60 || hz>240)return true;\n'),
+        ('    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {\n'
+         '        if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID){',
+         '    // The panel runs at another rate: the refresh clock\'s numbers change on the work loop that uses them, then macOS is told the new interval.\n'
+         '    void rateChanged() {\n'
+         '        IOWorkLoop *loop=getWorkLoop();\n'
+         '        if(loop && vsyncTimer)loop->runAction([](OSObject *owner,void *,void *,void *,void *)->IOReturn {\n'
+         '            auto *d=static_cast<NativeLegacyDisplay *>(owner);const unsigned hz=native_legacy_refresh_hz();\n'
+         '            if(!hz || hz>240)return kIOReturnUnsupported;\n'
+         '            nanoseconds_to_absolutetime(1000000000ull/hz,&d->vsyncInterval);\n'
+         '            nanoseconds_to_absolutetime(500000ull,&d->vsyncPllMaxSlew);\n'
+         '            if(d->vsyncPllMaxSlew>d->vsyncInterval/4)d->vsyncPllMaxSlew=d->vsyncInterval/4;\n'
+         '            d->vsyncHz=hz;d->vsyncPllAnchor=0;d->periodEst.reset();d->measuredPeriod=0;d->lastConfirmedLatchAbs=0;\n'
+         '            return kIOReturnSuccess;\n'
+         '        },this);\n'
+         '        native_legacy_set_refresh_properties(this);\n'
+         '    }\n'
+         '    // Called on the caller\'s own thread, WindowServer\'s, outside the command gate: it may wait for the panel. The size stays the same, so nothing\n'
+         '    // else of the display changes; the picture, touches and the turn do not know about it.\n'
+         '    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {\n'
+         '        if(colorID==kDisplayColorID && timingID>=kDisplayTimingID && timingID-kDisplayTimingID<baldur_scan_modes(nullptr,0) &&\n'
+         '           timingID-kDisplayTimingID!=baldur_scan_mode()) {\n'
+         '            const bool taken=baldur_scan_choose(timingID-(uint32_t)kDisplayTimingID);\n'
+         '            rateChanged();\n'
+         '            static uint32_t told;\n'
+         '            if(told<60){++told;IOLog("BALDUR Modes: macOS sets timing %u: %s, frame clock %u Hz\\n",timingID,taken?"done":"NOT taken",vsyncHz);}\n'
+         '            if(!taken)return kIOReturnNotResponding;\n'
+         '        } else if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID+baldur_scan_mode()){'),
+    )
+    for before, after in mode_patches:
+        if text.count(before) != 1:
+            raise SystemExit(f'NativeLegacyDisplay.cpp mode patch anchor changed ({text.count(before)}): ' + before.strip())
+        text = text.replace(before, after, 1)
     return text
 
 

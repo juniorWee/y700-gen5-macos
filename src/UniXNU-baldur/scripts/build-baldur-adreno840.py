@@ -309,6 +309,7 @@ def main():
         a840_dir / 'NativeAdrenoRing.cpp',
         a840_dir / 'IcelandGpuPower.cpp',
         a840_dir / 'GpuCalls.cpp',
+        a840_dir / 'GpuFree.cpp',
     ]
     # A connection the driver refuses stayed attached to the accelerator for ever: a restart then waited 30 s for it (m3-log19).
     publish = (adreno_dir / 'NativeAdrenoPublish.cpp').read_text()
@@ -317,6 +318,13 @@ def main():
         require(publish.count(old) == count, f'NativeAdrenoPublish.cpp changed: {old!r}')
         publish = publish.replace(old, old.replace('        connection->release();\n',
             '        if(attach_state==1) {connection->stop(provider);connection->detach(provider);}\n        connection->release();\n'))
+    # The pages of a freed buffer go back on another thread (GpuFree.cpp).
+    for old, new in (('        if(freed.held()) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}\n',
+                      '        if(freed.held()) {native_adreno_freed_outside=native_adreno_freed_outside+1;if(!baldur_gpu_free_later(&freed))NativeAdrenoMemory::discardSystem(&freed);}\n'),
+                     ('extern "C" {volatile uint32_t native_adreno_freed_outside;}\n',
+                      'extern "C" {volatile uint32_t native_adreno_freed_outside;bool baldur_gpu_free_later(NativeAdrenoSystemPages *);}\n')):
+        require(publish.count(old) == 1, f'NativeAdrenoPublish.cpp changed: {old!r}')
+        publish = publish.replace(old, new)
     # baldur-gpu-turn: the display lets the GPU turn its pictures. Needs that file's globals, so it is compiled as its end.
     publish += '\n#include "BaldurGpuTurn.inc"\n'
     patched = objs_dir / 'patched/NativeAdrenoPublish.cpp'

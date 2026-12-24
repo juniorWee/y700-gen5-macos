@@ -2,7 +2,8 @@
 // How evenly the pictures reach the panel, for a program that measures it (package/BaldurDesktop/pace/baldur-smooth.m). Only with baldur-pace=1.
 // /dev/baldurpace, root only. Reading gives a line for each picture since the last read, "microseconds waited apart": when it was handed to the panel,
 // how long after macOS had handed it over, whether a thread of its own turned it (baldur-turn-async); it ends when there are no more and never waits.
-// "lost N" stands for pictures nobody read in time. Writing "tap X Y MS" puts a finger there (pixels of macOS's picture): BaldurTouch.cpp.
+// "lost N" stands for pictures nobody read in time. Writing "tap X Y MS" puts a finger there (pixels of macOS's picture), "drag X Y X2 Y2 MS"
+// moves it from the one place to the other and back until the time is over: BaldurTouch.cpp.
 // Times only: neither what the pictures show nor where a real finger is.
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
@@ -14,7 +15,7 @@
 #include <sys/uio.h>
 #include "PanelPace.h"
 
-extern "C" bool baldur_touch_test(uint32_t x, uint32_t y, uint32_t ms) __attribute__((weak_import));
+extern "C" bool baldur_touch_test(uint32_t x, uint32_t y, uint32_t toX, uint32_t toY, uint32_t ms) __attribute__((weak_import));
 
 namespace {
 
@@ -52,12 +53,13 @@ int paceWrite(dev_t, struct uio *uio, int)
 {
     char text[48];
     const user_ssize_t length = uio_resid(uio);
-    uint32_t tap[3];
+    uint32_t n[5];
     if (length <= 0 || length > user_ssize_t(sizeof text)) return EINVAL;
     if (const int error = uiomove(text, int(length), uio)) return error;
-    if (!baldur_pace::command(text, uint32_t(length), tap)) return EINVAL;
     if (!baldur_touch_test) return ENODEV;
-    return baldur_touch_test(tap[0], tap[1], tap[2]) ? 0 : EBUSY;
+    if (baldur_pace::command(text, uint32_t(length), "tap", n, 3)) return baldur_touch_test(n[0], n[1], n[0], n[1], n[2]) ? 0 : EBUSY;
+    if (baldur_pace::command(text, uint32_t(length), "drag", n, 5)) return baldur_touch_test(n[0], n[1], n[2], n[3], n[4]) ? 0 : EBUSY;
+    return EINVAL;
 }
 
 int paceOpen(dev_t, int, int, struct proc *) { return 0; }

@@ -24,6 +24,9 @@
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/kauth.h>
+#include <sys/sysctl.h>
+#include <sys/vnode.h>
 
 extern "C" {
 #include "BaldurNvtProtocol.h"
@@ -298,6 +301,90 @@ void quit(const char *why)
 }
 
 uint64_t gTestTap;           // x | y << 16 | milliseconds << 32; 0: none
+uint32_t gTestTo;            // x | y << 16: where that finger moves to, and back; the same place: it rests. Written before gTestTap
+
+// ---- the lock screen's keys: a keyboard of the kernel's own, fed through sysctl debug.baldur_key (HID usage | modifier byte << 8, one press and
+// release) by root or the console user. The lock screen takes a kernel keyboard's keys and not a user-space device's (2026-12-24: IOHIDUserDevice
+// typed into TextEdit, never into the password field), so the on-screen keyboard sends its keys here while the screen is locked.
+constexpr uint8_t kKeysDescriptor[] = {     // the usual eight bytes: modifiers, nothing, six keys
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+    0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xc0};
+constexpr uint32_t kKeysProductId = 0x5056, kKeysLocationId = 0x4b455930;    // 'KEY0'
+IOService *gKeys;
+IOBufferMemoryDescriptor *gKeysReport;
+IOLock *gKeysLock;
+struct sysctl_oid gKeysOid;
+uint32_t gKeysSent, gKeysRefused;
+
+bool consoleUser(uid_t uid)     // whoever owns /dev/console: loginwindow gives it to the user at the console
+{
+    vfs_context_t ctx = vfs_context_kernel();
+    vnode_t node = nullptr;
+    if (vnode_lookup("/dev/console", 0, &node, ctx)) return false;
+    struct vnode_attr va;
+    VATTR_INIT(&va);
+    VATTR_WANTED(&va, va_uid);
+    const int err = vnode_getattr(node, &va, ctx);
+    vnode_put(node);
+    return !err && VATTR_IS_SUPPORTED(&va, va_uid) && va.va_uid == uid;
+}
+
+int keysSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    int value = 0, changed = 0;
+    const int err = sysctl_io_number(request, 0, sizeof value, &value, &changed);
+    if (err || !changed) return err;
+    const uid_t uid = kauth_getuid();
+    if (uid && !consoleUser(uid)) {
+        if (++gKeysRefused <= 3u) IOLog("BALDUR Touch: keys: refused for uid %u\n", uid);
+        return EPERM;
+    }
+    const uint8_t usage = uint8_t(value), held = uint8_t(value >> 8);
+    if (!gKeys || !gKeysReport || !usage) return ENODEV;
+    const uint8_t reports[4][8] = {{held}, {held, 0, usage}, {held}, {0}};
+    IOReturn rc = kIOReturnSuccess;
+    IOLockLock(gKeysLock);
+    for (unsigned i = held ? 0u : 1u; i < (held ? 4u : 3u) && rc == kIOReturnSuccess; ++i) {
+        memcpy(gKeysReport->getBytesNoCopy(), reports[i], sizeof reports[i]);
+        rc = baldur_hid_handle_report(gKeys, gKeysReport, 0, 0);
+    }
+    IOLockUnlock(gKeysLock);
+    if (++gKeysSent <= 3u || rc != kIOReturnSuccess) IOLog("BALDUR Touch: keys: a key %s (%#x)\n", rc == kIOReturnSuccess ? "sent" : "FAILED", rc);
+    return rc == kIOReturnSuccess ? 0 : EIO;
+}
+
+void keysStart(IOService *platform)
+{
+    BaldurHidConfig cfg = {};
+    cfg.transport = "SPI";
+    cfg.manufacturer = "Novatek";
+    cfg.product = "TB323FU Keys";
+    cfg.vendorId = pianotouch::kVendorId;
+    cfg.productId = kKeysProductId;
+    cfg.locationId = kKeysLocationId;
+    cfg.primaryUsagePage = 0x01u;
+    cfg.primaryUsage = 0x06u;
+    cfg.reportDescriptor = kKeysDescriptor;
+    cfg.reportDescriptorLen = sizeof kKeysDescriptor;
+    cfg.builtIn = true;
+    gKeysLock = IOLockAlloc();
+    gKeysReport = IOBufferMemoryDescriptor::withCapacity(8, kIODirectionOut, false);
+    if (gKeysReport) gKeysReport->setLength(8);
+    if (gKeysLock && gKeysReport) gKeys = baldur_hid_create_device(platform, &cfg);
+    if (gKeys) {
+        gKeysOid.oid_parent = &sysctl__debug_children;
+        gKeysOid.oid_number = OID_AUTO;
+        gKeysOid.oid_kind = CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_ANYBODY | CTLFLAG_LOCKED | CTLFLAG_OID2;
+        gKeysOid.oid_arg1 = nullptr;
+        gKeysOid.oid_name = "baldur_key";
+        gKeysOid.oid_handler = keysSysctl;
+        gKeysOid.oid_fmt = "I";
+        gKeysOid.oid_descr = "one key for the lock screen: HID usage | modifiers << 8 (root or the console user)";
+        gKeysOid.oid_version = SYSCTL_OID_VERSION;
+        sysctl_register_oid(&gKeysOid);
+    }
+    IOLog("BALDUR Touch: keys: %s\n", gKeys ? "device published, debug.baldur_key" : "device FAILED");
+}
 
 void worker(void *, wait_result_t)
 {
@@ -389,6 +476,7 @@ void worker(void *, wait_result_t)
         if (penReport) penReport->setLength(baldur_pen::kReport), penDevice = baldur_hid_create_device(platform, &penCfg);
     }
     if (gPen) IOLog("BALDUR Touch: pen: level %u, %s\n", gPen, gPen < 2 ? "only looking" : penDevice ? "device published" : "device FAILED");
+    keysStart(platform);
     baldur_pen::Tracker &pen = gT->pen;
     IOBufferMemoryDescriptor *report = IOBufferMemoryDescriptor::withCapacity(pianotouch::kPointerBytes, kIODirectionOut, false);
     if (!hid || !report || !screenReport) return quit("HID device");
@@ -569,10 +657,20 @@ void worker(void *, wait_result_t)
             contacts[n++] = {f.id, false, x, y, ++slotFrames[f.id]};
         }
         // A tap nobody made, to measure what macOS does with it (baldur_touch_test); a real finger ends it.
-        static uint64_t testUntil = 0;
-        static int32_t testX = 0, testY = 0;
-        if (const uint64_t tap = __atomic_exchange_n(&gTestTap, 0ull, __ATOMIC_ACQ_REL))
-            testX = int32_t(tap & 0xffff), testY = int32_t((tap >> 16) & 0xffff), testUntil = now + (tap >> 32);
+        static uint64_t testUntil = 0, testFrom = 0;
+        static int32_t testX = 0, testY = 0, testAt[4] = {};
+        if (const uint64_t tap = __atomic_load_n(&gTestTap, __ATOMIC_ACQUIRE)) {
+            const uint32_t to = gTestTo;
+            testAt[0] = int32_t(tap & 0xffff), testAt[1] = int32_t((tap >> 16) & 0xffff), testAt[2] = int32_t(to & 0xffff), testAt[3] = int32_t(to >> 16);
+            testFrom = now, testUntil = now + (tap >> 32);
+            __atomic_store_n(&gTestTap, 0ull, __ATOMIC_RELEASE);
+        }
+        if (now < testUntil) {                                      // it rests for 0.1 s, then each way takes 0.7 s
+            constexpr uint64_t kWay = 700;
+            const uint64_t t = now - testFrom < 100 ? 0 : (now - testFrom - 100) % (2 * kWay);
+            const int32_t part = int32_t(t < kWay ? t : 2 * kWay - t);
+            testX = testAt[0] + (testAt[2] - testAt[0]) * part / int32_t(kWay), testY = testAt[1] + (testAt[3] - testAt[1]) * part / int32_t(kWay);
+        }
         testing = now < testUntil;
         if (n || now >= testUntil) testUntil = 0;
         else if (testX < deskW && testY < deskH) seen[1] = true, contacts[n++] = {1, false, testX, testY, ++slotFrames[1]};
@@ -675,13 +773,15 @@ void worker(void *, wait_result_t)
 
 }  // namespace
 
-// A finger that goes down at this place of macOS's picture, in pixels, and up again. For the one who measures (PanelPace.cpp): only with
+// A finger that goes down at this place of macOS's picture, in pixels, moves to the other one and back while there is time, and goes up again. For the one who measures (PanelPace.cpp): only with
 // baldur-pace=1 is there anybody who calls it. False: the last one has not begun yet.
-extern "C" bool baldur_touch_test(uint32_t x, uint32_t y, uint32_t ms)
+extern "C" bool baldur_touch_test(uint32_t x, uint32_t y, uint32_t toX, uint32_t toY, uint32_t ms)
 {
-    uint64_t none = 0;
-    if (x > 0xffff || y > 0xffff || !ms || ms > 5000 || !__atomic_load_n(&gStarted, __ATOMIC_ACQUIRE)) return false;
-    return __atomic_compare_exchange_n(&gTestTap, &none, uint64_t(ms) << 32 | y << 16 | x, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    if (x > 0xffff || y > 0xffff || toX > 0xffff || toY > 0xffff || !ms || ms > 8000 || !__atomic_load_n(&gStarted, __ATOMIC_ACQUIRE)) return false;
+    if (__atomic_load_n(&gTestTap, __ATOMIC_ACQUIRE)) return false;     // one writer: the tool that measures
+    gTestTo = toY << 16 | toX;
+    __atomic_store_n(&gTestTap, uint64_t(ms) << 32 | y << 16 | x, __ATOMIC_RELEASE);
+    return true;
 }
 
 extern "C" void baldur_touch_start(void)

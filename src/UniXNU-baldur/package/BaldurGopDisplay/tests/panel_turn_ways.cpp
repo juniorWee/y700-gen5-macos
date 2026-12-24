@@ -17,6 +17,7 @@
 #include <vector>
 #include "../PanelTurn.cpp"
 #include "../PanelScan.h"
+extern "C" void baldur_lab_film(const void *, uint64_t, uint32_t, uint32_t) {}     // the recorder, not under test
 
 #define CHECK(ok) do { if (!(ok)) { printf("  FAILED line %d: %s\n", __LINE__, #ok); fflush(stdout); _exit(1); } } while (0)
 

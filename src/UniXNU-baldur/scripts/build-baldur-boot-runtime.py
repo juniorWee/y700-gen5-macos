@@ -38,6 +38,11 @@ def desktop_files(work):
         (support / name).write_bytes((DEVICE / 'package/BaldurDesktop' / name).read_bytes())
         (jobs / f'{label}.plist').write_bytes(plistlib.dumps({
             'Label': label, 'RunAtLoad': True, 'ProgramArguments': ['/bin/sh', f'/Library/Application Support/UniXNU/Desktop/{name}'], **extra}))
+    for extra in filter(None, os.environ.get('BALDUR_DESKTOP_EXTRA', '').split(':')):     # films and the like, copied to /Users/Shared by tune.sh
+        (support / Path(extra).name).write_bytes(Path(extra).read_bytes())
+    earlier = os.environ.get('BALDUR_LAB_EARLIER')          # 'YYYY-MM-DD hh:mm:ss/YYYY-MM-DD hh:mm:ss', for lab.sh
+    if earlier:
+        (support / 'lab-earlier').write_text(earlier.replace('/', '\n') + '\n')
 
 
 def build_boot_shims(work, *args, **kwargs):

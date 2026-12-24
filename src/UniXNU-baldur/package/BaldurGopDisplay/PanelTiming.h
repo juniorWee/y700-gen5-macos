@@ -21,6 +21,7 @@ struct Rate {
 // too short for the display controller it would fail as well; these lines last longer and there are fewer.
 constexpr Rate kRates[] = {
     {165, 50, 16, 26, 50}, {154, 66, 24, 26, 50}, {144, 80, 34, 26, 50}, {131, 90, 64, 26, 50}, {120, 90, 64, 26, 330}, {90, 218, 128, 26, 50},
+    {60, 90, 64, 3426, 330},                            // the boot loader's lines, twice as many (tb323fu-linux patch 0110)
 };
 
 constexpr uint32_t lineClocks(const Rate &r) { return kPulse + r.hBack + kActive + r.hFront; }

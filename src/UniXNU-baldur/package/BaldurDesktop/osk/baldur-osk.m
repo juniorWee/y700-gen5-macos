@@ -45,6 +45,7 @@
 #define HIDE_NOTIFY APP_ID ".hide"
 #define ROOM_NOTIFY APP_ID ".room-test"
 #define LOCK_NOTIFY APP_ID ".lock-test"
+#define KEYS_NOTIFY APP_ID ".keys-test"
 #define UA_DOMAIN CFSTR("com.apple.universalaccess")
 #define UA_CHANGED CFSTR("UniversalAccessDomainAssistiveControlSettingsDidChangeNotification")
 
@@ -672,6 +673,19 @@ static void lockTest(void) {
     });
 }
 
+// The lock screen's own keyboard with the screen unlocked: five letters into whatever has the focus, then it is gone again. Tells whether what does not
+// arrive on the lock screen is the keyboard's fault or the lock screen's. notifyutil -p org.baldur.osk.keys-test
+static void keysTest(void) {
+    if (baldurLocked()) return;
+    baldurLockKeyboard(true, note);
+    later(4, ^{
+        bool sent = true;
+        for (int i = 0; i < 5; ++i) sent = baldurLockKey(0, 0) && sent;
+        note("keys test: five letters sent %d", sent);
+        later(8, ^{ baldurLockKeyboard(baldurLocked(), note); });
+    });
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
@@ -768,6 +782,7 @@ int main(int argc, char **argv) {
             dispatch_async(gLook, ^{ @autoreleasepool { baldurRoomTest(front, keyboard, top, note); } });
         });
         onNotify(LOCK_NOTIFY, ^{ lockTest(); });
+        onNotify(KEYS_NOTIFY, ^{ keysTest(); });
         onNotify(PREFS_NOTIFY, ^{
             const bool apple = readApplePref(), shown = keyboardShown();
             if (apple == gApple) return;

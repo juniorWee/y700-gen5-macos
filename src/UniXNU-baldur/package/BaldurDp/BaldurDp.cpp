@@ -6,9 +6,11 @@
 // baldur-dp-display=0: no display for macOS, the monitor shows colour bars. baldur-dp-mode=1080: 1920x1080 at 60 Hz before the monitor's own
 // wish. baldur-dp-wide=0: no pictures that need two pixels a clock or two mixers (over 2560 wide or 300 MHz). baldur-dp-rate=1..4: at most RBR,
 // HBR, HBR2, HBR3. baldur-dp-test=<s>: the DisplayPort block's own test picture for so long before the display controller's.
+// baldur-dp-pretend=<s>: a monitor that is not there (BaldurDpPretend.h).
 // baldur-dp-audio=1 looks what sound the monitor takes, 2 plays (BaldurDpSound.h).
 #include "BaldurDpDisplay.h"
 #include "BaldurDpEngine.h"
+#include "BaldurDpPretend.h"
 #include <IOKit/IOLocks.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
@@ -26,7 +28,7 @@ Engine gEngine;
 IOLock *gShow;                                                      // the display path's address registers, against the thread's start and stop
 bool gLive, gBars, gFramesBad;
 uint8_t *gFrame[2];
-uint32_t gLevel, gStarted;
+uint32_t gLevel, gStarted, gPretend;
 
 uint32_t argument(const char *name, uint32_t otherwise)
 {
@@ -155,6 +157,34 @@ void run(void *, wait_result_t)
     for (;;) IOSleep(gEngine.step());
 }
 
+void pretend(void *, wait_result_t)
+{
+    Engine &e = gEngine;
+    IOSleep(gPretend * 1000);
+    for (unsigned i = 0; i < 240 && !baldur_dp_display_ready(); ++i) IOSleep(500);
+    pretendEdid(e.link.edid);
+    const bool read = readEdid(e.link.edid, 256, e.list);
+    const int chosen = read ? pickMode(e.list, 3, 4, 0, 2 * kMixerWidth, false) : -1;
+    e.link.edidBytes = 256;
+    e.onScreen = 0;
+    if (chosen >= 0 && clearFrames(nullptr, e.list.mode[chosen]) && connectDisplay(nullptr, e.list, unsigned(chosen), e.link.edid, 256)) {
+        e.chosen = unsigned(chosen);
+        dp_log("a monitor is PRETENDED: mode %d of %u", chosen, e.list.count);
+        for (;;) {
+            IOSleep(50);
+            const int wish = __atomic_exchange_n(&e.wantedMode, -1, __ATOMIC_ACQ_REL);
+            if (wish < 0 || unsigned(wish) >= e.list.count) continue;
+            holdDisplay(nullptr);
+            IOSleep(400);                                           // about what a real one takes
+            e.chosen = unsigned(wish);
+            releaseDisplay(nullptr);
+            dp_log("mode %d is shown (pretended), macOS goes on", wish);
+        }
+    }
+    dp_log("no monitor could be pretended (mode %d, ready %d)", chosen, baldur_dp_display_ready());
+    thread_terminate(current_thread());
+}
+
 }  // namespace
 
 // Before macOS's window server looks for displays: from baldur_drivers_start(), not with the other drivers.
@@ -173,6 +203,13 @@ extern "C" void baldur_dp_start(void)
     }
     gShow = IOLockAlloc();
     if (!gShow) return;
+    gPretend = argument("baldur-dp-pretend", 0);
+    if (gPretend) {
+        thread_t thread = nullptr;
+        gEngine.wantedMode = -1;
+        if (kernel_thread_start(pretend, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+        return;
+    }
     const uint32_t rate = argument("baldur-dp-rate", kRates), test = argument("baldur-dp-test", 0);
     gEngine.link.rateLimit = rate >= 1 && rate <= kRates ? rate : kRates;
     gEngine.display = {nullptr, connectDisplay, disconnectDisplay, clearFrames, holdDisplay, releaseDisplay};
@@ -199,7 +236,7 @@ extern "C" bool baldur_dp_show(unsigned which)
     IOLockLock(gShow);
     const bool live = gLive;
     if (live) {
-        gEngine.scan.show(uint32_t(kFrame[which & 1]));
+        if (!gPretend) gEngine.scan.show(uint32_t(kFrame[which & 1]));
         gEngine.onScreen = which & 1;
     }
     IOLockUnlock(gShow);
@@ -208,9 +245,17 @@ extern "C" bool baldur_dp_show(unsigned which)
 extern "C" bool baldur_dp_shown(void)
 {
     IOLockLock(gShow);
-    const bool shown = !gLive || gEngine.scan.shown();
+    const bool shown = !gLive || gPretend || gEngine.scan.shown();
     IOLockUnlock(gShow);
     return shown;
+}
+// The pretended monitor's picture, for package/BaldurLab.
+extern "C" bool baldur_dp_picture(const void **frame, uint32_t *width, uint32_t *height)
+{
+    if (!gPretend || !baldur_dp_live()) return false;
+    const Mode &m = gEngine.list.mode[gEngine.chosen];
+    *frame = gFrame[gEngine.onScreen & 1], *width = m.w, *height = m.h;
+    return *frame != nullptr;
 }
 
 // ---- for the GLINK channel (BaldurBattery.cpp's link thread) ---------------------------------------------------------------------------

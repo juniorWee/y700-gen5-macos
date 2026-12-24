@@ -43,13 +43,12 @@ struct Ring {
     }
 };
 
-// "tap X Y MS": three numbers after the word, one line. False: not that.
-inline bool command(const char *text, uint32_t length, uint32_t out[3])
+// "tap X Y MS" or "drag X Y X2 Y2 MS": a word and that many numbers, one line. False: not that.
+inline bool command(const char *text, uint32_t length, const char *word, uint32_t *out, uint32_t numbers)
 {
-    static constexpr char kWord[] = "tap";
     uint32_t i = 0, n = 0;
-    for (; i < 3; ++i) if (i >= length || text[i] != kWord[i]) return false;
-    while (n < 3) {
+    for (; word[i]; ++i) if (i >= length || text[i] != word[i]) return false;
+    while (n < numbers) {
         if (i >= length || text[i] != ' ') return false;
         uint32_t digits = 0;
         uint64_t v = 0;

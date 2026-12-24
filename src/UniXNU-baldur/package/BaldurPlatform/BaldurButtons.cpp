@@ -143,6 +143,9 @@ void keyThread(void *, wait_result_t)
         device = platform ? baldur_hid_create_device(platform, &config) : nullptr;
         report = IOBufferMemoryDescriptor::withCapacity(1, kIODirectionOut, false);
         BP_LOG("buttons: HID device %s", device && report ? "published" : "FAILED, only watching");
+        // The keyboard that package/BaldurDesktop/osk/BaldurLock.m makes for the lock screen: like these buttons it needs to be told to the event driver,
+        // or its reports go nowhere.
+        (void)baldur_hid_register_event_driver_match(0x1209, 0x0700, false);
         if (report) report->setLength(1);
     }
     uint8_t seen = look(), sent = 0, ignored = seen;   // a key that is down from the start counts after it was released once

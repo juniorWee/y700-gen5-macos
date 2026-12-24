@@ -346,6 +346,10 @@ extern "C" IOService *baldur_hid_create_device(IOService *provider, const Baldur
 
     IOService *svc = reinterpret_cast<IOService *>(mem);
     bool ready = svc->init();
+    if (ready && cfg->builtIn) {
+        svc->setProperty("Built-In", kOSBooleanTrue);
+        svc->setProperty("CountryCode", 33ull, 32);
+    }
     if (ready && cfg->digitizer) {
         svc->setProperty("Built-In", kOSBooleanTrue);
         svc->setProperty("DisplayIntegrated", kOSBooleanTrue);

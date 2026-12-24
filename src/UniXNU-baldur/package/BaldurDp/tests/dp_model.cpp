@@ -4,6 +4,7 @@
 // the test when a block without clock is touched, as the tablet would. The sound driver is a few lines that say when the DSP sends.
 #define BALDUR_DP_MODEL 1
 #include "../BaldurDpEngine.h"
+#include "../BaldurDpPretend.h"
 #include <assert.h>
 #include <functional>
 #include <map>
@@ -442,6 +443,14 @@ struct Machine {
 static void edidTests()
 {
     ModeList l;
+    {   // the one BaldurDp.cpp pretends
+        std::vector<uint8_t> p(256);
+        pretendEdid(p.data());
+        CHECK(readEdid(p.data(), 256, l));
+        const int best = pickMode(l, 3, 4, 0, 5120, false);
+        CHECK(!strcmp(l.name, "PRETEND 4K") && !strcmp(l.maker, "BAL") && l.widthMm == 597 && best == 0 && l.mode[0].w == 3840 && l.mode[0].h == 2160 && l.mode[0].preferred);
+        CHECK(l.mode[0].millihertz > 59900 && l.mode[0].millihertz < 60100 && l.mode[1].w == 2560 && l.mode[1].h == 1440 && l.count >= 14 && !l.dropped);
+    }
     auto e = monitorEdid(vic(16), {0x90, 4, 97, 20});
     CHECK(readEdid(e.data(), 256, l));
     CHECK(!strcmp(l.name, "TEST 1") && !strcmp(l.maker, "DEL") && l.product == 0x1234 && l.widthMm == 0x258 && l.heightMm == 0x12c);

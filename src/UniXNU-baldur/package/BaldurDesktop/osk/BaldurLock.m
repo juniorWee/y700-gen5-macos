@@ -3,6 +3,10 @@
 #include <dlfcn.h>
 #include <IOKit/IOReturn.h>
 #include <mach/mach_time.h>
+#include <errno.h>
+#include <sys/sysctl.h>
+
+static int gKernelKeys = -1;        // 1: the kernel has debug.baldur_key, 0: not this kernel, -1: not asked yet
 
 enum {LevelAboveLock = 500, KeyboardPage = 7};
 
@@ -80,6 +84,15 @@ static struct {
 } gHid;
 
 static void keyboardThere(bool wanted, void (*log)(const char *, ...)) {
+    if (gKernelKeys) {
+        size_t none = 0;
+        if (sysctlbyname("debug.baldur_key", NULL, &none, NULL, 0) == 0 || errno != ENOENT) {
+            if (gKernelKeys < 0) log("lock screen: the kernel's keyboard");
+            gKernelKeys = 1;
+            return;
+        }
+        gKernelKeys = 0;
+    }
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         gHid.create = (CFTypeRef (*)(CFAllocatorRef, CFDictionaryRef, IOOptionBits))dlsym(RTLD_DEFAULT, "IOHIDUserDeviceCreateWithProperties");
@@ -146,16 +159,23 @@ static bool dispatchKey(uint32_t usage, unsigned mods) {
     return true;
 }
 
+void baldurLockKeyboard(bool wanted, void (*log)(const char *, ...)) { keyboardThere(wanted, log); }
+
 bool baldurLockKey(uint16_t code, unsigned mods) {
     const uint32_t usage = baldur_lock_usage(code);
     if (!usage) return false;
+    static const uint8_t bit[] = {0x02, 0x01, 0x04, 0x08};      // shift, control, option, command: OskMod's order
+    unsigned held = 0;
+    for (int m = 0; m < 4; ++m) if (mods & 1u << m) held |= bit[m];
+    if (gKernelKeys) {
+        int value = (int)(usage | held << 8);
+        if (sysctlbyname("debug.baldur_key", NULL, NULL, &value, sizeof value) == 0) return gKernelKeys = 1, true;
+        if (errno == ENOENT) gKernelKeys = 0;
+    }
     __block bool sent = false;
     if (gHid.line) dispatch_sync(gHid.line, ^{
         if (!gHid.keyboard) return;
-        static const uint8_t bit[] = {0x02, 0x01, 0x04, 0x08};      // shift, control, option, command: OskMod's order
-        uint8_t held = 0;
-        for (int m = 0; m < 4; ++m) if (mods & 1u << m) held |= bit[m];
-        const uint8_t reports[4][8] = {{held}, {held, 0, (uint8_t)usage}, {held}, {0}};
+        const uint8_t reports[4][8] = {{(uint8_t)held}, {(uint8_t)held, 0, (uint8_t)usage}, {(uint8_t)held}, {0}};
         sent = true;
         for (int i = held ? 0 : 1; i < (held ? 4 : 3); ++i) sent = gHid.report(gHid.keyboard, mach_absolute_time(), reports[i], 8) == kIOReturnSuccess && sent;
     });

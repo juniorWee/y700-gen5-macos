@@ -90,6 +90,25 @@ As of 24 December 2026, macOS starts, logs in by itself and shows a landscape de
 5. Idle states of the processor, then real sleep.
 6. Starting macOS without a computer.
 
+## Measured performance
+
+Measured on the tablet on 2026-12-24 (image `meas85-lab`, panel at 165 Hz, no monitor, after the clock policy settled); method, every
+figure and the shortcomings are in [docs/performance.md](docs/performance.md). What is counted is every picture the display driver
+really received and put on the panel, not an estimate.
+
+- A 580 × 250 point window dragged by a finger: **164.9 pictures a second**, 0.1 % later than 1/120 s, longest gap 12 ms. The same window
+  moved by the program: 159.3 a second, 2.8 % late, with 18 to 30 ms gaps at the same moments in every run (cause open).
+- Text under a finger, a window opening, a notification leaving: 160 to 165 a second, 0 to 3 % late.
+- The weak ones: full screen in and out reaches only 80 to 96 a second with one gap of about 100 ms every time; Mission Control has one
+  of 55 ms; a notification coming one of 85 ms; the System Settings and Safari lists under a finger settle at 120 a second (every
+  second frame takes two refreshes: the programs' layout time, not the display path).
+- Two optimisations tried, freed GPU memory given back on a thread of its own and a larger WindowServer texture pool, changed nothing
+  measurable; the pool also doubled WindowServer's memory, so both stay at their defaults.
+- Against the Gen 4 port [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS): they report the same
+  program-moved window at 120 Hz going from 43 to 109 FPS (mean). Ours, same test, is 159 at 165 Hz, 165 when a finger drags it. The
+  panels run at different rates, so this is not yet the same test under the same conditions; a 120 Hz run is pending (the mode is
+  offered, WindowServer did not switch to it in this round).
+
 ## Risks and limits
 
 - For the **TB323FU** only. For other models see the projects under [Credits](#credits).

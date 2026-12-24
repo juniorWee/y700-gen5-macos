@@ -35,6 +35,7 @@
 #include <ptrauth.h>
 #include <kern/debug.h>
 #include "PanelColor.h"
+#include "PanelModes.h"
 #include "GopDisplayTraits.h"
 #include "OriginalLegacyFramebufferABI.h"
 
@@ -243,6 +244,25 @@ static void *nightEntry(unsigned slot)
     return slot == 309 ? (void *)nightMatrix : slot == 314 ? (void *)nightBrightness : slot == 343 ? (void *)nightFrameMatrix : nullptr;
 }
 
+/* baldur-modes (PanelModes.h): which of several modes is on. The family's get_block, slot 333, answers "unsupported" to every question; this one
+ * is answered, all others still are not. Without a choice of modes the table is what it was. */
+extern "C" uint32_t baldur_scan_modes(uint32_t *hz, uint32_t room);
+extern "C" uint32_t baldur_scan_mode(void);
+
+static IOReturn modeBlock(void *, task_t, uint32_t block, uint32_t offset, const uint64_t *, uint32_t, uint8_t *out, uint64_t size)
+{
+    const uint32_t mode = baldur_scan_mode();
+    if (!baldur_panel::currentMode(block, offset, out, size, mode)) {
+        return kIOReturnUnsupported;
+    }
+    static uint32_t told;
+    if (told < 12) {
+        ++told;
+        IOLog("BALDUR Modes: macOS asks which mode is on: %u (%llu bytes)\n", baldur_panel::kTimingId + mode, (unsigned long long)size);
+    }
+    return kIOReturnSuccess;
+}
+
 extern "C" void native_baldur_gop_adopt(void *object)
 {
     if (!object || !gLegacyVtable) {
@@ -271,10 +291,14 @@ extern "C" void native_baldur_gop_adopt(void *object)
          * live entries match it). */
         uint32_t night = 0;
         (void)PE_parse_boot_argn("baldur-night", &night, sizeof(night));
+        const bool modes = baldur_scan_modes(nullptr, 0) > 1;
         for (unsigned slot = 0; slot < BALDUR_GOP_SLOT_COUNT; slot++) {
             uint64_t src = legacySlotIsOwned(slot) ? ownedWords[slot] : origWords[slot];
             if (void *own = night ? nightEntry(slot) : nullptr) {
                 src = (uint64_t)(uintptr_t)own;
+            }
+            if (modes && slot == 333) {
+                src = (uint64_t)(uintptr_t)(void *)modeBlock;
             }
             void *stripped = ptrauth_strip((void *)(uintptr_t)src, ptrauth_key_function_pointer);
             uint64_t disc = ptrauth_blend_discriminator(&table[slot], baldur_gop_slot_diversity[slot]);

@@ -72,6 +72,15 @@ def main():
             index.append(f'{file} unchanged until {last} s')
         else:
             title = name.split(b'\0')[0].decode(errors='replace')
+            if title == 'monitor.565':              # what a pretended monitor showed
+                file = f'{start:04d}s-monitor.png'
+                picture(out / file, data, width, height, 0)
+                index.append(file)
+                continue
+            if title == 'film.bin':                 # tools/film.py
+                (out / f'{start:04d}s-film.bin').write_bytes(data)
+                index.append(f'{start:04d}s-film.bin {len(data)} bytes, ended at {last} s')
+                continue
             file = f'{start:04d}s-' + ''.join(c if c.isalnum() or c in '.-_' else '_' for c in title)
             body = data[data.index(b'\n') + 1:]
             if file.endswith('.gz') and not file.endswith('.tar.gz'):

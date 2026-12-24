@@ -8,6 +8,10 @@ apps=/private/var/db/.baldur-no-relaunch-1
 powerkey=/private/var/db/.baldur-power-key-1
 user=$(/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null) || exit 0
 uid=$(/usr/bin/id -u "$user") || exit 0
+# Films put into the image at build time (BALDUR_DESKTOP_EXTRA) go to /Users/Shared once, where Finder shows them.
+for film in "/Library/Application Support/UniXNU/Desktop"/*.mp4; do
+    [ -f "$film" ] && [ ! -e "/Users/Shared/$(/usr/bin/basename "$film")" ] && /bin/cp "$film" /Users/Shared/ && /bin/chmod 644 "/Users/Shared/$(/usr/bin/basename "$film")"
+done
 # System services are switched off in the kernel (package/BootWatchdogPolicy.c), which writes launchd's list before launchd reads it.
 /bin/launchctl disable "gui/$uid/com.apple.ModelCatalogAgent"
 # At every login it opens a window about old crash reports; the reports themselves are still written.

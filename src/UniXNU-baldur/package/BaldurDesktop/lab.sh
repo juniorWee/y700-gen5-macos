@@ -241,6 +241,75 @@ lock_screen() {   # seconds that were left, when
     report lockscreen.txt 25 "log show --last 25s --info --debug --style compact --predicate 'subsystem == \"org.baldur.osk\"' | tail -20"
 }
 
+# What macOS kept of an earlier session, when the log area has been overwritten since: the monitor's driver, what the window server and the settings say
+# about displays, and the keyboard (which never logs what is typed). From and to: the two lines of lab-earlier beside this file (BALDUR_LAB_EARLIER).
+earlier() {
+    when=$(dirname "$0")/lab-earlier
+    [ -r "$when" ] || return
+    from=$(sed -n 1p "$when") to=$(sed -n 2p "$when")
+    span="log show --start '$from' --end '$to' --style compact"
+    report earlier-monitor.txt 90 "$span --predicate 'process == \"kernel\" && eventMessage CONTAINS \"BALDUR Dp\"' | tail -c 200000"
+    report earlier-keyboard.txt 90 "$span --info --predicate 'subsystem == \"org.baldur.osk\"' | tail -c 100000"
+    report earlier-displays.txt.gz 120 "$span --info --predicate '(process == \"WindowServer\" || process CONTAINS \"Display\" || process == \"System Settings\") &&
+        (eventMessage CONTAINS[c] \"display\" || eventMessage CONTAINS[c] \"resolution\") && NOT eventMessage CONTAINS[c] \"brightness\"' | tail -c 3000000 | gzip -1"
+}
+
+# Screens and keys, with a monitor that is only pretended (baldur-dp-pretend=60) and a film of the lock screen: which modes macOS offers and takes, whether
+# the page in System Settings changes them, whether the lock screen's keyboard types at all, and what flickers for one picture only.
+screens_and_keys() {
+    desktop_there && console_user || return
+    as_user="launchctl asuser $uid sudo -H -u $user"
+    tool=/private/var/ngpu/bin/baldur-screens
+    for i in $(seq 1 30); do [ "$($as_user $tool --list 2>/dev/null | grep -c '^screen')" -ge 2 ] && break; sleep 5; done   # the pretended monitor comes later
+    report screens.txt 20 "$as_user $tool --list"
+    report screens-try.txt 90 "$as_user $tool --try"
+    report screens-page.txt 110 "$as_user $tool --page 'PRETEND 4K'"
+    report screens-log.txt.gz 60 "log show --last 4m --info --style compact --predicate '(process == \"WindowServer\" && eventMessage CONTAINS \"Display:\") ||
+        process CONTAINS \"DisplaysExt\"' | tail -c 2000000 | gzip -1"
+    pkill -x 'System Settings'
+    echo 'baldur' >/private/var/tmp/keys.txt && chmod 666 /private/var/tmp/keys.txt
+    $as_user open -a TextEdit /private/var/tmp/keys.txt
+    sleep 8
+    report keys.txt 40 "$as_user $tool --characters TextEdit; notifyutil -p org.baldur.osk.keys-test; sleep 2
+        ioreg -w0 -l -r -c IOHIDUserDevice | grep -v 'Descriptor\|Elements'; sleep 5; $as_user $tool --characters TextEdit"
+    pkill -x TextEdit
+    sysctl debug.baldur_film=1
+    $as_user notifyutil -p org.baldur.osk.lock-test
+    sleep 52
+    sysctl debug.baldur_film=0
+    report lockscreen.txt 40 "log show --last 90s --info --debug --style compact --predicate 'subsystem == \"org.baldur.osk\" || (process == \"loginwindow\" &&
+        eventMessage CONTAINS[c] \"key\")' | tail -60"
+}
+
+# How evenly macOS's own animations and a dragged window move, with the graphics driver's two savings off and on (docs/performance.md): the memory of
+# thrown-away pictures goes back on another thread (debug.baldur_gpu_free), and WindowServer keeps more of them (org.baldur.pool, in MiB; 0: the default).
+animations() {
+    desktop_there && console_user || return
+    as_user="launchctl asuser $uid sudo -H -u $user"
+    smooth="launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid"
+    [ -c /dev/baldurpace ] || return
+    for app in "System Settings" TextEdit Safari; do $as_user open -a "$app"; sleep 6; done
+    sleep 15
+    for round in "first 0 128 2" "free 1 128 2" "pool 1 512 2" "again 0 128 1"; do
+        set -- $round
+        sysctl debug.baldur_gpu_free="$2"
+        notifyutil -s org.baldur.pool "$3" -p org.baldur.pool
+        sleep 2
+        report "animations-$1.txt" 200 "echo 'freeing later: $2, kept: $3 MiB'; sysctl -n debug.baldur_gpu_memory; $smooth --all $4; sysctl -n debug.baldur_gpu_memory
+            pmset -g therm | tail -3; footprint WindowServer 2>/dev/null | sed -n 1,4p"
+    done
+    pkill -x Safari
+    pkill -x 'System Settings'
+    sysctl debug.baldur_gpu_free=1
+    sleep 3
+    report drag.txt 100 "$smooth --drag 3"
+    for hz in 120 60; do            # with baldur-modes=1
+        $as_user /private/var/ngpu/bin/baldur-screens --rate "$hz" || continue
+        report "drag-$hz.txt" 70 "$as_user /private/var/ngpu/bin/baldur-screens --list | sed -n 1,2p; $smooth --drag 1"
+    done
+    report screens.txt 20 "$as_user /private/var/ngpu/bin/baldur-screens --rate 165; $as_user /private/var/ngpu/bin/baldur-screens --list"
+}
+
 lab=0
 started=0
 while read -r word value <&3; do
@@ -248,7 +317,13 @@ while read -r word value <&3; do
     mode)
         lab=$value
         started=$(date +%s)
-        if [ "$value" -gt 900 ]; then
+        if [ "$value" -eq 340 ]; then           # an earlier session's log and the keyboard on the lock screen, nothing else: under six minutes
+            :
+        elif [ "$value" -eq 430 ]; then
+            screens_and_keys 3<&- &
+        elif [ "$value" -eq 760 ]; then
+            animations 3<&- &
+        elif [ "$value" -gt 900 ]; then
             { exercise; showcase; soak "$value"; } 3<&- &
         elif [ "$value" -eq 450 ]; then         # the pictures for the README and nothing else: eight minutes
             { desktop_there && showcase; } 3<&- &
@@ -257,8 +332,9 @@ while read -r word value <&3; do
         fi ;;
     collect)
         began=$(date +%s)
-        collect
-        if [ "$lab" -gt 900 ]; then lock_screen $((lab - value)) "$began"
+        [ "$lab" -eq 430 ] || [ "$lab" -eq 760 ] && continue
+        if [ "$lab" -eq 340 ]; then earlier; else collect; fi
+        if [ "$lab" -gt 900 ] || [ "$lab" -eq 340 ]; then lock_screen $((lab - value)) "$began"
         elif [ "$lab" -gt 0 ]; then power_key $((lab - value)) "$began"; fi ;;
     esac
 done

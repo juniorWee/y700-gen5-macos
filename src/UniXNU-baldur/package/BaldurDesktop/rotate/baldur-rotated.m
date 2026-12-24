@@ -190,7 +190,7 @@ static RotateSees look(CGDirectDisplayID d) {
 // ---- turning ----
 
 // The size macOS draws at: the same turned round after a turn by 90 degrees. SkyLight sees to that by itself; made sure of here, because with
-// another mode everything would be half or twice as large.
+// another mode everything would be half or twice as large. The refresh rate too: with baldur-modes=1 there are several for each size.
 typedef struct { size_t width, height, pixelsWide, pixelsHigh; double rate; } DrawnSize;
 static DrawnSize sizeOf(CGDisplayModeRef m) {
     return m ? (DrawnSize){CGDisplayModeGetWidth(m), CGDisplayModeGetHeight(m), CGDisplayModeGetPixelWidth(m), CGDisplayModeGetPixelHeight(m), CGDisplayModeGetRefreshRate(m)} : (DrawnSize){0};
@@ -204,22 +204,23 @@ static DrawnSize sizeNow(CGDirectDisplayID d) {
 static bool sameSize(DrawnSize a, DrawnSize b) {
     return a.width == b.width && a.height == b.height && a.pixelsWide == b.pixelsWide && a.pixelsHigh == b.pixelsHigh;
 }
+static double rateApart(DrawnSize a, DrawnSize b) { return a.rate > b.rate ? a.rate - b.rate : b.rate - a.rate; }
 static void keepSize(CGDirectDisplayID d, DrawnSize want) {
     const DrawnSize now = sizeNow(d);
-    if (!want.width || sameSize(now, want)) return;
+    if (!want.width || (sameSize(now, want) && rateApart(now, want) < 1)) return;
     CFArrayRef modes = CGDisplayCopyAllDisplayModes(d, (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES});
     CGDisplayModeRef best = NULL;
     for (CFIndex i = 0; modes && i < CFArrayGetCount(modes); ++i) {
         CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
-        if (sameSize(sizeOf(m), want) && (!best || CGDisplayModeGetRefreshRate(m) > CGDisplayModeGetRefreshRate(best))) best = m;
+        if (sameSize(sizeOf(m), want) && (!best || rateApart(sizeOf(m), want) < rateApart(sizeOf(best), want))) best = m;
     }
     CGDisplayConfigRef change = NULL;
     CGError error = best ? CGBeginDisplayConfiguration(&change) : kCGErrorNoneAvailable;
     if (!error) error = CGConfigureDisplayWithDisplayMode(change, d, best, NULL);
     if (!error) error = CGCompleteDisplayConfiguration(change, kCGConfigurePermanently);
     else if (change) CGCancelDisplayConfiguration(change);
-    note("size %zux%zu (%zux%zu px) instead of %zux%zu (%zux%zu px): set, error %d", now.width, now.height, now.pixelsWide, now.pixelsHigh,
-         want.width, want.height, want.pixelsWide, want.pixelsHigh, error);
+    note("size %zux%zu (%zux%zu px, %.0f Hz) instead of %zux%zu (%zux%zu px, %.0f Hz): set, error %d", now.width, now.height, now.pixelsWide, now.pixelsHigh, now.rate,
+         want.width, want.height, want.pixelsWide, want.pixelsHigh, want.rate, error);
     if (modes) CFRelease(modes);
 }
 

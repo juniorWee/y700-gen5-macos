@@ -5,6 +5,9 @@
 // baldur-lab-apps=0: do not open the test programs (someone is there to do it).
 // /dev/baldurlab: the first read returns "mode <lab seconds>", every later one waits for the next collection ("collect <second>").
 // /dev/baldurlab.report: what is written between open and close is one report, its first line the name (package/BaldurDesktop/lab.sh).
+// debug.baldur_film: 1 records every picture macOS draws for the panel, small (a pixel of every 32nd in both directions), for about 50 s of movement;
+// 0 ends that and keeps it as the report film.bin (tools/film.py finds pictures that differ from the one before and the one after). For faults
+// that show for one picture only, which a picture every 10 s never catches.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -29,6 +32,8 @@ void native_ufs_pinned_text(char *text, size_t size) __attribute__((weak_import)
 const volatile void *baldur_scan_picture(void) __attribute__((weak_import));
 uint32_t baldur_panel_shown(void) __attribute__((weak_import));        // PanelHold.cpp
 void boot_log_flush_now(void) __attribute__((weak_import));
+bool baldur_dp_picture(const void **frame, uint32_t *width, uint32_t *height) __attribute__((weak_import));      // BaldurDp.cpp: a pretended monitor's
+void baldur_lab_film(const void *picture, uint64_t stride, uint32_t width, uint32_t height);                     // for PanelTurn.cpp
 int reboot_kernel(int howto, char *message);
 }
 
@@ -106,6 +111,24 @@ uint64_t take(volatile const uint64_t *panel, uint32_t width, uint32_t height, u
     return hash;
 }
 
+// What a pretended monitor would show (baldur-dp-pretend), a third of its size. The panel's own picture has the same second in its name.
+uint32_t takeMonitor(uint16_t *out, uint32_t *width, uint32_t *height)
+{
+    const void *frame = nullptr;
+    uint32_t w = 0, h = 0;
+    if (!&baldur_dp_picture || !baldur_dp_picture(&frame, &w, &h) || !frame) return 0;
+    const volatile uint32_t *from = static_cast<const volatile uint32_t *>(frame);
+    const uint32_t step = w > 2560 ? 3 : 2;
+    *width = w / step & ~1u, *height = h / step;
+    if (*width * *height * 2 > kShotBlocks * kBlock) return 0;
+    for (uint32_t y = 0; y < *height; ++y)
+        for (uint32_t x = 0; x < *width; ++x) {
+            const uint32_t p = from[uint64_t(y) * step * w + x * step];
+            *out++ = uint16_t(((p >> 8) & 0xf800u) | ((p >> 5) & 0x7e0u) | ((p >> 3) & 0x1fu));
+        }
+    return *width * *height * 2;
+}
+
 void shotThread(void *, wait_result_t)
 {
     PE_Video video = {};
@@ -124,8 +147,8 @@ void shotThread(void *, wait_result_t)
     }
     memset(picture, 0, kShotBlocks * kBlock);
     volatile const uint64_t *panel = reinterpret_cast<volatile const uint64_t *>(map->getVirtualAddress() + (video.v_baseAddr & 0x3fff));
-    uint64_t before = 0;
-    uint32_t slot = 0;
+    uint64_t before = 0, monitorBefore = 0;
+    uint32_t slot = 0, monitors = 0;
     for (uint32_t taken = 0;;) {
         const uint32_t now = seconds();
         const volatile void *latest = baldur_scan_picture ? baldur_scan_picture() : nullptr;      // the display changes between buffers
@@ -149,6 +172,25 @@ void shotThread(void *, wait_result_t)
             writeHead();
         }
         IOLockUnlock(gWriteLock);
+        uint32_t w = 0, h = 0;
+        const uint32_t size = monitors < 12 ? takeMonitor(picture, &w, &h) : 0;
+        uint64_t looks = 0xcbf29ce484222325ull;
+        for (uint32_t i = 0; i < size / 2; ++i) looks = (looks ^ picture[i]) * 0x100000001b3ull;
+        if (size && looks != monitorBefore) {
+            monitorBefore = looks;
+            ++monitors;
+            IOLockLock(gWriteLock);
+            const uint32_t blocks = (size + kBlock - 1) / kBlock;
+            if (gHead->reports < kReports && !gReportOpen && gNextBlock + blocks <= gRegion && native_ufs_export_write(gNextBlock, blocks, picture)) {
+                Entry &e = gHead->entry[kShots + gHead->reports];
+                e = {now, now, gNextBlock, size, w, h, {}};
+                strlcpy(e.name, "monitor.565", sizeof e.name);
+                gNextBlock += blocks;
+                ++gHead->reports;
+                writeHead();
+            }
+            IOLockUnlock(gWriteLock);
+        }
         if (gShotsUntil && seconds() >= gShotsUntil) (void)thread_terminate(current_thread());     // nobody's passwords, typed on the on-screen keyboard, end up in a picture
         IOSleep((now < 420 ? gShotEvery : gShotEvery * 6) * 1000);
     }
@@ -314,10 +356,71 @@ int storageSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
     IOFreeData(text, kText);
     return error;
 }
-struct sysctl_oid gStorageOid;
+struct sysctl_oid gStorageOid, gFilmOid;
+
+// ---- the film -----------------------------------------------------------------------------------------------------------------------------
+
+constexpr uint32_t kFilmStep = 32, kFilmMost = 96 * 60, kFilmBytes = 96u << 20;
+struct FilmPicture {
+    uint32_t us, width, height, number;     // us: since the film's start
+    uint16_t pixel[kFilmMost];              // rows of width, RGB565, as macOS drew them
+};
+constexpr uint32_t kFilmPictures = kFilmBytes / sizeof(FilmPicture);
+FilmPicture *gFilm;
+uint32_t gFilmed, gFilmOn;
+uint64_t gFilmStart;
+
+bool keepFilm()                             // gWriteLock
+{
+    const uint32_t count = gFilmed < kFilmPictures ? gFilmed : kFilmPictures, bytes = count * uint32_t(sizeof(FilmPicture)), blocks = (bytes + kBlock - 1) / kBlock;
+    if (!count || gReportOpen || gHead->reports >= kReports || gNextBlock + blocks > gRegion) return false;
+    for (uint32_t at = 0; at < blocks; at += 256)
+        if (!native_ufs_export_write(gNextBlock + at, blocks - at < 256 ? blocks - at : 256, reinterpret_cast<const uint8_t *>(gFilm) + uint64_t(at) * kBlock)) return false;
+    Entry &e = gHead->entry[kShots + gHead->reports];
+    e = {seconds() - seconds(gFilmStart), seconds(), gNextBlock, bytes, 0, 0, {}};
+    strlcpy(e.name, "film.bin", sizeof e.name);
+    gNextBlock += blocks;
+    ++gHead->reports;
+    writeHead();
+    return true;
+}
+
+int filmSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    int value = int(__atomic_load_n(&gFilmed, __ATOMIC_RELAXED));       // read: how many pictures there are
+    const int error = sysctl_io_number(request, value, sizeof value, &value, nullptr);
+    if (error || !request->newptr) return error;
+    if (value != 0 && value != 1) return EINVAL;
+    __atomic_store_n(&gFilmOn, 0u, __ATOMIC_RELEASE);
+    IOSleep(30);                                                        // a picture under way
+    if (value) {
+        if (!gFilm) gFilm = static_cast<FilmPicture *>(IOMallocAligned(kFilmBytes, kBlock));
+        if (!gFilm) return ENOMEM;
+        gFilmed = 0;
+        gFilmStart = mach_absolute_time();
+        __atomic_store_n(&gFilmOn, 1u, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if (!gFilm || !gRegion) return ENOENT;
+    IOLockLock(gWriteLock);
+    const bool kept = keepFilm();
+    IOLockUnlock(gWriteLock);
+    IOLog("BALDUR Lab: a film of %u pictures, %s\n", gFilmed, kept ? "kept" : "NOT kept");
+    return kept ? 0 : EIO;
+}
 
 void storageCounters()
 {
+    gFilmOid.oid_parent = &sysctl__debug_children;
+    gFilmOid.oid_number = OID_AUTO;
+    gFilmOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2;
+    gFilmOid.oid_name = "baldur_film";
+    gFilmOid.oid_handler = filmSysctl;
+    gFilmOid.oid_fmt = "I";
+    gFilmOid.oid_descr = "record the panel's pictures, small";
+    gFilmOid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gFilmOid);
+
     gStorageOid.oid_parent = &sysctl__debug_children;
     gStorageOid.oid_number = OID_AUTO;
     gStorageOid.oid_kind = CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2;
@@ -353,6 +456,27 @@ void startThread(void *, wait_result_t)
 }
 
 }  // namespace
+
+// On the display's thread, right after the picture has gone to the panel: what is read here is in the processor's cache or on its way there.
+void baldur_lab_film(const void *picture, uint64_t stride, uint32_t width, uint32_t height)
+{
+    if (!__atomic_load_n(&gFilmOn, __ATOMIC_ACQUIRE)) return;
+    const uint32_t number = gFilmed, w = width / kFilmStep, h = height / kFilmStep;
+    if (number >= kFilmPictures || !w || !h || w * h > kFilmMost) return;
+    FilmPicture &f = gFilm[number];
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - gFilmStart, &ns);
+    f.us = uint32_t(ns / 1000), f.width = w, f.height = h, f.number = number;
+    uint16_t *out = f.pixel;
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint32_t *row = reinterpret_cast<const uint32_t *>(static_cast<const uint8_t *>(picture) + (uint64_t(y) * kFilmStep + kFilmStep / 2) * stride);
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint32_t p = row[x * kFilmStep + kFilmStep / 2];
+            *out++ = uint16_t(((p >> 8) & 0xf800u) | ((p >> 5) & 0x7e0u) | ((p >> 3) & 0x1fu));
+        }
+    }
+    __atomic_store_n(&gFilmed, number + 1, __ATOMIC_RELEASE);
+}
 
 void baldur_lab_start(void)
 {

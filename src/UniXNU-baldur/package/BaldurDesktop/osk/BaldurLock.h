@@ -12,6 +12,7 @@
 void baldurLockWatch(void (*log)(const char *format, ...), void (^changed)(bool locked));     // main thread; says so at once when it is locked already
 bool baldurLocked(void);                                    // as last seen; any thread
 bool baldurLockRaise(NSWindow *window, bool above);         // false: this macOS does not have the calls
+void baldurLockKeyboard(bool wanted, void (*log)(const char *format, ...));      // for a test: the lock screen's keyboard without a lock screen
 bool baldurLockKey(uint16_t code, unsigned mods);           // mods: bits of OskMod. false: not sent, nothing happened. Never logs what
 bool baldurLockNow(void);                                   // for a test: locks the screen
 

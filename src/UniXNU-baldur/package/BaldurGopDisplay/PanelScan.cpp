@@ -5,7 +5,8 @@
 // The boot loader has set the display up and it keeps running; only addresses and blanking are changed, and only after what is found there has
 // been recognized. Every step that does not work out leaves the display as it was found: 120 Hz, one buffer.
 //
-// Boot arguments: baldur-hz=<rate> (165; 0: as the boot loader left it), baldur-flip=0 (one buffer), baldur-idle=0 (always the full rate),
+// Boot arguments: baldur-hz=<rate> (165; 0: as the boot loader left it), baldur-modes=1 (macOS may choose 120, 90 or 60 Hz instead, PanelModes.h;
+// 0 or absent: only the one rate), baldur-flip=0 (one buffer), baldur-idle=0 (always the full rate),
 // baldur-mdp=0 (do not raise the controller's clock), baldur-white=0 (white as the panel makes it, 7400 K; 1 or absent: D65; a larger number: three
 // bytes of red, green, blue), baldur-night (macOS's Night Shift in the controller's colour matrix; 0 or absent: off, 1: only report what macOS
 // sends, 2: follow it, 3: follow it relative to the first one sent, for a macOS that sends a warm one with Night Shift off). With baldur-hz=0 and baldur-flip=0 no register is touched at all.
@@ -22,6 +23,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include "PanelColor.h"
+#include "PanelModes.h"
 #include "PanelNight.h"
 #include "PanelPower.h"
 #include "PanelScan.h"
@@ -54,7 +56,6 @@ constexpr uint64_t kSpare[2] = {0xba000000, 0xbc000000};
 constexpr uint64_t kSpareBytes = 0x2000000;
 
 constexpr uint32_t kGuardLines = 90;                                // before a refresh: too late to change anything
-constexpr uint32_t kMostLines = 13600;                              // the vendor's longest frame (30 Hz)
 
 volatile uint8_t *gMdp, *gDsi[2];
 uint32_t gBase, gPitch, gBytes;                                     // of the boot loader's buffer
@@ -72,6 +73,11 @@ Registers gFound[2];
 const Rate *gRate = &kRates[4];
 uint32_t gHz, gLines, gLineClocks, gWanted;                         // gLines: of a frame, as it is set now
 uint32_t gLevel;                                                    // 0: full rate, 1: 60 Hz, 2: slowest
+Modes gModes = {1, {120}};                                          // what macOS is offered; one: no choice
+uint32_t gMode;                                                     // the one that is on
+IOLock *gChoice;                                                    // one request at a time; nullptr: no choice
+uint32_t gFailed[kModes];                                           // how often in a row
+uint32_t gAsked, gAnswered, gRefused;                               // the request's number << 8 | the mode; the last one that has been dealt with
 uint32_t gFlipped, gUnderruns, gLate, gSlowed;
 thread_call_t gTick;
 void (*gCallback)(void *);
@@ -391,8 +397,6 @@ bool setTiming(const Rate &rate, uint32_t lines)
     return false;
 }
 
-struct Measured {uint32_t milliHertz, frames, bad;};
-
 // Frames in the given time and how many of them the controller was too slow for.
 Measured measure(uint32_t ms)
 {
@@ -479,11 +483,30 @@ void startRate()
     if (gRate->hz != 120) (void)setTiming(kRates[4], frameLines(kRates[4]));
 }
 
-uint32_t levelLines(uint32_t level)
+// Another rate, because macOS asks for it: only from the thread below, as every change of the timing after the start.
+void choose(uint32_t mode)
 {
-    const uint32_t full = frameLines(*gRate), sixty = kClocks / gLineClocks / 60;
-    const uint32_t lines = level == 0 ? full : level == 1 ? sixty : kMostLines;
-    return lines < full ? full : lines > kMostLines ? kMostLines : lines;
+    struct Panel {
+        static bool set(const Rate &rate)
+        {
+            if (!setTiming(rate, frameLines(rate))) return false;
+            IOSleep(60);                                            // the slowest frame there is, and one more
+            return true;
+        }
+        static Measured look() { return measure(120); }
+    } panel;
+    const Rate &from = *rateOf(gModes.hz[gMode]), &to = *rateOf(gModes.hz[mode]);
+    const uint64_t begin = mach_absolute_time();
+    Measured seen;
+    const bool good = change(panel, from, to, seen);
+    __atomic_store_n(&gLevel, 0, __ATOMIC_RELEASE);
+    if (good) {
+        __atomic_store_n(&gHz, to.hz, __ATOMIC_RELEASE);
+        __atomic_store_n(&gMode, mode, __ATOMIC_RELEASE);
+        gFailed[mode] = 0;
+    } else ++gRefused, ++gFailed[mode];
+    IOLog("BALDUR Panel: macOS chooses %u Hz: measured %u mHz, %u of %u frames late, %s after %llu ms\n", to.hz, seen.milliHertz, seen.bad, seen.frames,
+          good ? "done" : "NOT taken, the old rate again", nanoseconds(mach_absolute_time() - begin) / 1000000);
 }
 
 // ---- the refresh clock --------------------------------------------------------------------------------------------------------------
@@ -528,23 +551,31 @@ void keep(void *, wait_result_t)
     for (;;) {
         assert_wait_timeout(&gLastUse, THREAD_UNINT, 250, NSEC_PER_MSEC);
         (void)thread_block(THREAD_CONTINUE_NULL);
+        if (const uint32_t asked = __atomic_load_n(&gAsked, __ATOMIC_ACQUIRE); asked != gAnswered) {
+            choose(asked & 0xff);
+            __atomic_store_n(&gAnswered, asked, __ATOMIC_RELEASE);
+        }
         const uint64_t now = mach_absolute_time(), last = __atomic_load_n(&gLastUse, __ATOMIC_ACQUIRE);
         const uint64_t quiet = now > last ? nanoseconds(now - last) : 0;
         const bool busy = __atomic_load_n(&gArmed, __ATOMIC_ACQUIRE);
         const uint32_t level = !idle || !gRateOk || busy || quiet < 2000000000ull ? 0 : quiet < 30000000000ull ? 1 : 2;
-        if (level != gLevel && setTiming(*gRate, levelLines(level))) {
-            if (level && !gLevel) ++gSlowed;
+        const Rate &rate = *rateOf(gModes.hz[gMode]);
+        const uint32_t lines = levelLines(rate, level);
+        const bool same = &rate == gRate && lines == gLines;        // 60 Hz is not slowed to 60 Hz
+        if (gRateOk && (level != gLevel || !same) && (same || setTiming(rate, lines))) {
+            if (level && !gLevel && !same) ++gSlowed;
             __atomic_store_n(&gLevel, level, __ATOMIC_RELEASE);
         }
         if (get(kStatus) & kUnderrun) {
-            ++gUnderruns;
+            if (++gUnderruns <= 20) IOLog("BALDUR Panel: the controller was too slow for a frame, looks with that: %u\n", gUnderruns);
             put(kClear, kUnderrun);
         }
         if (now - reported > ticks(10000000000ull)) {
             reported = now;
-            char text[200];
-            snprintf(text, sizeof text, "%u Hz, now %u lines, flips %d: %u shown, %u replaced; %u late periods, %u late ticks, slowed %u times", gRate->hz, gLines, gFlips,
-                     gFlipped, gRotation.replaced, gUnderruns, gLate, gSlowed);
+            char text[260];
+            int length = snprintf(text, sizeof text, "%u Hz, now %u lines, flips %d: %u shown, %u replaced; %u late periods, %u late ticks, slowed %u times", gRate->hz, gLines,
+                                  gFlips, gFlipped, gRotation.replaced, gUnderruns, gLate, gSlowed);
+            if (gModes.count > 1) snprintf(text + length, sizeof text - size_t(length), "; mode %u of %u, chosen %u times, %u not taken", gMode, gModes.count, gAnswered >> 8, gRefused);
             if (gReport) gReport->setProperty("BaldurPanel", text);
             if (gNight) nightReport();
             if (++round == 1 && gReport) gReport->setProperty("BaldurPanelStart", gStory);
@@ -594,13 +625,46 @@ extern "C" void baldur_scan_start(uint64_t base, uint32_t pitch, uint32_t height
     startRate();
     startWhite();
     gHz = gRate->hz;
+    uint32_t choice = 0;
+    (void)PE_parse_boot_argn("baldur-modes", &choice, sizeof choice);
+    gModes = offered(gHz, false);
+    if (choice & 1 && gRateOk && wanted && (gChoice = IOLockAlloc())) gModes = offered(gHz, true);
     gFlips = flips && canFlip;
     gStuckAfter = ticks(200000000);
     gLastUse = mach_absolute_time();
     if (gCounting) gTick = thread_call_allocate_with_priority(tick, nullptr, THREAD_CALL_PRIORITY_KERNEL_HIGH);
     thread_t thread = nullptr;
     if (kernel_thread_start(keep, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
-    note("%u Hz, %s\n", gHz, gFlips ? "three buffers" : "one buffer");
+    note("%u Hz, %s, %u rates to choose from\n", gHz, gFlips ? "three buffers" : "one buffer", gModes.count);
+}
+
+// What macOS is offered (NativeLegacyDisplay.cpp, publishDisplayAttributes): how many rates, the first one is today's.
+extern "C" uint32_t baldur_scan_modes(uint32_t *hz, uint32_t room)
+{
+    for (uint32_t i = 0; i < gModes.count && i < room; ++i) hz[i] = gModes.hz[i];
+    return gModes.count;
+}
+
+extern "C" uint32_t baldur_scan_mode(void) { return __atomic_load_n(&gMode, __ATOMIC_ACQUIRE); }
+
+// macOS has chosen (NativeLegacyDisplay.cpp, setDigitalOutMode): returns when the panel runs at that rate, true, or at the old one again, false. A fifth
+// of a second as a rule. The thread above needs a second and a half at most (setTiming gives up after half a second), so nothing comes after the answer.
+extern "C" bool baldur_scan_choose(uint32_t mode)
+{
+    if (!gChoice || mode >= gModes.count) return mode == 0 && gModes.count == 1;
+    IOLockLock(gChoice);
+    if (mode != baldur_scan_mode() && (!mode || gFailed[mode] < kTries)) {
+        const uint32_t ask = ((gAsked >> 8) + 1) << 8 | mode;
+        __atomic_store_n(&gLastUse, mach_absolute_time(), __ATOMIC_RELEASE);
+        __atomic_store_n(&gAsked, ask, __ATOMIC_RELEASE);
+        for (uint32_t i = 0; i < 300 && __atomic_load_n(&gAnswered, __ATOMIC_ACQUIRE) != ask; ++i) {
+            if (i < 10) thread_wakeup(&gLastUse);                   // it may just have been about to wait
+            IOSleep(10);
+        }
+    }
+    const bool done = mode == baldur_scan_mode();
+    IOLockUnlock(gChoice);
+    return done;
 }
 
 // From the menu (through BaldurBacklight): white as D65 or as the panel makes it.
@@ -761,7 +825,7 @@ extern "C" void baldur_scan_console(void)
 // The rate macOS is told (NativeLegacyDisplay.cpp). Without the panel's own: the boot argument vsync.
 extern "C" unsigned native_legacy_refresh_hz(void)
 {
-    if (gCounting && gHz) return gHz;
+    if (const uint32_t hz = __atomic_load_n(&gHz, __ATOMIC_ACQUIRE); gCounting && hz) return hz;
     unsigned hz = 0;
     PE_parse_boot_argn("vsync", &hz, sizeof hz);
     return hz;

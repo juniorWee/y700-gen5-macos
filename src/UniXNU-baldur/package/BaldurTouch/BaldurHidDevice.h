@@ -19,6 +19,7 @@ struct BaldurHidConfig {
     uint32_t reportDescriptorLen;
     bool digitizer;               // a touch screen: display-integrated, one collection event per report
     const char *displayUUID;      // with digitizer: the UUID of the display it belongs to
+    bool builtIn;                 // a keyboard of the machine's own: macOS does not ask what kind of keyboard it is
 };
 
 extern "C" bool baldur_hid_ensure_ready(void);

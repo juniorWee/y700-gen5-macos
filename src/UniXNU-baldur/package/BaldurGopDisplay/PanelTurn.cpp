@@ -25,6 +25,7 @@ extern "C" uint32_t baldur_scan_address(void);       // where the buffer of bald
 extern "C" void baldur_scan_hold(bool on);           // instead of baldur_scan_end: the GPU still has that buffer; false: no more
 extern "C" unsigned native_legacy_refresh_hz(void);
 extern "C" bool baldur_screen_lit(void) __attribute__((weak_import));
+extern "C" void baldur_lab_film(const void *picture, uint64_t stride, uint32_t width, uint32_t height) __attribute__((weak_import));  // BaldurLab.cpp
 extern "C" uint32_t baldur_panel_turn(void);
 extern "C" uint32_t baldur_panel_large(void);
 // BaldurGpuTurn.inc. submit: 0 given to the GPU, > 0 not now, < 0 never again. state and wait: 1 done, 0 not yet, -1 lost.
@@ -533,6 +534,7 @@ bool turnCopy(volatile void *panel, uint64_t panelBytes, uint64_t panelStride, c
     }
     gCount.cpu.add(microseconds(start, mach_absolute_time()));
     baldur_scan_end(true);
+    if (&baldur_lab_film) baldur_lab_film(picture, pictureStride, width, height);
     tell();
     return true;
 }
