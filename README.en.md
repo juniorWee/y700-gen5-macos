@@ -111,9 +111,10 @@ really received and put on the panel, not an estimate.
   in that frame.
 - Against the Gen 4 port [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS): they report the same
   program-moved window at 120 Hz going from 43 to 109 FPS (mean). Ours, same test, is 159 at 165 Hz, 165 when a finger drags it. The
-  panels run at different rates, so this is not yet the same test under the same conditions; a 120 Hz run is pending: the lab's rate tool used an
-  API whose mode lasts only while the tool runs, so the panel was back at 165 Hz before the drag (round 67's kernel log shows it);
-  it now configures the session, and the 120 and 60 Hz figures come with the next round.
+  panels run at different rates, so this is not yet the same test under the same conditions; round 69 ran the same
+  test with the panel switched to 120 Hz (the kernel log confirms the frame clock): **118.5 pictures a second** moved by the program,
+  4 of 473 later than 1/60 s, longest gap 24.9 ms; 120.0 a second dragged by a finger, none later than 1/60 s. At 60 Hz: 59.8 and 60.0.
+  Their figure is a mean over the run and ours a count at the display driver, so the two are close to, not exactly, the same measurement.
 
 ## Risks and limits
 

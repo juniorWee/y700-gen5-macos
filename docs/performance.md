@@ -77,9 +77,9 @@ memory (817 MB instead of 427 MB), so the pool stays at its default of 128.
 
 miaoyu114514-coder/Y700-macOS (Legion Y700 Gen 4, SM8750) reports a 580 × 250 point window moved to and fro by the program at 120 Hz:
 43.0 FPS before and 103 to 115 FPS (mean 109.3) after hardware vsync and page flips. Our `--drag` test moves a window of the same size the
-same way: 159.3 pictures a second at 165 Hz, 164.9 when a finger drags it. The two panels run at different rates, so the figures are
-not the same test at the same rate; a run at 120 Hz on this tablet is pending (the 120 Hz mode is offered with `baldur-modes=1`; the lab's rate tool
-let the mode lapse before the drag in rounds 61 and 67, see below, and is fixed).
+same way. At the same 120 Hz (round 69): 118.5 pictures a second, 4 of 473 later than 1/60 s, longest gap 24.9 ms; 120.0 a second when a
+finger drags it. At the panel's own 165 Hz: 159.5 a second by the program, 164.9 by a finger. The Gen 4 figure is a mean over their
+run and ours is a count at the display driver, so they are close to, not exactly, the same measurement.
 
 ## Round 67: the clocks held high
 
@@ -119,14 +119,24 @@ one frame. The drag figures were the same as in round 61 (finger 164.7, program 
 The 120 Hz run failed again for a reason now known: `baldur-screens --rate` used `CGDisplaySetDisplayMode`, whose mode lasts only as
 long as the program that asked for it runs. The kernel log shows the frame clock at 120 Hz, and 60 Hz, for the 2.4 s the tool was
 alive, then 165 Hz again before the drag began. The tool now configures the session (`CGCompleteDisplayConfiguration` with
-`kCGConfigureForSession`), as the Displays page does; the 120 and 60 Hz drag figures come with the next round.
+`kCGConfigureForSession`), as the Displays page does. Round 69 (image `meas91-lab`, kernel 89, the same set) then ran the drag at all three
+rates, with the kernel log confirming the frame clock each time:
+
+| Panel rate | moved by the program | dragged by a finger |
+|---|---|---|
+| 165 Hz | 159.5 a second, 3.0 % later than 1/120 s, longest gap 30.4 ms | 164.9 a second, 0.1 % late, longest gap 12.1 ms |
+| 120 Hz | 118.5 a second, 4 of 473 later than 1/60 s, longest gap 24.9 ms | 120.0 a second, none later than 1/60 s, longest gap 8.6 ms |
+| 60 Hz | 59.8 a second, longest gap 33.2 ms | 60.0 a second, longest gap 17.6 ms |
+
+At 120 and 60 Hz "later than 1/120 s" says nothing (every frame is a whole refresh), so the 1/60 s count and the longest gap are the
+figures to read. The window is never short of a picture at 120 or 60 Hz; at 165 Hz the program-moved one loses its periodic 18 to 30 ms gaps
+(about 3 % of pictures), the finger-dragged one almost nothing.
 
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
   does in that frame (a `log show` of SkyLight around the gap, and the GPU submit sizes the Metal plug-in logs).
 - A clock boost at the start of an animation and under a finger (the small jitter and the lists' late frames respond to it, round 67).
-- The drag at 120 and 60 Hz, with the rate tool fixed.
 - The periodic 18 to 30 ms gaps of the program-moved window, at the same moments in every run.
 
 ## Known shortcomings
