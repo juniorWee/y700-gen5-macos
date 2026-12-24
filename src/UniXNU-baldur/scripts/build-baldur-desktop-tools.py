@@ -52,6 +52,8 @@ def main():
           ('Foundation', 'Metal', 'CoreImage', 'CoreVideo', 'IOSurface', 'ImageIO', 'CoreGraphics'))
     build([SOURCE / 'screens/baldur-screens.m'], out / 'bin/baldur-screens', 'org.baldur.screens', ('AppKit', 'Foundation', 'ApplicationServices', 'CoreGraphics'),
           entitlements=SOURCE / 'screens/entitlements.plist')
+    build([SOURCE / 'record/baldur-record.m'], out / 'bin/baldur-record', 'org.baldur.record', ('AVFoundation', 'AppKit', 'Foundation', 'CoreMedia', 'CoreGraphics'),
+          entitlements=SOURCE / 'record/entitlements.plist')
     build([SOURCE / 'gl/baldur-gl-test.c'], out / 'bin/baldur-gl-test', 'org.baldur.gl-test', ('OpenGL', 'IOSurface', 'IOKit', 'CoreFoundation'))
     build([SOURCE / 'gl/baldur-gl-window.m'], out / 'bin/baldur-gl-window', 'org.baldur.gl-window', ('AppKit', 'Foundation', 'OpenGL'))
     build([SOURCE / 'memory/baldur-membench.c'], out / 'bin/baldur-membench', 'org.baldur.membench', ())

@@ -273,6 +273,16 @@ screens_and_keys() {
     report keys.txt 40 "$as_user $tool --characters TextEdit; notifyutil -p org.baldur.osk.keys-test; sleep 2
         ioreg -w0 -l -r -c IOHIDUserDevice | grep -v 'Descriptor\|Elements'; sleep 5; $as_user $tool --characters TextEdit"
     pkill -x TextEdit
+    if [ "$lab" -eq 620 ] && [ -c /dev/baldurpace ] && [ -x /private/var/ngpu/bin/baldur-record ]; then     # the real desktop, for the promo
+        rm -f /private/var/tmp/anim.mov
+        $as_user /private/var/ngpu/bin/baldur-record 70 /private/var/tmp/anim.mov 1 >/private/var/tmp/anim.txt 2>&1 &
+        sleep 3
+        launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --all 1 --user $uid >/private/var/tmp/anim-smooth.txt 2>&1
+        wait
+        report anim.txt 5 "cat /private/var/tmp/anim.txt; tail -5 /private/var/tmp/anim-smooth.txt"
+        report anim.mov 60 "cat /private/var/tmp/anim.mov"
+        rm -f /private/var/tmp/anim.mov
+    fi
     sysctl debug.baldur_film=1
     $as_user notifyutil -p org.baldur.osk.lock-test
     sleep 52
@@ -290,14 +300,20 @@ animations() {
     [ -c /dev/baldurpace ] || return
     for app in "System Settings" TextEdit Safari; do $as_user open -a "$app"; sleep 6; done
     sleep 15
-    for round in "first 0 128 2" "free 1 128 2" "pool 1 512 2" "again 0 128 1"; do
+    cpu=$(sysctl -n debug.baldur_cpu_load 2>/dev/null); mem=$(sysctl -n debug.baldur_mem 2>/dev/null)
+    # name, freeing later, pool, rounds, processor clock policy (0: cores count as busy, the highest clocks), memory clock mode (3: always the highest)
+    for round in "first 1 128 2 ${cpu:-2} ${mem:-2}" "clocks 1 128 2 0 3" "again 1 128 1 ${cpu:-2} ${mem:-2}"; do
         set -- $round
         sysctl debug.baldur_gpu_free="$2"
         notifyutil -s org.baldur.pool "$3" -p org.baldur.pool
-        sleep 2
-        report "animations-$1.txt" 200 "echo 'freeing later: $2, kept: $3 MiB'; sysctl -n debug.baldur_gpu_memory; $smooth --all $4; sysctl -n debug.baldur_gpu_memory
-            pmset -g therm | tail -3; footprint WindowServer 2>/dev/null | sed -n 1,4p"
+        [ -n "$cpu" ] && sysctl debug.baldur_cpu_load="$5"
+        [ -n "$mem" ] && sysctl debug.baldur_mem="$6"
+        sleep 4
+        report "animations-$1.txt" 200 "echo 'freeing later: $2, kept: $3 MiB, processor policy $5, memory mode $6'; sysctl -n debug.baldur_gpu_memory; $smooth --all $4
+            sysctl -n debug.baldur_gpu_memory; pmset -g therm | tail -3; footprint WindowServer 2>/dev/null | sed -n 1,4p"
     done
+    [ -n "$cpu" ] && sysctl debug.baldur_cpu_load="$cpu"
+    [ -n "$mem" ] && sysctl debug.baldur_mem="$mem"
     pkill -x Safari
     pkill -x 'System Settings'
     sysctl debug.baldur_gpu_free=1
@@ -308,6 +324,7 @@ animations() {
         report "drag-$hz.txt" 70 "$as_user /private/var/ngpu/bin/baldur-screens --list | sed -n 1,2p; $smooth --drag 1"
     done
     report screens.txt 20 "$as_user /private/var/ngpu/bin/baldur-screens --rate 165; $as_user /private/var/ngpu/bin/baldur-screens --list"
+    report screens-log.txt 40 "log show --last 4m --info --style compact --predicate 'process == \"WindowServer\" && eventMessage CONTAINS \"Display:\"' | grep -i 'mode\|config\|refresh' | tail -40"
 }
 
 lab=0
@@ -319,7 +336,7 @@ while read -r word value <&3; do
         started=$(date +%s)
         if [ "$value" -eq 340 ]; then           # an earlier session's log and the keyboard on the lock screen, nothing else: under six minutes
             :
-        elif [ "$value" -eq 430 ]; then
+        elif [ "$value" -eq 430 ] || [ "$value" -eq 620 ]; then      # 620: with a film of the animations (baldur-pace=1)
             screens_and_keys 3<&- &
         elif [ "$value" -eq 760 ]; then
             animations 3<&- &
@@ -332,7 +349,7 @@ while read -r word value <&3; do
         fi ;;
     collect)
         began=$(date +%s)
-        [ "$lab" -eq 430 ] || [ "$lab" -eq 760 ] && continue
+        [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] && continue
         if [ "$lab" -eq 340 ]; then earlier; else collect; fi
         if [ "$lab" -gt 900 ] || [ "$lab" -eq 340 ]; then lock_screen $((lab - value)) "$began"
         elif [ "$lab" -gt 0 ]; then power_key $((lab - value)) "$began"; fi ;;

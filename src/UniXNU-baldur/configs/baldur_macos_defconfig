@@ -9,6 +9,11 @@ CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
 CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+# No UBSan in the DEVELOPMENT kernel (UniXNU PR #366): xnu's makedefs/MakeInc.def compiles every file with
+# -fsanitize=signed-integer-overflow -fsanitize-minimal-runtime when the kernel configuration is in UBSAN_MINIMAL_RUNTIME
+# (DEVELOPMENT DEBUG by default); "DEBUG" leaves DEVELOPMENT out. The OS profile's macos.config says the same; pinned here so
+# a framework bump cannot bring the checks back (work/drivers/kernel-perf/notes.md).
+CONFIG_XNU_UBSAN_MINIMAL_RUNTIME="DEBUG"
 # M2 storage: sheng's macOS source-storage stack (ShengUfs, ported to SM8850 by patches/shengufs).
 CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/sheng-source-storage/libShengSourceStorage.a -Wl,-force_load,{tree}/build/baldur-macos27-services/libBaldurMacos27Services.a -Wl,-force_load,{tree}/build/baldur-gop-display/libBaldurGopDisplay.a -Wl,-force_load,{tree}/build/baldur-touch/libBaldurTouch.a -Wl,-force_load,{tree}/build/baldur-clock/libBaldurClock.a -Wl,-force_load,{tree}/build/baldur-backlight/libBaldurBacklight.a -Wl,-force_load,{tree}/build/baldur-qcom/libBaldurQcom.a -Wl,-force_load,{tree}/build/baldur-platform/libBaldurPlatform.a -Wl,-force_load,{tree}/build/baldur-wifi/libBaldurWifi.a -Wl,-force_load,{tree}/build/baldur-usb/libBaldurUsb.a -Wl,-force_load,{tree}/build/baldur-audio/libBaldurAudio.a -Wl,-force_load,{tree}/build/baldur-bluetooth/libBaldurBluetooth.a -Wl,-force_load,{tree}/build/baldur-sensors/libBaldurSensors.a -Wl,-force_load,{tree}/build/baldur-dp/libBaldurDp.a -Wl,-force_load,{tree}/build/baldur-idle/libBaldurIdle.a -Wl,-force_load,{tree}/build/baldur-haptics/libBaldurHaptics.a -Wl,-force_load,{tree}/build/baldur-torch/libBaldurTorch.a -Wl,-force_load,{tree}/build/baldur-video/libBaldurVideo.a -Wl,-force_load,{tree}/build/baldur-camera/libBaldurCamera.a -Wl,-force_load,{tree}/build/baldur-sd/libBaldurSd.a"
 CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"
