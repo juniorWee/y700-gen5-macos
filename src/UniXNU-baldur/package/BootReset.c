@@ -40,6 +40,7 @@ static uint64_t psci(uint64_t fid, uint64_t a1) {
 }
 
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+void boot_reset_watchdog_ping(void);
 static int platform_off_available, platform_reset_available;
 static int platform_power_invoke(uint32_t fid) {
   const int64_t status = (int64_t)psci(fid, 0);
@@ -55,8 +56,17 @@ static int platform_halt_restart(unsigned type) {
   uint32_t hold = 0;
   const int restarts = type == kPERestartCPU || type == kPEPanicRestartCPU || type == kPEPanicRestartCPUNoCallouts || type == kPEHangCPU;
   if (type == kPEPanicBegin && baldur_scan_console) baldur_scan_console();   // the text goes to the buffer the display started with
+  // Not for ever: after a minute it restarts all the same. This core stays busy and serves the hypervisor's watchdog meanwhile; with every core
+  // in WFE that watchdog may stand still too (test 54, docs/baldur-sleep.md).
   if (restarts && panic_active() && PE_parse_boot_argn("panic-hold", &hold, sizeof hold) && hold) {
-    for (;;) __asm__ volatile("wfe");
+    uint64_t f = 0, now = 0, start = 0, pinged = 0;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    if (!f) f = 19200000;
+    __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(start));
+    do {
+      __asm__ volatile("yield\n\tisb\n\tmrs %0, cntpct_el0" : "=r"(now));
+      if (!pinged || now - pinged > 5 * f) {boot_reset_watchdog_ping(); pinged = now;}
+    } while (now - start < 60 * f);
   }
   IOLog("[power] platform request %u off=%d reset=%d\n", type,
         platform_off_available, platform_reset_available);
@@ -260,6 +270,11 @@ int boot_reset_bootloader(char *text, unsigned cap) {
   if (rc) return 10 + rc;
   psci(PsciSystemReset, 0);
   return 99;   // SYSTEM_RESET returned
+}
+
+// baldur: from a panic in a test without anyone there (package/BootLog.c), interrupts masked, the log written. No mapping, no lock.
+void boot_reset_panic_now(void) {
+  psci(PsciSystemReset, 0);
 }
 
 /* baldur: stand-ins for sheng-only components (see the file). */

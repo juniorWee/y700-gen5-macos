@@ -156,7 +156,7 @@ void lines(bool off)
 
 // One core, interrupts masked: returns with one pending. Retention comes back like a function, the core's state is whole.
 // The boot core only ever takes WFI: with all eight in a PSCI suspend the hypervisor may hold the whole machine for suspended, its own watchdog
-// included. Suspected after test 54: it did not come back from its rehearsals, and no watchdog restarted it.
+// included. A precaution, not a finding: what stopped test 54 was a panic in the kernel's half, before any core stood still.
 void wait(int cpu)
 {
     __asm__ volatile("dsb sy" ::: "memory");

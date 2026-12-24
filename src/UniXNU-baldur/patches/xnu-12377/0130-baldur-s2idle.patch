@@ -318,7 +318,7 @@ APSL-2.0 like the files it changes.
 +	const processor_t bound = thread_bind(master_processor);
 +	thread_block(THREAD_CONTINUE_NULL);
 +	const int me = cpu_number();
-+	for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
++	for (int cpu = 0; cpu <= ml_get_max_cpu_number() && cpu < MAX_CPUS; cpu++) {        /* cpu_datap() asserts it */
 +		if (cpu == me || cpu_datap(cpu) == NULL || cpu_to_processor(cpu) == PROCESSOR_NULL ||
 +		    cpu_to_processor(cpu)->state == PROCESSOR_OFF_LINE) {
 +			continue;
@@ -399,7 +399,7 @@ APSL-2.0 like the files it changes.
 +		const uint64_t base = stands - ml_get_hwclock();        /* one reading for both, so that no time falls between them */
 +		told.slept = rtclock_base_abstime - base;
 +		rtclock_base_abstime = base;
-+		for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
++		for (int cpu = 0; cpu <= ml_get_max_cpu_number() && cpu < MAX_CPUS; cpu++) {
 +			if (cpu_datap(cpu) != NULL) {
 +				cpu_datap(cpu)->cpu_base_timebase = rtclock_base_abstime;
 +			}

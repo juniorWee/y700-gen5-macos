@@ -32,27 +32,31 @@ console_user() {
     [ "$uid" -ge 500 ]
 }
 
-triple() {   # 1 or 0
+triple() {   # 1: on, as at the start; 2: as macOS decides itself
     notifyutil -s org.baldur.triple "$1" -p org.baldur.triple
     sleep 1
 }
 
-exercise() {
+desktop_there() {
     n=0
     while ! pgrep -qx Dock; do
         n=$((n + 1))
-        [ "$n" -gt 120 ] && return
+        [ "$n" -gt 120 ] && return 1
         sleep 2
     done
     sleep 15
+}
+
+exercise() {
+    desktop_there || return
     console_user || return
     # Before anything else opens: how evenly the pictures come while a window's round buttons grow (baldur-pace=1). Times only.
     if [ -c /dev/baldurpace ] && [ -x /private/var/ngpu/bin/baldur-smooth ]; then
         report smooth.txt 45 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid"
-        # Again with two refreshes instead of one for every picture of WindowServer (patches/nm/0006).
+        # Again with one refresh instead of two for every picture of WindowServer (patches/nm/0006).
+        triple 2
+        report smooth-double.txt 45 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid"
         triple 1
-        report smooth-triple.txt 45 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid"
-        triple 0
     fi
     for app in "System Settings" TextEdit Safari Chess; do
         launchctl asuser "$uid" sudo -H -u "$user" open -a "$app"
@@ -60,9 +64,9 @@ exercise() {
         # A window to full screen and back, five times, and Safari's.
         if [ "$app" = Safari ] && [ -c /dev/baldurpace ]; then
             report full.txt 60 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --full 5 --user $uid"
+            triple 2
+            report full-double.txt 60 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --full 5 --user $uid"
             triple 1
-            report full-triple.txt 60 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --full 5 --user $uid"
-            triple 0
             # Once more with somebody looking over the shoulder of those who work then.
             report full-samples.txt.gz 60 "{ for p in WindowServer Dock; do sample \$p 5 2 -mayDie -file /private/var/tmp/s-\$p.txt >/dev/null 2>&1 & done
                 /private/var/ngpu/bin/baldur-threads 5 0 & launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --full 1 --user $uid; wait
@@ -111,6 +115,7 @@ showcase() {
     busy=/private/var/tmp/baldur-showcase
     : >"$busy"
     while [ -e "$busy" ]; do pkill -9 -x NotificationCenter; sleep 0.2; done &
+    sleep 14        # the desktop alone
     $me open "x-apple.systempreferences:com.apple.SystemProfiler.AboutExtension"
     sleep 30
     $me open "x-apple.systempreferences:com.apple.Displays-Settings.extension"
@@ -245,6 +250,8 @@ while read -r word value <&3; do
         started=$(date +%s)
         if [ "$value" -gt 900 ]; then
             { exercise; showcase; soak "$value"; } 3<&- &
+        elif [ "$value" -eq 450 ]; then         # the pictures for the README and nothing else: eight minutes
+            { desktop_there && showcase; } 3<&- &
         elif [ "$value" -gt 0 ]; then
             exercise 3<&- &
         fi ;;

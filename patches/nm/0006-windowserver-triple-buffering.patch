@@ -8,23 +8,25 @@
  #include <errno.h>
  #include <mach-o/dyld.h>
  #include <mach-o/getsect.h>
-@@ -3094,6 +3095,36 @@
+@@ -3094,6 +3095,39 @@
      if (getenv("NM_A840_AUTOTUNE_LEARN") == nullptr && nm_v2_boot_word_present("nm-autotune-learn=1"))
          setenv("NM_A840_AUTOTUNE_LEARN", "1", 0);
  }
 +// baldur: one picture more of patience for WindowServer. Core Animation gives every picture one refresh from the start of the drawing to the
 +// panel, 6 ms at 165 Hz; a heavy one (a window growing to full screen) misses it and the panel shows the last one twice. With
-+// CA_FORCE_TRIPLE_BUFFERED_LATENCY it has two, and everything on the screen is one refresh later. Whether that is worth it is for a
-+// measurement to say, so it can be changed while macOS runs, by the value of a notification: `notifyutil -s org.baldur.triple 1 -p
-+// org.baldur.triple` (0: as macOS decides itself). The names are looked up, not the numbers: they change between versions. The option
-+// and the idea are from UniXNU/NativeMetal 5a3b1bf (ca-triple-buffer), which switches it on for every tablet.
++// CA_FORCE_TRIPLE_BUFFERED_LATENCY it has two, and everything on the screen may be one refresh later. Measured on the TB323FU (test 55):
++// of the pictures of a small animation 0.1 % came late with it and 5.1 % without, and the first one was no later. So it is on, and can be
++// changed while macOS runs, by the value of a notification: `notifyutil -s org.baldur.triple 2 -p org.baldur.triple` is off (as macOS
++// decides itself), 1 on. The names are looked up, not the numbers: they change between versions. The option and the idea are from
++// UniXNU/NativeMetal 5a3b1bf (ca-triple-buffer), which switches it on for every tablet.
 +__attribute__((constructor)) static void nm_v2_ws_triple_bridge(void) {
 +    if (!nm_v2_is_window_server_proc()) return;
 +    static int token = NOTIFY_TOKEN_INVALID;
 +    dispatch_block_t follow = ^{
 +        static bool on = false;
 +        uint64_t wanted = 0;
-+        if (notify_get_state(token, &wanted) != NOTIFY_STATUS_OK || (wanted == 1) == on) return;
++        if (token != NOTIFY_TOKEN_INVALID && notify_get_state(token, &wanted) != NOTIFY_STATUS_OK) wanted = 0;
++        if ((wanted != 2) == on) return;
 +        auto set = reinterpret_cast<void (*)(unsigned, bool)>(dlsym(RTLD_DEFAULT, "CASetDebugOption"));
 +        auto nameOf = reinterpret_cast<const char *(*)(unsigned)>(dlsym(RTLD_DEFAULT, "CAGetDebugOptionEnvVariableName"));
 +        for (unsigned i = 0; set && nameOf && i < 1024; ++i) {
@@ -41,6 +43,7 @@
 +    dispatch_queue_t queue = dispatch_queue_create("org.baldur.triple", DISPATCH_QUEUE_SERIAL);
 +    if (notify_register_dispatch("org.baldur.triple", &token, queue, ^(int) { follow(); }) != NOTIFY_STATUS_OK)
 +        token = NOTIFY_TOKEN_INVALID;
++    dispatch_async(queue, follow);
 +}
  // S16 K3 GN-04 step 2 (nm-fbf-gmem): the A840 WindowServer framebuffer-fetch passes go back to the GMEM decision
  // (planner: batch_builder.rs fbf_gmem_override) and their fragment -> fragment render-target barriers are

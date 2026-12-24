@@ -4,8 +4,16 @@ The driver is UniXNU's [ShengUfs](https://github.com/UniXNU/ShengUfs) with `patc
 Android's F2FS data partition; Android pins it, so its blocks never move. `src/UniXNU-baldur/tools/pinned-extents-header.py` writes the list of its pieces into the
 driver, and every write is checked against that list: nothing outside the file can be written.
 
-Status 2026-12-23: the pinned file is **verified** (everything macOS does on this tablet goes through it). What follows is **tested against a model on
-the Mac, not yet on the tablet**.
+Status 2026-12-23: the pinned file is **verified** (everything macOS does on this tablet goes through it). What follows ran on the
+tablet in log 55 (2026-12-24): 962,432 blocks written, read back and compared, none wrong, no request failed.
+
+| `baldur-diskbench`, log 55 | |
+|---|---|
+| read 1 MiB in order | 2050 MB/s |
+| read 1 MiB, four at once | 4465 MB/s |
+| write 1 MiB in order | 1458 MB/s |
+| read 4 KiB anywhere, one / eight at once | 73 / 343 MB/s, 55 / 94 us each |
+| write 4 KiB anywhere | 168 MB/s |
 
 ## The controller and the processors' caches
 

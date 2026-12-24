@@ -24,7 +24,7 @@ Extra: `baldur-poweroff-wait=<s>` (limit of the file system stage, default 120; 
 `BootReset.c` already installs a platform handler that makes the right PSCI calls (`[power] platform handler installed off=1 reset=1` in every
 log). None of the logs up to m3-log17 contains an attempt to restart or shut down, so what fails today is not known. Found by reading: that
 handler writes neither the flash cache nor our log before the PSCI call; no stage of the way there has a limit that ends in a restart; XNU's
-own limit (30 s for the devices) ends in a panic, which `panic-hold=1` then holds.
+own limit (30 s for the devices) ends in a panic, which `panic-hold=1` then holds for a minute.
 
 What this driver does: it stands in front of that handler. Restart: `SYSTEM_RESET`. Shut-down: `SYSTEM_OFF`; if the firmware returns from it,
 `SYSTEM_RESET`; if that returns too, the hypervisor's watchdog is no longer served and resets the tablet. Before the call, the flash cache and the
@@ -34,8 +34,9 @@ to the old handler unchanged.
 - A shut-down whose processes or file systems hang ends as a **restart**: XNU says only at the device stage which of the two it is.
   `experiments/kernel/baldur-shutdown.patch` (optional, not used) tells the driver earlier and cuts XNU's wait for busy drivers from 30 to 5 s.
 - With a charger attached, Android's boot loader may show its charging screen after a shut-down. That is firmware behaviour.
-- A panic is held only until the watchdog bites (about 30 s): the panic log stops the pings. And the hold begins at XNU's first call into the
-  platform, before `panic(cpu …)` and the backtrace are printed. Both are so today and unchanged.
+- `panic-hold=1` keeps a panic on the screen for a minute, then the tablet restarts; the core that holds it serves the watchdog meanwhile. With `baldur-lab=<s>` (nobody
+  there) a panic restarts right after the log is written, without XNU's debugger in between. The hold begins at XNU's first call into the platform, before `panic(cpu …)` and
+  the backtrace are printed.
 
 ## Battery
 
@@ -58,6 +59,10 @@ notice (`echo b > /proc/sysrq-trigger`): hard reset, start, nothing else. Seen o
   Android's driver does and resets without the notice; it was in fastboot after 15 s, at the first try.
 - The one restart of macOS that sent the notice (test 52) ended in Android's charging screen, where only the power key helps. We
   had not seen that after a restart of macOS before. That the notice was the cause is likely, not proved.
+- **2026-12-24, test 55: the same without the notice.** macOS had ended cleanly after 948 s and restarted without telling the SOCCP. The power chips' log still shows
+  `FAULT ... UVLO` three times with a start by `SMPL` after each, and the tablet was in the charging screen again; for the owner it vibrated, lit up and went dark every few
+  seconds. The battery was at 100 % on a charger. So the notice is not the only cause. Not proved: with a full battery the charger alone feeds the system, and the hard reset
+  interrupts it. To try: PSCI `SYSTEM_RESET2` (a warm reset, the supplies stay on). Until then holding the power key for some three seconds starts Android.
 
 **Android hanging at its logo afterwards** (tests 26, 27, 49, 50): the SOCCP answers Android for about three seconds after the start, then no more; the
 battery, thermal and health services, UCSI and the QRTR name service wait for it, and SurfaceFlinger waits for them. In all four a USB hub was

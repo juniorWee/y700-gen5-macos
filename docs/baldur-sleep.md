@@ -1,8 +1,9 @@
 # baldur-sleep: a system sleep that switches nothing off
 
-Status 2026-12-23. Written, compiled with the build's own flags, tested on the Mac. **First run on the tablet (three rehearsals, level 1): it did not come back**, and
-the hypervisor's watchdog did not restart it either; only the power key helps then. The log is not read yet. Suspected: from the second rehearsal on all eight cores wait in a
-PSCI suspend, and the hypervisor then holds the whole machine for suspended, its watchdog included. Since then the boot core only takes WFI. Not proven. Off without `baldur-sleep`.
+Status 2026-12-24. Written, compiled with the build's own flags, tested on the Mac. **First run on the tablet (three rehearsals, level 1): a kernel panic before any core
+stood still.** The loop over the cores ran to `MAX_CPUS`, and `cpu_datap()` asserts that the core exists (`cpu_common.c:87`, core 8 of 0 to 7). Fixed; the host test had `MAX_CPUS`
+equal to the number of cores and could not see it, now it has more and finds the old code. The panic did not end in a restart either: it stood still for a night. Since then a panic
+restarts at once when nobody is there (`baldur-lab`), and after a minute on the screen otherwise. Not run again yet. Off without `baldur-sleep`.
 
 ## Decision
 
@@ -88,7 +89,7 @@ In the log, in this order (`BALDUR Sleep:`):
 2. A core that does not park within 1 s, or does not answer within 0.1 s: no sleep, all go on, the log says which core.
 3. The waiting itself hangs: nobody pings Gunyah's watchdog, the tablet resets after about 30 s and starts Android (macOS only ever starts by `fastboot boot`).
    `lab-run.sh` then fetches the log; its last line is `all cores stop now`, because the log is flushed right before.
-4. A driver hangs on the way down or up (levels 2, 3): XNU's own watchdog panics after 180 s, `panic-hold=1` holds it until point 3.
+4. A driver hangs on the way down or up (levels 2, 3): XNU's own watchdog panics after 180 s, which restarts the tablet (at once with `baldur-lab`, else after a minute).
 5. By hand: the power key held for a long time (the PMIC's own reset).
 
 Limit of point 3: it relies on the watchdog being armed (`uefi-watchdog=1`, as in every image). A hang in which the boot core still loops and pings is

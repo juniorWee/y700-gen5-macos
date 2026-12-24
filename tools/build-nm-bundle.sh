@@ -11,7 +11,8 @@ set -euo pipefail
 L=$(cd "$(dirname "$0")/.." && pwd)
 REF=${1:-9a11129dc5baef7d607f2d6d1e11ef2c34dcd530}
 SRC=$L/ref/mzakamin-hub_iceland-gpu-userland
-W=$L/work/nm
+W=${NM_WORK:-$L/work/nm}          # another folder and patch set, to try a newer series beside the one in use
+P=${NM_PATCHES:-$L/patches/nm}
 source "$L/venv/bin/activate"
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
 
@@ -53,7 +54,7 @@ git -C nm checkout -q FETCH_HEAD
 git -C nm -c user.name=ci -c user.email=ci@invalid -c commit.gpgsign=false am -q "$W"/ci/patches/nativemetal-nm/*.patch
 echo "NativeMetal $NM_COMMIT + $(git -C nm rev-list --count "$NM_COMMIT"..HEAD) patches"
 # Our own changes, if any (kept as patches so that they can be read and dropped one by one).
-for p in "$L"/patches/nm/*.patch; do [ -f "$p" ] || continue; echo "local: $(basename "$p")"; patch -s -d nm -p1 < "$p"; done
+for p in "$P"/*.patch; do [ -f "$p" ] || continue; echo "local: $(basename "$p")"; patch -s -d nm -p1 < "$p"; done
 ux=$(python3 -I -c "import json;print(json.load(open('ci/pins/inputs.json'))['unixnu']['commit'])")
 if [ ! -f "ux/$ux" ]; then
   rm -rf ux && git init -q ux && retry git -C ux fetch -q --depth 1 https://github.com/UniXNU/UniXNU "$ux"

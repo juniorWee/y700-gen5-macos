@@ -1,0 +1,33 @@
+OpenGL: depth between -1 and 1 is changed to 0..1 once, not twice
+
+Apple's OpenGL renderer compiles vertex shaders for GPUs that are not Apple's with (z + w) / 2 at the end. The plug-in's viewport makes the
+same change. Depth 0.05 came out as 0.525 (log 55). Bit 10 of the shader's options (offset 8 of its plug-in data) leaves it to the GPU, as on
+Apple's own ones. The renderer's quads for clears and copies bypass the viewport and are not affected.
+
+SPDX-License-Identifier: BSD-2-Clause-Patent
+---
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -14320,8 +14320,20 @@
+             void *mod = nullptr;
+             const void *glirPtr = glirData.bytes;
+             const size_t glirLen = glirData.length;
+-            const void *plugPtr = (pluginData && pluginData.length > 0u) ? pluginData.bytes : nullptr;
+-            const size_t plugLen = plugPtr ? pluginData.length : 0u;
++            // OpenGL's depth runs from -1 to 1. Bit 10 of a vertex shader's options says that the GPU takes it like that. Apple's renderer
++            // sets it for Apple's own GPUs only; for others the shader itself computes (z + w) / 2. Our viewport already does that change
++            // (openGLModeEnabled, NM_V2_VIEWPORT_DEPTH_CLIP_NEG1_TO_1), so it was made twice: half the range lost, near things not clipped.
++            NSMutableData *vertexPlug = nil;
++            if (bitcodeType == 1u && fnType == MTLFunctionTypeVertex && pluginData.length >= 0x80u) {
++                vertexPlug = [pluginData mutableCopy];
++                uint32_t options = 0u;
++                memcpy(&options, (const uint8_t *)vertexPlug.bytes + 8, sizeof(options));
++                options |= 1u << 10;
++                memcpy((uint8_t *)vertexPlug.mutableBytes + 8, &options, sizeof(options));
++            }
++            NSData *plug = vertexPlug ? vertexPlug : pluginData;
++            const void *plugPtr = (plug && plug.length > 0u) ? plug.bytes : nullptr;
++            const size_t plugLen = plugPtr ? plug.length : 0u;
+ 
+             if (bitcodeType == 3u) {
+                 mod = api.glesGen(ctx, glirPtr, glirLen);

@@ -4,7 +4,7 @@
 #   rig.sh run PROGRAM ...   runs PROGRAM (arm64e, not hardened) in it. RIG_RD=PATH keeps every packet stream as PATH-N.rd for pm4look.py
 # Calls, shader compiles and packets are real; nothing is drawn. Needs Rust 1.98.0 and the results of tools/build-nm-bundle.sh in work/nm.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd); L=$(cd "$here/../.." && pwd); W=${RIG_DIR:-/private/tmp/baldur-gl-rig}
+here=$(cd "$(dirname "$0")" && pwd); L=$(cd "$here/../.." && pwd); W=${RIG_DIR:-/private/tmp/baldur-gl-rig}; NMW=${NM_WORK:-$L/work/nm}
 if [ "$1" = run ]; then
   shift
   out=$(NM_V2_MOCK_DEVICE=a840 DYLD_INSERT_LIBRARIES="$W/librig.dylib" "$@" 2>&1) && status=0 || status=$?
@@ -13,14 +13,14 @@ if [ "$1" = run ]; then
 fi
 mkdir -p "$W/lib" "$W/pac"; cd "$W"
 rm -rf "$W/nm"      # always the present sources
-cp -Rc "$L/work/nm/nm" nm
+cp -Rc "$NMW/nm" nm
 F=nm/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 grep -q 'nm-gl-mipmaps=0' $F || patch -s -p1 -d nm < "$L/patches/nm/0005-opengl-mipmaps.patch"
 patch -s -p1 -d nm < "$here/rig-only-mock-emits-packets.patch"
 sed -i '' 's/if (!st || !st->_acceleratorPort) return 0;/return st ? 0x7777 : 0; \/\/ rig: rig-window.cpp answers/' $F
 grep -q 'rig-window.cpp answers' $F
-cp "$L/work/nm/libpm4_a740.a" "$L/work/nm/libair_to_nir.a" lib/
-M=$L/work/nm/build-mesa/src
+cp "$NMW/libpm4_a740.a" "$NMW/libair_to_nir.a" lib/
+M=$NMW/build-mesa/src
 for l in freedreno/ir3/libfreedreno_ir3 freedreno/isa/libir3encode freedreno/isa/libir3decode freedreno/common/libfreedreno_common compiler/nir/libnir \
          compiler/isaspec/libisaspec compiler/libcompiler util/libmesa_util c11/impl/libmesa_util_c11 util/libmesa_util_simd util/blake3/libblake3; do cp "$M/$l.a" lib/; done
 export PATH=$(brew --prefix rustup)/bin:$PATH RUSTC_BOOTSTRAP=1 MACOSX_DEPLOYMENT_TARGET=27.0 CARGO_TARGET_DIR=$W/cargo
@@ -42,7 +42,7 @@ xcrun clang++ -target arm64e-apple-macos27.0 -isysroot "$SDK" -dynamiclib -Wl,-d
   -framework IOGPU -framework Metal -framework IOSurface -framework IOKit -framework Foundation -lz front.o rig.o rig-window.o pac.o lib/libpm4_a740.a lib/libair_to_nir.a \
   pac/libnative_metal_v2_ffi.a lib/libfreedreno_ir3.a lib/libir3encode.a lib/libir3decode.a lib/libfreedreno_common.a lib/libnir.a lib/libisaspec.a \
   lib/libcompiler.a lib/libmesa_util.a lib/libmesa_util_c11.a lib/libmesa_util_simd.a lib/libblake3.a -lc -lm -o librig.dylib
-python3 -I "$L/work/nm/ux/scripts/rust-pac-rewrite.py" librig.dylib link.map libnative_metal_v2_ffi.a
+python3 -I "$NMW/ux/scripts/rust-pac-rewrite.py" librig.dylib link.map libnative_metal_v2_ffi.a
 codesign --force --sign - librig.dylib
 xcrun clang -target arm64e-apple-macos14.0 -isysroot "$SDK" -O1 -w "$here/gl-wide.c" -o gl-wide -framework OpenGL
 xcrun clang -target arm64e-apple-macos14.0 -isysroot "$SDK" -O1 -fobjc-arc "$L/src/UniXNU-baldur/package/BaldurDesktop/gl/baldur-gl-window.m" -o gl-window \

@@ -1,6 +1,16 @@
 # Memory and system cache clock (`BaldurPower/BaldurMemory.cpp`)
 
-Status 2026-12-23: written, compiled, policy tested on the Mac. **Never run on the tablet.** Off without `baldur-mem`.
+Status 2026-12-24: runs on the tablet, the memory answers (log 55). Off without `baldur-mem`.
+
+| `baldur-membench` | 1 (no requests) | 2 (follows the work) | 3 (highest) | Android |
+|---|---|---|---|---|
+| read, one core | 41.3 GB/s | 45.8 | 53.5 | 69.8 |
+| read, several cores | 41.5 GB/s | 46.6 | 69.1 | 76.7 |
+| write, one core | 19.6 GB/s | 21.9 | 29.6 | |
+| copy, one core | 23.6 GB/s | 29.9 | 40.7 | |
+| one access in 128 MiB | 170 ns | 153 | 138 | 90 |
+
+**Open:** mode 2 stays far below mode 3, so its policy asks for too little or too late under full load. What mode 3 costs in power is not measured.
 
 Android raises the memory (547 MHz to 5.3 GHz) and the system cache (350 MHz to 1.35 GHz) with the processors' clocks, their cache misses and the bandwidth.
 In macOS nothing asked for the processors: the memory only runs as fast as the display and the GPU need it.

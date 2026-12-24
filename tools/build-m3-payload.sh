@@ -7,7 +7,7 @@ cd $L/src/UniXNU; source $L/venv/bin/activate
 export BALDUR_WIFI_FW_DIR=$L/local/wifi-fw BALDUR_ATH12K_DIR=$L/work/drivers/wifi/Ath12kWifi BALDUR_IONETWORKING_DIR=$L/work/drivers/wifi/IONetworkingFamily-188
 export BALDUR_TOUCH_FW_DIR=$L/local/touch-fw
 export BALDUR_GPU_FW_DIR=$L/local/gpu-fw
-export BALDUR_NM_BUNDLE=$L/work/nm/out/NMAdrenoMetal.bundle
+export BALDUR_NM_BUNDLE=${BALDUR_NM_BUNDLE:-$L/work/nm/out/NMAdrenoMetal.bundle}
 if [ -f $L/local/autologin.json ]; then export BALDUR_AUTOLOGIN=$L/local/autologin.json; fi
 export PATH="$L/src/Mu-Silicium/Mu_Basecore/BaseTools/Source/C/bin:$PATH"
 A=(-D ../UniXNU-baldur --os macos-27.3-26C5035r --uefi ../Mu-Silicium --edk2 ../Mu-Silicium/Mu_Basecore --clang-bin $L/toolchain/clang --target DEBUG

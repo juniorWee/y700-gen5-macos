@@ -1,7 +1,7 @@
 # baldur-video: hardware video decoding on the Y700 Gen 5 under macOS
 
-Status 2026-12-23: **H.264 and HEVC work on the tablet** through VideoToolbox, 8 and 10 bit, up to 4K: four test clips came out bit for bit as from
-software, at 293 to 967 pictures a second. VP9 and AV1 have not run yet. 18 test programs pass on the Mac against models. Before that, another port ran
+Status 2026-12-24: **H.264, HEVC, VP9 and AV1 work on the tablet** through VideoToolbox, HEVC in 8 and 10 bit and up to 4K: six test clips came out bit for bit
+as from software (log 55), at 296 pictures a second in 4K and 618 to 978 below that. 18 test programs pass on the Mac against models. Before that, another port ran
 this core with the same firmware file on the same tablet model (MiaM1ku, two pictures of 4K 10-bit HEVC through VideoToolbox; its own status file still
 says "debugging"). Package `package/BaldurVideo`, archive `libBaldurVideo.a`, build `scripts/build-baldur-video.py`. `baldur-video` is 0 unless a boot
 argument says otherwise.

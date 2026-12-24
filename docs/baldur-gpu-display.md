@@ -48,11 +48,15 @@ So it was the fades of the brightness that made small animations stutter. Two mo
 (pictures in a row raise the GPU's clock only when it is that busy). `patches/nm/0003-windowserver-texture-pool.patch` keeps WindowServer's blur textures for
 30 s instead of 1.5 s, so a second tap finds them; it is on.
 
-**Not measured yet: a second refresh for heavy pictures.** WindowServer has one refresh, 6 ms at 165 Hz, from the start of the drawing to the panel. With Core
-Animation's own option CA_FORCE_TRIPLE_BUFFERED_LATENCY it has two, and everything comes one refresh later. UniXNU's Metal plug-in switches it on for every
-tablet since 5a3b1bf; here `patches/nm/0006-windowserver-triple-buffering.patch` makes it a switch for a running system, off at the start:
-`notifyutil -s org.baldur.triple 1 -p org.baldur.triple`, and 0 for off. A lab image with `baldur-pace=1` measures the buttons and the change to full screen both ways
-(smooth-triple.txt and full-triple.txt beside smooth.txt and full.txt).
+**A second refresh for heavy pictures** is on. WindowServer has one refresh, 6 ms at 165 Hz, from the start of the drawing to the panel. With Core Animation's own
+option CA_FORCE_TRIPLE_BUFFERED_LATENCY it has two. UniXNU's Metal plug-in switches it on for every tablet since 5a3b1bf;
+`patches/nm/0006-windowserver-triple-buffering.patch` makes it a switch for a running system: `notifyutil -s org.baldur.triple 2 -p org.baldur.triple` for off,
+1 for on. Log 55 measured both ways: pictures of a small button animation that came later than 1/120 s went from 5.1 % to 0.1 %, and the first picture after a tap
+came no later than before. For the change to full screen the two runs are not comparable (macOS drew different animations), so there is no result.
+
+**The change to full screen still loses pictures.** In log 55 it has gaps of 40 to 130 ms. WindowServer's main thread is not the reason: it waits for messages in two
+thirds of the samples. In one change the graphics calls that free memory take 110 to 130 ms together, allocations about 55 ms (some 570 MB) and mappings 30 ms.
+Freeing later and keeping textures for the next picture are the next things to try.
 
 ## Slow pages in System Settings
 
@@ -63,7 +67,9 @@ each. An M3 needs about 2.4 ms a tile on its processors. Looking up shaders in t
 
 `/private/var/ngpu/bin/baldur-steps --picture FILE` and `--gpu` time the steps one by one: the picture as the page makes it, an empty GPU command after pauses of
 0 to 250 ms, a copy into a shared picture and reading it back, and a Core Image step with and without a new context. The lab images run it (steps.txt, and
-steps-samples.txt.gz with what the threads were doing). **No numbers from the tablet yet.**
+steps-samples.txt.gz with what the threads were doing). Log 55: a small picture of the default wallpaper takes 1.18 s (2.09 s the first time), one of Sonoma Horizon
+1.16 s, both in the software decoder; a Core Image step takes 1.6 ms, 17 ms with a new context. So the decoder is the whole delay. A wallpaper that the
+video decoder can read (4:2:0) avoids it.
 
 ## WindowServer waits for the display
 

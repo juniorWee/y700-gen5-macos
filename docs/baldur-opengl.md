@@ -1,8 +1,16 @@
 # OpenGL on the GPU
 
-Sources: this Mac's system (macOS 27.2) and the local 27.3 image, logs lab20 to lab53, our sources, a rig on the Mac. **Nothing here has run on the tablet yet, and no picture drawn by the Adreno has been seen.**
+Sources: this Mac's system (macOS 27.2) and the local 27.3 image, logs lab20 to lab55, our sources, a rig on the Mac.
 
-## What happens today
+**Status 2026-12-24 (log 55): it runs on the tablet.** `registry` and `renderers` name the Adreno, contexts 2.1, 3.2 and 4.1 come up, 1000 draws take 10.8 ms, windows work. 11 of
+12 checks are right. **Depth was wrong:** 0.5250 and 0.7000 were read back where 0.05 and 0.40 belong, z * 0.5 + 0.5 done twice.
+
+**The cause, and the change (not yet on the tablet).** Apple's renderer hands every vertex shader a word of options. On an Apple GPU bit 10 is set and the GPU takes OpenGL's
+range from -1 to 1 as it is; for every other vendor the bit is missing and the compiler adds `z = dot(z, w, 0.5)` to the shader. Our viewport makes that change already.
+`patches/nm/0007-opengl-depth-once.patch` sets the bit. On the Mac, in the rig, none of the 64 vertex shaders of `gl-wide.c` has the addition any more. The renderer's own quads
+for clears and copies bypass the viewport and stay as they are.
+
+## Without the switch
 
 OpenGL works, but the processors draw it (Apple Software Renderer). CGL asks each accelerator for `IOGLBundleName`; ours has none, so CGL never looks for a hardware renderer.
 In the logs Safari, Chess, Photos, Photo Booth, nsattributedstringagent and WallpaperLegacyExtension open Apple's software renderer.
@@ -15,6 +23,7 @@ So no wrapper like BaldurMetalGL: that one belongs to the older plug-in and woul
 | patch | where (`patch -p1`) | switch | default |
 |---|---|---|---|
 | nm/0005-opengl-mipmaps | goes to patches/nm/, needs a new bundle | `nm-gl-mipmaps=0` switches it off (first boot line; or `NATIVE_METAL_DISABLE_GL_MIPMAPS=1` for one program) | on |
+| nm/0007-opengl-depth-once | goes to patches/nm/, needs a new bundle | none | on |
 | 0001-opengl-through-metal | src/UniXNU-baldur | `baldur-gl=1` in `baldur-boot-args` | **off** |
 | 0002-gl-test-in-the-image | src/UniXNU-baldur | none; adds a tool and one report, `opengl.txt` | - |
 
@@ -73,6 +82,5 @@ By hand: `/private/var/ngpu/bin/baldur-gl-test` in a Terminal, `--software` for 
 
 ## Not verified
 
-- Pictures from the Adreno, speed, and whether WindowServer names our accelerator to CGL (it does on other ports; an Adreno 740 port with the same plug-in family records OpenGL 4.1 on the GPU).
-- **Windows on the tablet.** On the Mac they work through our plug-in, see below.
+- Depth on the tablet with 0007. Real games.
 - Whether the sandbox lets sandboxed OpenGL programs open the accelerator (`iceland-gpu-clients`).

@@ -3427,11 +3427,22 @@ void boot_log_panic_flush(void) {
   native_ufs_log_sync();
 }
 
+// baldur: baldur-lab=<s> means that nobody is at the tablet. A panic there restarts at once, by the firmware call and nothing else: the way
+// through XNU's debugger and panic-hold=1 ended once with a tablet that stood still for a night (test 54, docs/baldur-sleep.md).
+extern void boot_reset_panic_now(void) __attribute__((weak_import));   // package/BootReset.c
+static void boot_log_panic_nobody_there(void) {
+  uint32_t lab = 0;
+  if (&boot_reset_panic_now && PE_parse_boot_argn("baldur-lab", &lab, sizeof lab) && lab) boot_reset_panic_now();
+}
+
 void boot_log_panic_record(const char *format, va_list *args, unsigned long caller) {
   static unsigned recorded;
   uint32_t probe = 0;
   if (boot_log_state != 2 || !&boot_progress_panic_text ||
-      !PE_parse_boot_argn("storage-probe", &probe, sizeof probe) || probe != 1) return;
+      !PE_parse_boot_argn("storage-probe", &probe, sizeof probe) || probe != 1) {
+    if (!boot_log_panicked) boot_log_panic_nobody_there();
+    return;
+  }
   if (__atomic_exchange_n(&recorded, 1, __ATOMIC_ACQ_REL)) return;
   va_list copy;
   va_copy(copy, *args);
@@ -3442,6 +3453,7 @@ void boot_log_panic_record(const char *format, va_list *args, unsigned long call
     snprintf(boot_progress_panic_text + length, sizeof boot_progress_panic_text - length,
              " caller=%lx", caller);
   boot_log_panic_flush();
+  boot_log_panic_nobody_there();
 }
 
 // EARLY_BOOT takes over the firmware watchdog before memory adoption and IOKit startup.
