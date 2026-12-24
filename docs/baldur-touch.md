@@ -44,7 +44,7 @@ The password field of the lock screen takes keys only from keyboards macOS trust
 the same keyboard types into TextEdit; the field had the focus and stayed empty). A USB keyboard works. So since build 90 the lock screen gets
 macOS's own Accessibility Keyboard (`UAVirtualKeyboardSetEnabled` and `launchctl kickstart gui/UID/com.apple.AssistiveControl`, as the Gen 4 port's
 `nativeOnce` does), ours leaves with the lock and comes back with the desktop (`package/BaldurDesktop/osk/baldur-osk.m`, `appleAtLock`). Round 66
-shows it on the lock screen; whether it types the password there has not been checked by a person yet.
+showed it on the lock screen, and the owner confirmed on the tablet that the password typed on it unlocks.
 
 The kernel keyboard's first key opened Keyboard Setup Assistant ("Your Novatek device cannot be identified") until tune.sh seeded
 `/Library/Preferences/com.apple.keyboardtype.plist` with `20566-6900-0` and `20566-6900-33` = 40 (ANSI), keyed product-vendor-country code.
