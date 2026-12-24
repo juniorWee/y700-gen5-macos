@@ -44,6 +44,7 @@ void *IOMallocZeroData(size_t n) { ++gAllocated; return calloc(1, n); }
 void IOFreeData(void *p, size_t) { CHECK(p); --gAllocated; free(p); }
 int PE_parse_boot_argn(const char *name, void *out, int size)
 {
+    if (!strcmp(name, "baldur-awdl-xfer")) return 0;             // the transfer level: not given here
     CHECK(!strcmp(name, "baldur-awdl") && size == 4);
     if (gBootArg < 0) return 0;
     const unsigned value = static_cast<unsigned>(gBootArg.load());

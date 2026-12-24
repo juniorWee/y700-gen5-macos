@@ -17,7 +17,7 @@
 #include "MemoryPolicy.h"
 
 extern "C" void baldur_memory_start(void);
-extern "C" void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit, bool touched, bool moving, bool saving, bool boost);
+extern "C" void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit, bool touched, bool moving, bool saving, bool boost, uint8_t floors);
 extern "C" uint32_t baldur_memory_mhz(void);
 
 #define LOG(format, ...) IOLog("BALDUR Memory: " format "\n", ##__VA_ARGS__)
@@ -161,7 +161,7 @@ void report(uint64_t now, uint32_t mode)
 
 uint32_t baldur_memory_mhz(void) { return clockMHz(); }
 
-void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit, bool touched, bool moving, bool saving, bool boost)
+void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit, bool touched, bool moving, bool saving, bool boost, uint8_t floors)
 {
     static uint32_t before;
     static uint64_t turn;
@@ -189,7 +189,7 @@ void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit,
     }
     gTold.last = now;
     if (!gTold.begun) gTold.begun = now;
-    const baldur_memory::Look look = {{mhz[0], mhz[1]}, {busy[0], busy[1]}, bandwidth, lit, touched, moving, saving, boost};
+    const baldur_memory::Look look = {{mhz[0], mhz[1]}, {busy[0], busy[1]}, bandwidth, lit, touched, moving, saving, boost, floors};
     uint32_t want = gGovernor.next(look);
     if (mode == 3) want = baldur_memory::kTop;
     if (mode == 1) want = 0;

@@ -60,7 +60,14 @@ struct Scan {
         for (unsigned i = 0; i < kCtls; ++i) {
             const uint32_t at = ctlAt(i), e = mdp.get(at + 0xf4), l = mdp.get(at + 0x130), p = mdp.get(at + 0x12c), f = mdp.get(at + 0xfc), m = mdp.get(at + 0xe4);
             if (e == ~0u) return false;
-            if (tell && (e | l | p | f)) dp_log("path %u in use: interfaces %x, mixers %x, pipes %x / %x, merge %x", i, e, l, p, f, m);
+            if (tell && (e | l | p | f)) {
+                dp_log("path %u in use: interfaces %x, mixers %x, pipes %x / %x, merge %x", i, e, l, p, f, m);
+                for (uint32_t row = 0; row < 0xc0; row += 0x20) {  // the panel's blend stages (LAYER, EXT, EXT2, EXT3, EXT4): is a pipe of ours staged there?
+                    uint32_t w[8];
+                    for (unsigned k = 0; k < 8; ++k) w[k] = mdp.get(at + row + 4 * k);
+                    dp_log("path %u words %02x: %08x %08x %08x %08x %08x %08x %08x %08x", i, row, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+                }
+            }
             engines |= e, layers |= l, pipes |= p | f, merges |= m;
             if (!(e | l | p | f)) freePaths |= 1u << i;
         }

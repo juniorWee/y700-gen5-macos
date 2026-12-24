@@ -1,0 +1,76 @@
+nw_awdl_bridge.c: a faster AirDrop transfer, chosen by the board driver
+
+While a peer connection is active the station goes to the AWDL channel every 96 ms for
+visits of about 36 ms with at most 3 frames in flight: a few MB/s. With baldur-awdl-xfer=1
+or 2 (BaldurWifiAwdl.cpp, in the high byte of oper_mode) the gap is 48 or 32 ms, a visit
+at least 48 or 64 ms, and 6 or 8 frames are in flight. Only while a transfer runs; without
+the argument nothing changes.
+
+--- a/src/nw_awdl_bridge.c
++++ b/src/nw_awdl_bridge.c
+@@ -62,6 +62,12 @@
+ #define NW_AWDL_UC_HOLD_MAX_MS        700u
+ #define NW_AWDL_DATA_RX_DEDUP_SLOTS   16u
+ #define NW_AWDL_TX_INFLIGHT_CAP       3u
++/* baldur-awdl-xfer (BaldurWifiAwdl.cpp passes it in the high byte of oper_mode): a faster AirDrop transfer at the station's
++ * cost. 0: as above. 1: 48 ms at home between visits, visits of at least 48 ms, 6 frames in flight. 2: 32 ms, 64 ms, 8. */
++static uint32_t g_awdl_xfer;
++static uint32_t awdl_xfer_gap_ms(void) { return g_awdl_xfer >= 2u ? 32u : g_awdl_xfer ? 48u : NW_AWDL_STA_STREAM_XFER_GAP_MS; }
++static uint32_t awdl_xfer_dwell_ms(void) { return g_awdl_xfer >= 2u ? 64u : g_awdl_xfer ? 48u : 0u; }
++static uint32_t awdl_tx_inflight_cap(void) { return g_awdl_xfer >= 2u ? 8u : g_awdl_xfer ? 6u : NW_AWDL_TX_INFLIGHT_CAP; }
+ #define NW_AWDL_TX_INFLIGHT_STALE_US  80000ULL
+ 
+ struct nw_awdl_rx_dedup {
+@@ -608,14 +614,14 @@
+     /* Sustained STA bulk transfer: keep >99.1% home airtime unless a peer
+      * connection is active (do not let background action frames or discovery
+      * collapse TCP cwnd). */
+-    if (session) return NW_AWDL_STA_STREAM_XFER_GAP_MS;
++    if (session) return awdl_xfer_gap_ms();
+     return discovery_boost ? NW_AWDL_STA_STREAM_ROC_GAP_MS
+                            : NW_AWDL_STA_BULK_ROC_GAP_MS;
+   }
+   if (coex->high_throughput) {
+     /* Keep 1000 ms without a peer connection (>95% home airtime for
+      * streaming) and >= 96 ms balanced home gap during one. */
+-    return session ? NW_AWDL_STA_STREAM_XFER_GAP_MS
++    return session ? awdl_xfer_gap_ms()
+                    : NW_AWDL_STA_STREAM_ROC_GAP_MS;
+   }
+   if (coex->sta_active && !discovery_boost && !session) {
+@@ -834,7 +840,7 @@
+       rt->ua.txl_n++;
+       rt->ua.txl_sum_us += lat;
+       if (lat > rt->ua.txl_max_us) rt->ua.txl_max_us = lat;
+-      if (rt->tx_count > 0u && rt->txq_count < NW_AWDL_TX_INFLIGHT_CAP) {
++      if (rt->tx_count > 0u && rt->txq_count < awdl_tx_inflight_cap()) {
+         rt->tx_kick = true;
+       }
+     }
+@@ -1284,7 +1290,7 @@
+     rt->txq_head = (uint8_t)((rt->txq_head + 1u) % 16u);
+     rt->txq_count--;
+   }
+-  return rt->txq_count >= NW_AWDL_TX_INFLIGHT_CAP;
++  return rt->txq_count >= awdl_tx_inflight_cap();
+ }
+ 
+ struct nw_awdl_tcp_key {
+@@ -1825,6 +1831,7 @@
+           } else if (req_dwell < NW_AWDL_MIN_ROC_DWELL) {
+             req_dwell = NW_AWDL_MIN_ROC_DWELL;
+           }
++          if (session && !isolated_slot && req_dwell < awdl_xfer_dwell_ms()) req_dwell = awdl_xfer_dwell_ms();
+           if (req_dwell < NW_ROC_MIN_DWELL_MS) req_dwell = NW_ROC_MIN_DWELL_MS;
+           rt->hw_roc_slot_end_ms = (isolated_slot && !idle_discovery) ? (req_now_ms + (uint64_t)slot_rem_ms) : 0u;
+           rt->offchan_gap_until_ms = 0u;
+@@ -2091,7 +2098,8 @@
+   if (mac_override && !nw_p2p_mac_is_valid_unicast(mac_override)) return -EINVAL;
+   lx_shared_spin_lock(&g_awdl_lock);
+   g_awdl_cfg.enable = enable != 0;
+-  g_awdl_cfg.oper_mode = oper_mode;
++  g_awdl_xfer = oper_mode >> 8;
++  g_awdl_cfg.oper_mode = oper_mode & 0xffu;
+   g_awdl_cfg.dirty = true;
+   if (enable) g_awdl_cfg.sleep_quiesced = false;
+   if (mac_override) {

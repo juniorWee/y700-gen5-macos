@@ -35,6 +35,7 @@ struct Look {
     uint32_t bandwidth;                                         // MB/s of the last look, or kUnknown
     bool lit, touched, moving, saving;                          // the panel; a finger just now; pictures keep coming; Low Power Mode or heat
     bool boost = false;                                         // baldur-cpu-boost: a finger or pictures take the top rung
+    uint8_t floors = 0;                                         // debug.baldur_cpu_floors: 0 as always, 1 lower floors, 2 none
 };
 
 class Governor {
@@ -44,7 +45,7 @@ public:
     uint32_t rung() const { return now_; }
     uint32_t next(const Look &l)
     {
-        uint32_t want = !l.lit ? 0 : l.boost && (l.touched || l.moving) ? kTop : l.touched ? 4 : l.moving ? 3 : 0;
+        uint32_t want = !l.lit ? 0 : l.boost && (l.touched || l.moving) ? kTop : l.floors >= 2 ? 0 : l.touched ? (l.floors ? 2 : 4) : l.moving ? (l.floors ? 1 : 3) : 0;
         const bool misses = l.bandwidth == kUnknown || l.bandwidth >= kMisses;
         for (unsigned c = 0; c < 2; ++c) {
             if (l.busy[c] < kBusy) continue;

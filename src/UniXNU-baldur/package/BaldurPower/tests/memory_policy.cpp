@@ -21,8 +21,27 @@ static void boostChecks()
     CHECK(settle(l) == 4);                                      // without the boost: as before
 }
 
+static void floorChecks()
+{
+    using namespace baldur_memory;
+    Look l{{787, 614}, {0, 0}, 0, true, true, false, false};
+    l.floors = 1;
+    Governor g;
+    CHECK(g.next(l) == 2);                                      // touched: rung 2 instead of 4
+    l.touched = false, l.moving = true;
+    Governor h;
+    CHECK(h.next(l) == 1);                                      // moving: 1 instead of 3
+    l.floors = 2;
+    Governor k;
+    CHECK(k.next(l) == 0);                                      // no floor
+    l.busy[0] = 900;
+    Governor m;
+    CHECK(m.next(l) == 1);                                      // a busy small core at 787 MHz is still served
+}
+
 int main()
 {
+    floorChecks();
     boostChecks();
     for (uint32_t r = 1; r <= kTop; ++r) CHECK(kRungs[r].memory > kRungs[r - 1].memory && kRungs[r].cache >= kRungs[r - 1].cache);
     // the device tree's own pairs

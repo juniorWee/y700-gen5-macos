@@ -24,13 +24,16 @@ struct Look {
     uint32_t busy;                      // per mille of the last look, of the cluster's busiest core
     bool lit, touched, moving;          // the panel; a finger within the last second; pictures keep coming
     bool boost = false;                 // baldur-cpu-boost: a finger or pictures take the highest level allowed, at once
+    uint8_t floors = 0;                 // debug.baldur_cpu_floors: 0 as always, 1 lower floors, 2 hardly any (by the work alone)
 };
+constexpr uint8_t kFloors[3][4] = {{20, 78, 58, 30}, {20, 50, 30, 15}, {4, 4, 4, 4}};   // percent of the top level: dark, touched, moving, still
 
 // The level that is kept however little there is to do.
 inline uint32_t least(const Look &l)
 {
     if (l.boost && l.lit && (l.touched || l.moving)) return l.limit ? l.limit : 1;
-    const uint32_t percent = !l.lit ? 20 : l.touched ? 78 : l.moving ? 58 : 30, level = l.top * percent / 100;
+    const uint8_t *f = kFloors[l.floors < 3 ? l.floors : 0];
+    const uint32_t percent = !l.lit ? f[0] : l.touched ? f[1] : l.moving ? f[2] : f[3], level = l.top * percent / 100;
     return level ? level : 1;
 }
 

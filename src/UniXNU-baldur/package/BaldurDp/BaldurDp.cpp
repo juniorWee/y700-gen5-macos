@@ -15,6 +15,7 @@
 #include <IOKit/IOLocks.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <sys/sysctl.h>
 
 extern "C" boolean_t ml_set_interrupts_enabled(boolean_t on);
 extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t physical, vm_size_t bytes);
@@ -30,6 +31,19 @@ IOLock *gShow;                                                      // the displ
 bool gLive, gBars, gFramesBad;
 uint8_t *gFrame[2];
 uint32_t gLevel, gStarted, gPretend, gPretendCycle;
+volatile int gPretendWish = -1;                                     // sysctl debug.baldur_dp_pretend: 1 plug the pretended monitor in now, 0 pull it
+struct sysctl_oid gPretendOid;
+
+int pretendSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    int changed = 0;
+    int wanted = __atomic_load_n(&gPretendWish, __ATOMIC_RELAXED);
+    const int error = sysctl_io_number(request, wanted, sizeof wanted, &wanted, &changed);
+    if (error || !changed) return error;
+    if (wanted < 0 || wanted > 1) return EINVAL;
+    __atomic_store_n(&gPretendWish, wanted, __ATOMIC_RELEASE);
+    return 0;
+}
 
 uint32_t argument(const char *name, uint32_t otherwise)
 {
@@ -161,7 +175,7 @@ void run(void *, wait_result_t)
 void pretend(void *, wait_result_t)
 {
     Engine &e = gEngine;
-    IOSleep(gPretend * 1000);
+    for (const uint64_t until = dp_ms() + gPretend * 1000ull; dp_ms() < until && __atomic_load_n(&gPretendWish, __ATOMIC_ACQUIRE) != 1;) IOSleep(100);
     for (unsigned i = 0; i < 240 && !baldur_dp_display_ready(); ++i) IOSleep(500);
     pretendEdid(e.link.edid);
     const bool read = readEdid(e.link.edid, 256, e.list);
@@ -172,8 +186,30 @@ void pretend(void *, wait_result_t)
         e.chosen = unsigned(chosen);
         dp_log("a monitor is PRETENDED: mode %d of %u", chosen, e.list.count);
         uint64_t cycleAt = gPretendCycle ? dp_ms() + gPretendCycle * 1000ull : 0;
+        bool attached = true;
+        __atomic_store_n(&gPretendWish, -1, __ATOMIC_RELEASE);
         for (;;) {
             IOSleep(50);
+            const int asked = __atomic_exchange_n(&gPretendWish, -1, __ATOMIC_ACQ_REL);
+            if (asked == 0 && attached) {                            // the lab pulls the monitor
+                disconnectDisplay(nullptr);
+                attached = false;
+                dp_log("the pretended monitor is pulled (sysctl)");
+                continue;
+            }
+            if (asked == 1 && !attached) {                           // and plugs it in again
+                e.onScreen = 0;
+                __atomic_store_n(&e.wantedMode, -1, __ATOMIC_RELEASE);
+                if (!clearFrames(nullptr, e.list.mode[chosen]) || !connectDisplay(nullptr, e.list, unsigned(chosen), e.link.edid, 256)) {
+                    dp_log("the pretended monitor could not be plugged in again (sysctl)");
+                    break;
+                }
+                e.chosen = unsigned(chosen);
+                attached = true;
+                dp_log("the pretended monitor is plugged in again (sysctl): mode %d", chosen);
+                continue;
+            }
+            if (!attached) continue;
             if (cycleAt && dp_ms() >= cycleAt) {                    // pulled and plugged in again, as a cable would be: hot plug 0, then 1
                 disconnectDisplay(nullptr);
                 dp_log("the pretended monitor is pulled for %u s", gPretendCycle);
@@ -226,6 +262,15 @@ extern "C" void baldur_dp_start(void)
     if (gPretend) {
         thread_t thread = nullptr;
         gEngine.wantedMode = -1;
+        gPretendOid.oid_parent = &sysctl__debug_children;
+        gPretendOid.oid_number = OID_AUTO;
+        gPretendOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2;
+        gPretendOid.oid_name = "baldur_dp_pretend";
+        gPretendOid.oid_handler = pretendSysctl;
+        gPretendOid.oid_fmt = "I";
+        gPretendOid.oid_descr = "BaldurDp: 1 plugs the pretended monitor in now, 0 pulls it";
+        gPretendOid.oid_version = SYSCTL_OID_VERSION;                // without it the kernel drops an OID2 entry: "unknown oid" (round 71)
+        sysctl_register_oid(&gPretendOid);
         if (kernel_thread_start(pretend, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
         return;
     }

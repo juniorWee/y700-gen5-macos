@@ -19,6 +19,7 @@ in the package. mac80211, cfg80211, MHI and QRTR are GPL-2.0: a kernel with this
 | `wcn-hv=1` | upstream's higher rail voltages |
 | `en0=0` | no en0 at all, neither ours nor the plain one |
 | `baldur-awdl` | 0/absent: no awdl0, the radio core never hears of AWDL. 1: awdl0 for AirDrop (needs `baldur-wifi=2`). Other values: as 0 |
+| `baldur-awdl-xfer` | 0/absent: as it is. 1 or 2: a faster AirDrop transfer at the station's cost (`core/0003`): while a peer connection is active, 48 or 32 ms at home between visits instead of 96, visits of at least 48 or 64 ms instead of 36, 6 or 8 frames in flight instead of 3. Written on 2026-12-24 after the owner found receiving slow; not measured yet (day97 carries `=2`) |
 
 Order for a first test: 1, 3, 4, 2. The start function returns at once; a line `next: ...` is flushed to storage before each step that can hang.
 | `baldur-wifi-mhz` | For tests: joins only access points on this frequency, for example 5240 |

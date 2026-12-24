@@ -7,6 +7,7 @@
 //   sudo launchctl asuser 501 /private/var/ngpu/bin/baldur-smooth --full N         this window to full screen and back N times, then Safari's (if it is
 //                                                                                  open) to full screen once, by two taps on its green button
 //   sudo launchctl asuser 501 /private/var/ngpu/bin/baldur-smooth --drag N         a translucent window that this program moves to and fro, N times 4 s
+//                                                                   [--wide 1|2]    (1: a Safari-sized window of 1400x900 points; 2: that on the second screen, program only)
 //                                                                                  (as others measure it: 580x250 points, one step a refresh), then the
 //                                                                                  same window dragged by its title bar with a finger, N times 4 s
 //   sudo launchctl asuser 501 /private/var/ngpu/bin/baldur-smooth --all N          what macOS itself animates, one after the other, N times each: windows
@@ -28,6 +29,11 @@
 
 static int gPace = -1;
 static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000; }
+static unsigned gPlain;                                     // --plain: 0 the dragged window is frosted glass (blurs what is behind it every frame), 1 opaque, 2 opaque without a shadow
+static unsigned gWide;                                      // --wide: 0 the 580x250 window on the first screen, 1 1400x900, 2 1400x900 on the second screen
+static double dragW(void) { return gWide ? 1400 : 580; }
+static double dragH(void) { return gWide ? 900 : 250; }
+static NSScreen *dragScreen(void) { return gWide == 2 && NSScreen.screens.count > 1 ? NSScreen.screens[1] : NSScreen.screens.firstObject; }
 
 static void collect(PaceList *list)
 {
@@ -81,7 +87,7 @@ static int watch(unsigned seconds)
 }
 
 @interface Smooth : NSObject <NSApplicationDelegate, NSWindowDelegate>
-@property unsigned rounds, full, drag, all, steps;
+@property unsigned rounds, full, drag, all, steps, wide;   // wide: 1 a Safari-sized window (1400x900 points), 2 the same on the second screen
 @property bool moving;
 @property uint64_t began;
 @property(strong) CADisplayLink *link;
@@ -112,10 +118,19 @@ static int watch(unsigned seconds)
         self.window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
     }
     if (self.drag) {
-        [self.window setFrame:NSMakeRect(NSMinX(screen) + 60, NSMidY(screen) - 125, 580, 250) display:NO];
-        NSVisualEffectView *glass = [NSVisualEffectView new];
-        glass.material = NSVisualEffectMaterialHUDWindow, glass.blendingMode = NSVisualEffectBlendingModeBehindWindow, glass.state = NSVisualEffectStateActive;
-        self.window.contentView = glass;
+        const NSRect on = dragScreen().visibleFrame;
+        [self.window setFrame:NSMakeRect(NSMinX(on) + 60, NSMidY(on) - dragH() / 2, dragW(), dragH()) display:NO];
+        if (gPlain) {                       // what a Safari window mostly is: an opaque picture; the glass blurs the desktop behind it anew for every picture
+            NSView *plain = [NSView new];
+            plain.wantsLayer = YES;
+            plain.layer.backgroundColor = NSColor.systemTealColor.CGColor;
+            self.window.contentView = plain;
+            if (gPlain >= 2) self.window.hasShadow = NO;
+        } else {
+            NSVisualEffectView *glass = [NSVisualEffectView new];
+            glass.material = NSVisualEffectMaterialHUDWindow, glass.blendingMode = NSVisualEffectBlendingModeBehindWindow, glass.state = NSVisualEffectStateActive;
+            self.window.contentView = glass;
+        }
         self.link = [self.window displayLinkWithTarget:self selector:@selector(step:)];
         [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         self.link.paused = YES;
@@ -332,9 +347,9 @@ static CGRect largestWindow(NSString *owner)
 - (void)step:(CADisplayLink *)link
 {
     (void)link;
-    const NSRect screen = NSScreen.screens.firstObject.visibleFrame;
-    const double t = (now() - self.began) / 1e6, w = NSWidth(screen) - 580 - 120;
-    [self.window setFrameOrigin:NSMakePoint(round(NSMinX(screen) + 60 + w * (0.5 - 0.5 * cos(t * 2.4))), round(NSMidY(screen) - 125 + 40 * sin(t * 3.1)))];
+    const NSRect screen = dragScreen().visibleFrame;
+    const double t = (now() - self.began) / 1e6, w = NSWidth(screen) - dragW() - 120;
+    [self.window setFrameOrigin:NSMakePoint(round(NSMinX(screen) + 60 + w * (0.5 - 0.5 * cos(t * 2.4))), round(NSMidY(screen) - dragH() / 2 + 40 * sin(t * 3.1)))];
     ++self.steps;
 }
 
@@ -343,14 +358,15 @@ static CGRect largestWindow(NSString *owner)
     static PaceList list;
     PaceSum by = {0}, finger = {0};
     sleep(3);
-    for (unsigned way = 0; way < 2; ++way) {
+    if (gWide) printf("the window is %.0fx%.0f points on screen %u of %lu\n", dragW(), dragH(), gWide == 2 && NSScreen.screens.count > 1 ? 2 : 1, (unsigned long)NSScreen.screens.count);
+    for (unsigned way = 0; way < (gWide == 2 ? 1u : 2u); ++way) {       // no finger on a second screen
         for (unsigned i = 0; i < self.drag + 1; ++i) {              // the first round is told apart: it may still compile
             char what[40], text[64];
             snprintf(what, sizeof what, "%s %u", way ? "by a finger" : "by the program", i);
-            const NSRect screen = NSScreen.screens.firstObject.visibleFrame;
+            const NSRect screen = dragScreen().visibleFrame;
             dispatch_sync(dispatch_get_main_queue(), ^{
                 self.began = now(), self.steps = 0;
-                if (way) [self.window setFrameOrigin:NSMakePoint(NSMinX(screen) + 60, NSMidY(screen) - 125)];
+                if (way) [self.window setFrameOrigin:NSMakePoint(NSMinX(screen) + 60, NSMidY(screen) - dragH() / 2)];
                 self.link.paused = way != 0;
             });
             if (way) {
@@ -361,7 +377,7 @@ static CGRect largestWindow(NSString *owner)
                     const NSRect all = NSScreen.screens.firstObject.frame, at = self.window.frame;
                     const double scale = NSScreen.screens.firstObject.backingScaleFactor;
                     from = NSMakePoint((NSMidX(at) - NSMinX(all)) * scale, (NSMaxY(all) - NSMaxY(at) + 14) * scale);
-                    wide = (NSWidth(screen) - 580 - 120) * scale;
+                    wide = (NSWidth(screen) - dragW() - 120) * scale;
                 });
                 const int length = snprintf(text, sizeof text, "drag %u %u %u %u 5200\n", (unsigned)from.x, (unsigned)from.y, (unsigned)(from.x + wide), (unsigned)from.y + 80);
                 if (length > 48 || write(gPace, text, (size_t)length) != length) return perror("the drag"), 1;
@@ -388,7 +404,8 @@ static CGRect largestWindow(NSString *owner)
             usleep(1500000);
         }
     }
-    pace_total("moved by the program", by, self.drag), pace_total("dragged by a finger", finger, self.drag);
+    pace_total("moved by the program", by, self.drag);
+    if (gWide != 2) pace_total("dragged by a finger", finger, self.drag);
     return 0;
 }
 
@@ -423,15 +440,15 @@ static CGRect largestWindow(NSString *owner)
 static int asUser(uid_t uid, unsigned rounds, unsigned full, unsigned drag, unsigned all)
 {
     const struct passwd *found = uid ? getpwuid(uid) : NULL;
-    char name[256], home[PATH_MAX], self[PATH_MAX], device[16], times[16], fulls[16], drags[16], alls[16];
+    char name[256], home[PATH_MAX], self[PATH_MAX], device[16], times[16], fulls[16], drags[16], alls[16], wides[16], plains[16];
     uint32_t size = sizeof self;
     if (found) {
         const gid_t group = found->pw_gid;
         strlcpy(name, found->pw_name, sizeof name), strlcpy(home, found->pw_dir, sizeof home);
-        snprintf(device, sizeof device, "%d", gPace), snprintf(times, sizeof times, "%u", rounds), snprintf(fulls, sizeof fulls, "%u", full), snprintf(drags, sizeof drags, "%u", drag), snprintf(alls, sizeof alls, "%u", all);
+        snprintf(device, sizeof device, "%d", gPace), snprintf(times, sizeof times, "%u", rounds), snprintf(fulls, sizeof fulls, "%u", full), snprintf(drags, sizeof drags, "%u", drag), snprintf(alls, sizeof alls, "%u", all), snprintf(wides, sizeof wides, "%u", gWide), snprintf(plains, sizeof plains, "%u", gPlain);
         if (!_NSGetExecutablePath(self, &size) && !setenv("HOME", home, 1) && !setenv("USER", name, 1) && !initgroups(name, (int)group) && !setgid(group) &&
             !setuid(uid) && !chdir("/"))
-            execl(self, self, "--device", device, "--rounds", times, "--full", fulls, "--drag", drags, "--all", alls, NULL);
+            execl(self, self, "--device", device, "--rounds", times, "--full", fulls, "--drag", drags, "--all", alls, "--wide", wides, "--plain", plains, NULL);
     }
     perror("cannot become the user");
     return 2;
@@ -450,8 +467,10 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--all")) all = value > 20 ? 20 : value;
             else if (!strcmp(argv[i], "--watch")) seconds = value > 3600 ? 3600 : value;
             else if (!strcmp(argv[i], "--user")) uid = value;
+            else if (!strcmp(argv[i], "--wide")) gWide = value > 2 ? 2 : value;
+            else if (!strcmp(argv[i], "--plain")) gPlain = value > 2 ? 2 : value;
             else if (!strcmp(argv[i], "--device")) gPace = (int)value;           // open already: from asUser
-            else return fprintf(stderr, "usage: baldur-smooth [--rounds N | --full N | --drag N | --all N] [--user UID] | --watch SECONDS\n"), 2;
+            else return fprintf(stderr, "usage: baldur-smooth [--rounds N | --full N | --drag N [--wide 1|2] [--plain 1|2] | --all N] [--user UID] | --watch SECONDS\n"), 2;
         }
         const bool opened = gPace >= 0;
         if (!opened) gPace = open("/dev/baldurpace", O_RDWR);

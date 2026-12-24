@@ -66,6 +66,24 @@ int main()
                     CHECK(level >= 1 && level <= (limit ? limit : 1));
                 }
             }
+    {   // the floors: 1 keeps less, 2 hardly anything; a busy core is still served
+        Look still{27, 27, 50, true, false, false};
+        CHECK(baldur_load::least(still) == 27 * 30 / 100);
+        still.floors = 1;
+        CHECK(baldur_load::least(still) == 27 * 15 / 100);
+        still.floors = 2;
+        CHECK(baldur_load::least(still) == 1);
+        Look moving{27, 27, 50, true, false, true};
+        moving.floors = 1;
+        CHECK(baldur_load::least(moving) == 27 * 30 / 100);
+        Look touched{27, 27, 50, true, true, true};
+        touched.floors = 1;
+        CHECK(baldur_load::least(touched) == 27 * 50 / 100);
+        Governor g;
+        Look busy{27, 27, 950, true, false, false};
+        busy.floors = 2;
+        CHECK(g.next(baldur_load::kShape[0], 1, busy) == 27);
+    }
     // the boost: a finger or pictures take the limit at once, nothing else changes
     {
         Life c{1, 26, 5, {}};

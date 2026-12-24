@@ -168,9 +168,21 @@ void forgetNeighbours()
 }
 
 // ---- what the state asks for (under gLock). While the radio is off or not there yet it is only remembered: resume() catches up ----
+// baldur-awdl-xfer=1 or 2: a faster transfer at the station's cost (core/0003); goes to the core in the high byte of the mode
+static uint32_t transferLevel()
+{
+    static uint32_t level = ~0u;
+    if (level == ~0u) {
+        unsigned n = 0;
+        level = PE_parse_boot_argn("baldur-awdl-xfer", &n, sizeof n) && n <= 2 ? n : 0;
+        if (level) ALOG("transfers at level %u", level);
+    }
+    return level;
+}
 int configure(void *, int enable, uint32_t mode, const uint8_t *mac)
 {
     ALOG("AWDL %s%s", enable ? "on" : "off", radioOn() ? "" : " (the radio is not)");
+    mode = (mode & 0xffu) | transferLevel() << 8;
     return enable ? (radioOn() ? nw_wifi_awdl_configure(1, mode, mac) : 0) : coreThere() ? nw_wifi_awdl_configure(0, mode, mac) : 0;
 }
 int setChannels(void *, const uint16_t *mhz, size_t count) { return coreThere() ? nw_wifi_awdl_set_chanseq(mhz, count) : 0; }

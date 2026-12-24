@@ -149,6 +149,8 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
     void *fit;                                                      // for pictures of another size; copy thread only
     uint64_t fitTicks;
     uint32_t fitted;
+    uint64_t madeTicks, madeMax, copyTicks;                         // copy thread only: the time from a job to the picture shown, since the last line; copyTicks: the copy alone
+    uint32_t madeCount, madeOver;                                   // pictures counted, and those that took longer than a refresh
     uint32_t stuck, resized, lastW, lastH;                          // for the log
     bool fresh;
 
@@ -531,6 +533,18 @@ public:
         }
         return true;
     }
+    void madeLine()                                                 // copy thread only
+    {
+        if (!madeCount) return;
+        uint64_t sum = 0, most = 0, refresh = 0, copy = 0;
+        absolutetime_to_nanoseconds(madeTicks, &sum);
+        absolutetime_to_nanoseconds(copyTicks, &copy);
+        absolutetime_to_nanoseconds(madeMax, &most);
+        absolutetime_to_nanoseconds(interval, &refresh);
+        say("%u pictures: made in %llu us on average (the copy itself %llu), the longest %llu us, %u longer than a refresh of %llu us", madeCount, sum / 1000 / madeCount,
+            copy / 1000 / madeCount, most / 1000, madeOver, refresh / 1000);
+        madeTicks = madeMax = copyTicks = 0, madeCount = madeOver = 0;
+    }
     uint64_t present(const Job &j, const char *&why)                        // when it was shown; 0: it was not, for this reason
     {
         const uint64_t began = mach_absolute_time();
@@ -551,6 +565,7 @@ public:
                 return 0;
             }
             from += j.offset;
+            const uint64_t copying = mach_absolute_time();
             for (uint64_t at = 0; at < used; at += 1u << 30) flush_dcache64(addr64_t(from + at), unsigned(used - at < 1u << 30 ? used - at : 1u << 30), false);
             const bool whole = !j.half && !j.source[0] && !j.source[1] && !j.target[0] && !j.target[1] && j.source[2] == j.width && j.source[3] == j.height &&
                                j.target[2] == j.width && j.target[3] == j.height;
@@ -564,6 +579,7 @@ public:
                     return 0;
                 }
             }
+            copyTicks += mach_absolute_time() - copying;
         }
         __asm__ volatile("dsb sy" ::: "memory");
         if (!baldur_dp_show(drawInto)) {
@@ -575,6 +591,13 @@ public:
         if (!baldur_dp_shown() && stuck++ < 6) say("the display controller does not take a picture up in time");
         drawInto ^= 1;
         ++frames;
+        {
+            const uint64_t made = drawn - began;
+            madeTicks += made;
+            if (made > madeMax) madeMax = made;
+            if (made > interval) ++madeOver;
+            if (++madeCount == 300) madeLine();
+        }
         if (fresh || lastW != j.source[2] || lastH != j.source[3]) {        // the first one after a plug, a new mode or a new size from macOS
             uint64_t ns = 0;
             absolutetime_to_nanoseconds(drawn - began, &ns);
@@ -911,6 +934,7 @@ public:
             if (!busy) break;
             IOSleep(1);
         }
+        madeLine();
         say("unplugged after %u pictures", shown);
     }
 

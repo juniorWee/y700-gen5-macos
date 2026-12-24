@@ -1,3 +1,4 @@
 # applied in this order to a copy of the module's own src/ files (build/baldur-wifi/core-src) by scripts/build-baldur-wifi.py
 0001-awdl-station-first.patch
 0002-awdl-log-without-addresses.patch
+0003-awdl-faster-transfer.patch

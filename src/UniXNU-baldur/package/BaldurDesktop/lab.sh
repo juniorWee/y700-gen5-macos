@@ -300,6 +300,9 @@ animations() {
     [ -c /dev/baldurpace ] || return
     for app in "System Settings" TextEdit Safari; do $as_user open -a "$app"; sleep 6; done
     sleep 15
+    report drag-wide.txt 100 "$smooth --drag 2 --wide 1"           # a Safari-sized window, the tablet alone: frosted glass, opaque, opaque without a shadow
+    report drag-wide-plain.txt 100 "$smooth --drag 2 --wide 1 --plain 1"
+    report drag-wide-bare.txt 100 "$smooth --drag 2 --wide 1 --plain 2"
     cpu=$(sysctl -n debug.baldur_cpu_load 2>/dev/null); mem=$(sysctl -n debug.baldur_mem 2>/dev/null); boost=$(sysctl -n debug.baldur_cpu_boost 2>/dev/null)
     # name, freeing later, pool, rounds, processor clock policy (0: cores count as busy, the highest clocks), memory clock mode (3: always the highest),
     # boost (1: the highest clocks while a finger or pictures are there)
@@ -311,7 +314,7 @@ animations() {
         [ -n "$mem" ] && sysctl debug.baldur_mem="$6"
         [ -n "$boost" ] && sysctl debug.baldur_cpu_boost="$7"
         sleep 4
-        report "animations-$1.txt" 200 "echo 'freeing later: $2, kept: $3 MiB, processor policy $5, memory mode $6, boost $7'; sysctl -n debug.baldur_gpu_memory; $smooth --all $4
+        report "animations-$1.txt" 200 "echo 'freeing later: $2, kept: $3 MiB, processor policy $5, memory mode $6, boost $7'; sysctl debug.baldur_cpu_load debug.baldur_mem debug.baldur_cpu_boost; sysctl -n debug.baldur_gpu_memory; $smooth --all $4
             sysctl -n debug.baldur_gpu_memory; pmset -g therm | tail -3; footprint WindowServer 2>/dev/null | sed -n 1,4p"
     done
     [ -n "$cpu" ] && sysctl debug.baldur_cpu_load="$cpu"
@@ -327,7 +330,32 @@ animations() {
         report "drag-$hz.txt" 70 "$as_user /private/var/ngpu/bin/baldur-screens --list | sed -n 1,2p; $smooth --drag 1"
     done
     report screens.txt 20 "$as_user /private/var/ngpu/bin/baldur-screens --rate 165; $as_user /private/var/ngpu/bin/baldur-screens --list"
+    if sysctl debug.baldur_dp_pretend=1 >/dev/null 2>&1; then     # the same drags with a (pretended) 4K monitor attached, and one on the monitor itself
+        for i in $(seq 1 30); do [ "$($as_user /private/var/ngpu/bin/baldur-screens --list 2>/dev/null | grep -c '^screen')" -ge 2 ] && break; sleep 2; done
+        sleep 6
+        report drag-monitor-small.txt 60 "$as_user /private/var/ngpu/bin/baldur-screens --list | grep '^screen'; $smooth --drag 1"
+        report drag-monitor-wide.txt 60 "$smooth --drag 1 --wide 1"
+        report drag-on-monitor.txt 40 "$smooth --drag 1 --wide 2"
+        sysctl debug.baldur_dp_pretend=0
+    fi
     report screens-log.txt 40 "log show --last 4m --info --style compact --predicate 'process == \"WindowServer\" && eventMessage CONTAINS \"Display:\"' | grep -i 'mode\|config\|refresh' | tail -40"
+}
+
+# baldur-lab=1750: the idle desktop's power, 300 s each: as it is, lower clock floors, hardly any, lower floors at 60 Hz, as it is at 60 Hz. The
+# kernel's Load and Idle lines (every 60 s) carry the battery's power; with baldur-cpuidle-ab=150 the retention state changes inside each stretch.
+heat() {
+    desktop_there && console_user || return
+    as_user="launchctl asuser $uid sudo -H -u $user"
+    sleep 30
+    for stretch in "as-it-is 0 165" "low-floors 1 165" "no-floors 2 165" "low-floors-60hz 1 60" "as-it-is-60hz 0 60"; do
+        set -- $stretch
+        sysctl debug.baldur_cpu_floors="$2" >/dev/null 2>&1
+        $as_user /private/var/ngpu/bin/baldur-screens --rate "$3" >/dev/null 2>&1
+        report "heat-$1.txt" 300 "sysctl debug.baldur_cpu_floors debug.baldur_cpu_load debug.baldur_mem; $as_user /private/var/ngpu/bin/baldur-screens --list | sed -n 1,2p; \
+            pmset -g batt | tail -1; sleep 286; pmset -g batt | tail -1; pmset -g therm | tail -3; top -l 1 -n 6 -o cpu -stats pid,command,cpu | tail -7"
+    done
+    sysctl debug.baldur_cpu_floors=0 >/dev/null 2>&1
+    $as_user /private/var/ngpu/bin/baldur-screens --rate 165 >/dev/null 2>&1
 }
 
 lab=0
@@ -343,6 +371,8 @@ while read -r word value <&3; do
             screens_and_keys 3<&- &
         elif [ "$value" -eq 760 ] || [ "$value" -eq 900 ]; then      # 900: with the boost round as well
             animations 3<&- &
+        elif [ "$value" -eq 1750 ]; then
+            heat 3<&- &
         elif [ "$value" -gt 900 ]; then
             { exercise; showcase; soak "$value"; } 3<&- &
         elif [ "$value" -eq 450 ]; then         # the pictures for the README and nothing else: eight minutes
@@ -352,7 +382,7 @@ while read -r word value <&3; do
         fi ;;
     collect)
         began=$(date +%s)
-        [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] || [ "$lab" -eq 900 ] && continue
+        [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] || [ "$lab" -eq 900 ] || [ "$lab" -eq 1750 ] && continue
         if [ "$lab" -eq 340 ]; then earlier; else collect; fi
         if [ "$lab" -gt 900 ] || [ "$lab" -eq 340 ]; then lock_screen $((lab - value)) "$began"
         elif [ "$lab" -gt 0 ]; then power_key $((lab - value)) "$began"; fi ;;

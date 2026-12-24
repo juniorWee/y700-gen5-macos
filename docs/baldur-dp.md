@@ -2,7 +2,10 @@
 
 **24 December, build 80, used by hand: the whole desktop is on the monitor (Xiaomi Mi 27 NU, 3840 x 2160, 60 Hz).** Two things are open: another resolution
 cannot be chosen in System Settings, and while the monitor was attached a coloured block of about 2 x 2 cm flickered now and then in the bottom left corner of the
-tablet's own screen. That session's kernel log was lost.
+tablet's own screen. That session's kernel log was lost. Seen again on 2026-12-24 (day90, 4K monitor): orange and blue, about 2 x 2 cm, bottom left.
+The pretended monitor cannot show it (it drives no hardware). First lead (chenyuhao0628's Gen 4 port, 2026-12-24): a DMA pipe the monitor path takes may
+still be staged on the panel's own mixers by the boot firmware, as a cursor; build 97 logs the panel path's first 0xc0 register words when the monitor
+path starts (`path 0 words ...`), so the next session with the real monitor tells.
 
 Status 2026-12-23: with a 4K monitor (Xiaomi Mi 27 NU) on a USB-C cable the link trains at once (four lanes) and macOS's desktop appears at
 3840 x 2160, 60 Hz, as 1920 x 1080 with two pixels a point. Two faults were seen on it and are changed, the changes not tried on the monitor yet:

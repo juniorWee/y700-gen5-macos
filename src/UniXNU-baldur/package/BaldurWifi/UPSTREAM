@@ -36,3 +36,4 @@ Different here
     Left out: the file with a network name and key for unattended tests (wifi-aj, join.txt), and every line that logged addresses.
 
 Licence of the files in this folder: BSD-2-Clause-Patent, see LICENSE; the patches in ath12k/ have the licence of the file they change.
+core/0003 written here (2026-12-24): a faster AirDrop transfer with baldur-awdl-xfer; without the argument nothing changes.
