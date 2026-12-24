@@ -2,11 +2,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **中文简介：** 在联想拯救者 Y700 五代（TB323FU，骁龙 SM8850P）上直接运行 macOS 27.3，不是虚拟机。目前可用：显卡加速桌面、165 Hz 原生分辨率、触摸、中英文屏幕键盘、Wi-Fi、扬声器、视频硬解、蓝牙、隔空投送、Apple 账户登录、电池和按键；画面可跟随平板方向翻转，也可锁定；外接显示器和摄像头正在开发。完整的功能状态、已知问题和风险见[中文说明](README.zh-CN.md)。
+> **中文简介：** 在联想拯救者 Y700 五代（TB323FU，骁龙 SM8850P）上直接运行 macOS 27.3，不是虚拟机。目前可用：显卡加速桌面、165 Hz 原生分辨率、触摸、中英文屏幕键盘、Wi-Fi、扬声器、视频硬解、蓝牙、隔空投送、Apple 账户登录、电池和按键；画面可跟随平板方向翻转，也可锁定；外接显示器和摄像头已能显示画面，仍在完善。完整的功能状态、已知问题和风险见[中文说明](README.zh-CN.md)。
 
 ![macOS desktop on the tablet, drawn by the Adreno 840](docs/images/desktop.png)
 
-*The tablet's own picture, taken by the display driver on 22 December 2026.*
+*The tablet's own picture, taken by the display driver on 24 December 2026. The account's name and the serial number are painted over.*
 
 Bare-metal macOS 27.3 (26C5035r) on the Lenovo Legion Y700 Gen 5 (TB323FU, "baldur", Snapdragon SM8850P, 16 GB), without a virtual machine. Boot chain: UEFI (Mu-Silicium) → [UniXNU](https://github.com/UniXNU/UniXNU) → DarwinBoot → XNU. Android stays on the tablet; macOS starts from RAM and **no boot partition is flashed**.
 
@@ -20,9 +20,13 @@ This is a hobby experiment, still in development. Read [Risks and limits](#risks
 
 As of 24 December 2026, macOS starts, logs in by itself and shows a landscape desktop at the panel's own resolution and 165 Hz, drawn by the GPU. Touch, a tablet-style on-screen keyboard (Chinese and English), Wi-Fi, speakers, hardware video decoding, the power and volume keys, battery, clock and brightness work. The picture follows the way the tablet is held, or stays locked.
 
-![The on-screen keyboard, nine keys for pinyin](docs/images/keyboard.png)
+![The on-screen keyboard over a text window](docs/images/keyboard.png)
 
-*The on-screen keyboard made for this port, here with nine keys for pinyin.*
+*The on-screen keyboard made for this port. It has nine keys for pinyin too.*
+
+<img src="docs/images/portrait.png" width="420" alt="The desktop held upright, with the keyboard">
+
+*Held upright, the desktop turns with the tablet.*
 
 ### Status
 
@@ -39,7 +43,7 @@ As of 24 December 2026, macOS starts, logs in by itself and shows a landscape de
 | Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm. When it hangs it is restarted: with a hang made on purpose, noticed after 1.4 s and running again 22 ms later, with the desktop and all programs still there |
 | OpenGL | Partly | macOS's own OpenGL 4.1 runs through Metal on the Adreno, in windows too. In an automatic test 11 of 12 checks were right; depth came out wrong because two parts converted it; that is corrected, not tried again yet. Off by default (`baldur-gl`), then the processors draw it ([docs/baldur-opengl.md](docs/baldur-opengl.md)) |
 | Touch | Verified | Published as a native ten-finger touch screen. New, not run yet: the controller is only read when it announces something, which should take most of the idle load off the processors ([docs/baldur-touch.md](docs/baldur-touch.md)) |
-| On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English, opens in text fields or from a button. It stays at the bottom and moves a covered window up. Drag its handle to change the height; it can also float as a small keyboard and be resized at the corners (used by hand). Each key gives a short vibration. It stays away while a USB keyboard is attached. New, not run yet: it also works on the lock screen, to type the password there |
+| On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English, opens in text fields or from a button. It stays at the bottom and moves a covered window up. Drag its handle to change the height; it can also float as a small keyboard and be resized at the corners (used by hand). Each key gives a short vibration. It stays away while a USB keyboard is attached. It also opens on the lock screen, but what was typed there did not arrive; that is changed, not run yet |
 | Speakers | Verified | Both amplifiers. For safety 16 to 20 dB below Android's level. The vendor's measured correction for these speakers, when you give the build your own tablet's file |
 | Sound effect | Partly | Runs in the audio service on the tablet; nobody has judged its sound yet. Our own, in place of Android's Dolby processing: virtual bass, wider stage, clearer voices, three-band compressor, limiter. Off, music or film in the Y700 menu |
 | Power and volume keys | Verified | The power key turns the screen off and on, held for a second and a quarter it opens macOS's window with Restart and Shut Down. The volume keys change the volume |
@@ -56,7 +60,7 @@ As of 24 December 2026, macOS starts, logs in by itself and shows a landscape de
 | AirDrop | Verified | Used by hand with a real device |
 | Memory | Verified | macOS gets 13 GB of 16 GB |
 | Restart into Android | Verified | File systems are written first. See the note on Android's start below |
-| External display (USB-C DisplayPort) | In progress | On the connector at the long edge. With a 4K monitor macOS's desktop appears at 3840 x 2160 and 60 Hz, so far only on its left half, and it went black after another resolution was chosen. Both causes are found and changed, and three rarer faults were found by reading. Scaled sizes such as "looks like 2560 x 1440" with sharp text are new. The next test will show |
+| External display (USB-C DisplayPort) | Partly | On the connector at the long edge. A 4K monitor shows the whole desktop at 3840 x 2160 and 60 Hz (used by hand). Open: another resolution cannot be chosen in System Settings yet, and while the monitor was attached a small coloured block flickered now and then in a corner of the tablet's own screen |
 | Sound over the external display | Not tried yet | A second output named after the monitor, 48 kHz stereo ([docs/baldur-dp-audio.md](docs/baldur-dp-audio.md)), off by default (`baldur-dp-audio`) |
 | Processor idle states | Partly | One retention state below WFI. Runs without trouble; the power it saves is not measured yet, so it is off by default |
 | Apple Account | Verified | Signing in works, with password and verification code. macOS's account programs must not see a virtual machine for this (`vmm-hide`), and the serial numbers must be the tablet's own random ones |
@@ -66,7 +70,7 @@ As of 24 December 2026, macOS starts, logs in by itself and shows a landscape de
 | Ambient light sensor | Verified | macOS sees it as its own light sensor and can adjust the brightness by itself. Small changes are kept from it, because each one started a fade that made animations stutter |
 | Video decoding in hardware | Verified | H.264, HEVC (8 and 10 bit, up to 4K), VP9 and AV1 through VideoToolbox. All six test clips came out bit for bit as from software, at 296 pictures per second in 4K and 618 to 978 below that. Protected films do not play |
 | Microphones | Partly | Both record and appear as an input. Their level in a quiet room is plausible; nobody has judged a recording yet |
-| Cameras | Partly | One front and one rear sensor send whole frames at about 30 per second. macOS lists the camera, but Photo Booth closed at once: the graphics plug-in did not find Core Image's kernel header. That is changed, not yet tried again |
+| Cameras | Partly | One front and one rear sensor, about 30 frames per second. Photo Booth shows the picture (used by hand). Colour and exposure are simple so far |
 | microSD | Partly | The driver runs; no card has been tried yet |
 | Battery charge limit | Partly | 80 % in the Y700 menu; not observed over a full charge yet |
 | Starting without a computer | Not yet | Every start needs `fastboot boot` |
@@ -82,9 +86,9 @@ As of 24 December 2026, macOS starts, logs in by itself and shows a landscape de
 ### Next
 
 1. The GPU core sleeping between pictures: works in three tests, stays off until a longer one has passed.
-2. A whole picture on the USB-C monitor, and other resolutions.
+2. Other resolutions on the USB-C monitor.
 3. Less heat: clocks of processor and GPU that follow the work.
-4. Cameras in macOS's apps, with colour and exposure done properly.
+4. Colour and exposure of the cameras done properly.
 5. Idle states of the processor, then real sleep.
 6. Starting macOS without a computer.
 

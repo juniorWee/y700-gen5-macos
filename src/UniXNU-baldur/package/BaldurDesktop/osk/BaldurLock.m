@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import "BaldurLock.h"
 #include <dlfcn.h>
+#include <IOKit/IOReturn.h>
 #include <mach/mach_time.h>
 
 enum {LevelAboveLock = 500, KeyboardPage = 7};
@@ -13,11 +14,13 @@ static bool lockedNow(void) {
 }
 bool baldurLocked(void) { return __atomic_load_n(&gLocked, __ATOMIC_RELAXED); }
 
+static void keyboardThere(bool wanted, void (*log)(const char *, ...));
 void baldurLockWatch(void (*log)(const char *, ...), void (^changed)(bool)) {
     void (^see)(bool, const char *) = ^(bool now, const char *why) {
         if (now == gLocked) return;
         __atomic_store_n(&gLocked, now, __ATOMIC_RELAXED);
         log("the screen is %s (%s)", now ? "locked" : "unlocked", why);
+        keyboardThere(now, log);
         changed(now);
     };
     NSDistributedNotificationCenter *all = NSDistributedNotificationCenter.defaultCenter;
@@ -63,7 +66,58 @@ bool baldurLockRaise(NSWindow *window, bool above) {
     return true;
 }
 
-bool baldurLockKey(uint16_t code, unsigned mods) {
+// ---- typing: a keyboard of our own on the HID bus, there only while the screen is locked; what the lock screen gets is a real keyboard's report ----
+
+static const uint8_t kKeyboardReports[] = {     // the usual eight bytes: modifiers, nothing, six keys
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+    0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xc0};
+static struct {
+    CFTypeRef (*create)(CFAllocatorRef, CFDictionaryRef, IOOptionBits);
+    void (*queue)(CFTypeRef, dispatch_queue_t), (*start)(CFTypeRef), (*stop)(CFTypeRef), (*onStop)(CFTypeRef, dispatch_block_t);
+    IOReturn (*report)(CFTypeRef, uint64_t, const uint8_t *, CFIndex);
+    dispatch_queue_t line;
+    CFTypeRef keyboard;         // on the line only
+} gHid;
+
+static void keyboardThere(bool wanted, void (*log)(const char *, ...)) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gHid.create = (CFTypeRef (*)(CFAllocatorRef, CFDictionaryRef, IOOptionBits))dlsym(RTLD_DEFAULT, "IOHIDUserDeviceCreateWithProperties");
+        gHid.queue = (void (*)(CFTypeRef, dispatch_queue_t))dlsym(RTLD_DEFAULT, "IOHIDUserDeviceSetDispatchQueue");
+        gHid.start = (void (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "IOHIDUserDeviceActivate");
+        gHid.stop = (void (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "IOHIDUserDeviceCancel");
+        gHid.onStop = (void (*)(CFTypeRef, dispatch_block_t))dlsym(RTLD_DEFAULT, "IOHIDUserDeviceSetCancelHandler");
+        gHid.report = (IOReturn (*)(CFTypeRef, uint64_t, const uint8_t *, CFIndex))dlsym(RTLD_DEFAULT, "IOHIDUserDeviceHandleReportWithTimeStamp");
+        gHid.line = dispatch_queue_create("org.baldur.osk.lock-keyboard", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    });
+    if (!gHid.create || !gHid.queue || !gHid.start || !gHid.stop || !gHid.onStop || !gHid.report) {
+        if (wanted) log("lock screen: this macOS has no way to make a keyboard");
+        return;
+    }
+    dispatch_async(gHid.line, ^{
+        if (wanted == (gHid.keyboard != NULL)) return;
+        if (!wanted) {
+            gHid.stop(gHid.keyboard);       // its handler lets go of it
+            gHid.keyboard = NULL;
+            return;
+        }
+        // Built in and of a known kind: then nothing takes it for a keyboard somebody plugged in, and macOS does not ask for the key beside Shift.
+        NSDictionary *what = @{@"ReportDescriptor": [NSData dataWithBytes:kKeyboardReports length:sizeof kKeyboardReports], @"VendorID": @0x1209, @"ProductID": @0x0700,
+            @"Product": @"Y700 lock screen keys", @"Manufacturer": @"baldur", @"Transport": @"Virtual", @"Built-In": @YES, @"CountryCode": @33, @"StandardType": @0,
+            @"PrimaryUsagePage": @1, @"PrimaryUsage": @6};
+        CFTypeRef made = gHid.create(kCFAllocatorDefault, (__bridge CFDictionaryRef)what, 0);
+        log("lock screen: a keyboard of our own %s", made ? "is there" : "could not be made");
+        if (!made) return;
+        gHid.queue(made, gHid.line);
+        gHid.onStop(made, ^{ CFRelease(made); });
+        gHid.start(made);
+        gHid.keyboard = made;
+    });
+}
+
+// The older way, for a macOS that does not let us make a keyboard: events handed to the HID system without a device. On the tablet the lock screen did
+// not take them (2026-12-24).
+static bool dispatchKey(uint32_t usage, unsigned mods) {
     typedef CFTypeRef (*Create)(CFAllocatorRef);
     typedef CFTypeRef (*Key)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, Boolean, uint32_t);
     typedef void (*Dispatch)(CFTypeRef, CFTypeRef);
@@ -77,8 +131,7 @@ bool baldurLockKey(uint16_t code, unsigned mods) {
         dispatch = (Dispatch)dlsym(RTLD_DEFAULT, "IOHIDEventSystemClientDispatchEvent");
         if (make && key && dispatch) client = make(kCFAllocatorDefault);
     });
-    const uint32_t usage = baldur_lock_usage(code);
-    if (!client || !usage) return false;
+    if (!client) return false;
     static const uint32_t modifier[] = {0xe1, 0xe0, 0xe2, 0xe3};    // shift, control, option, command: OskMod's order
     void (^send)(uint32_t, bool) = ^(uint32_t which, bool down) {
         CFTypeRef event = key(kCFAllocatorDefault, mach_absolute_time(), KeyboardPage, which, down, 0);
@@ -91,6 +144,22 @@ bool baldurLockKey(uint16_t code, unsigned mods) {
     send(usage, false);
     for (int m = 3; m >= 0; --m) if (mods & 1u << m) send(modifier[m], false);
     return true;
+}
+
+bool baldurLockKey(uint16_t code, unsigned mods) {
+    const uint32_t usage = baldur_lock_usage(code);
+    if (!usage) return false;
+    __block bool sent = false;
+    if (gHid.line) dispatch_sync(gHid.line, ^{
+        if (!gHid.keyboard) return;
+        static const uint8_t bit[] = {0x02, 0x01, 0x04, 0x08};      // shift, control, option, command: OskMod's order
+        uint8_t held = 0;
+        for (int m = 0; m < 4; ++m) if (mods & 1u << m) held |= bit[m];
+        const uint8_t reports[4][8] = {{held}, {held, 0, (uint8_t)usage}, {held}, {0}};
+        sent = true;
+        for (int i = held ? 0 : 1; i < (held ? 4 : 3); ++i) sent = gHid.report(gHid.keyboard, mach_absolute_time(), reports[i], 8) == kIOReturnSuccess && sent;
+    });
+    return sent || dispatchKey(usage, mods);
 }
 
 bool baldurLockNow(void) {

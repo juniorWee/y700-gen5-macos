@@ -1,5 +1,9 @@
 # baldur-dp: a monitor on the Y700 Gen 5 under macOS
 
+**24 December, build 80, used by hand: the whole desktop is on the monitor (Xiaomi Mi 27 NU, 3840 x 2160, 60 Hz).** Two things are open: another resolution
+cannot be chosen in System Settings, and while the monitor was attached a coloured block of about 2 x 2 cm flickered now and then in the bottom left corner of the
+tablet's own screen. That session's kernel log was lost.
+
 Status 2026-12-23: with a 4K monitor (Xiaomi Mi 27 NU) on a USB-C cable the link trains at once (four lanes) and macOS's desktop appears at
 3840 x 2160, 60 Hz, as 1920 x 1080 with two pixels a point. Two faults were seen on it and are changed, the changes not tried on the monitor yet:
 

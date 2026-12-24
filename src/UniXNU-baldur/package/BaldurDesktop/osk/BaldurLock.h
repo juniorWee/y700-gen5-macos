@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 // The keyboard on the lock screen. macOS draws that in a space of its own above everything a program can show; a window gets there only through a
-// space with a higher level (SkyLight, private). And what is typed there goes in as from a real keyboard, through the HID system: the lock
-// screen keeps secure input on. Both ways are from Nothing1024/y700-gen3-macos e0b0047 (BSD-2-Clause-Patent), where they were tried on a
-// tablet; the code is new. Needs the entitlement com.apple.private.hid.client.event-dispatch.
+// space with a higher level (SkyLight, private); from Nothing1024/y700-gen3-macos e0b0047 (BSD-2-Clause-Patent), the code is new.
+// What is typed there goes in as from a real keyboard, for the lock screen keeps secure input on: a HID keyboard made by IOHIDUserDevice, there
+// while the screen is locked. Needs the entitlement com.apple.developer.hid.virtual.device. (Events handed straight to the HID system, as in that
+// repository, need com.apple.private.hid.client.event-dispatch; the lock screen of 27.3 did not take them here.)
 #import <AppKit/AppKit.h>
 #include <stdbool.h>
 #include <stdint.h>
