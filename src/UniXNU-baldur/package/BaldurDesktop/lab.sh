@@ -300,20 +300,23 @@ animations() {
     [ -c /dev/baldurpace ] || return
     for app in "System Settings" TextEdit Safari; do $as_user open -a "$app"; sleep 6; done
     sleep 15
-    cpu=$(sysctl -n debug.baldur_cpu_load 2>/dev/null); mem=$(sysctl -n debug.baldur_mem 2>/dev/null)
-    # name, freeing later, pool, rounds, processor clock policy (0: cores count as busy, the highest clocks), memory clock mode (3: always the highest)
-    for round in "first 1 128 2 ${cpu:-2} ${mem:-2}" "clocks 1 128 2 0 3" "again 1 128 1 ${cpu:-2} ${mem:-2}"; do
+    cpu=$(sysctl -n debug.baldur_cpu_load 2>/dev/null); mem=$(sysctl -n debug.baldur_mem 2>/dev/null); boost=$(sysctl -n debug.baldur_cpu_boost 2>/dev/null)
+    # name, freeing later, pool, rounds, processor clock policy (0: cores count as busy, the highest clocks), memory clock mode (3: always the highest),
+    # boost (1: the highest clocks while a finger or pictures are there)
+    for round in "first 1 128 2 ${cpu:-2} ${mem:-2} ${boost:-0}" "boost 1 128 2 ${cpu:-2} ${mem:-2} 1" "clocks 1 128 2 0 3 ${boost:-0}" "again 1 128 1 ${cpu:-2} ${mem:-2} ${boost:-0}"; do
         set -- $round
         sysctl debug.baldur_gpu_free="$2"
         notifyutil -s org.baldur.pool "$3" -p org.baldur.pool
         [ -n "$cpu" ] && sysctl debug.baldur_cpu_load="$5"
         [ -n "$mem" ] && sysctl debug.baldur_mem="$6"
+        [ -n "$boost" ] && sysctl debug.baldur_cpu_boost="$7"
         sleep 4
-        report "animations-$1.txt" 200 "echo 'freeing later: $2, kept: $3 MiB, processor policy $5, memory mode $6'; sysctl -n debug.baldur_gpu_memory; $smooth --all $4
+        report "animations-$1.txt" 200 "echo 'freeing later: $2, kept: $3 MiB, processor policy $5, memory mode $6, boost $7'; sysctl -n debug.baldur_gpu_memory; $smooth --all $4
             sysctl -n debug.baldur_gpu_memory; pmset -g therm | tail -3; footprint WindowServer 2>/dev/null | sed -n 1,4p"
     done
     [ -n "$cpu" ] && sysctl debug.baldur_cpu_load="$cpu"
     [ -n "$mem" ] && sysctl debug.baldur_mem="$mem"
+    [ -n "$boost" ] && sysctl debug.baldur_cpu_boost="$boost"
     pkill -x Safari
     pkill -x 'System Settings'
     sysctl debug.baldur_gpu_free=1
@@ -338,7 +341,7 @@ while read -r word value <&3; do
             :
         elif [ "$value" -eq 430 ] || [ "$value" -eq 620 ]; then      # 620: with a film of the animations (baldur-pace=1)
             screens_and_keys 3<&- &
-        elif [ "$value" -eq 760 ]; then
+        elif [ "$value" -eq 760 ] || [ "$value" -eq 900 ]; then      # 900: with the boost round as well
             animations 3<&- &
         elif [ "$value" -gt 900 ]; then
             { exercise; showcase; soak "$value"; } 3<&- &
@@ -349,7 +352,7 @@ while read -r word value <&3; do
         fi ;;
     collect)
         began=$(date +%s)
-        [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] && continue
+        [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] || [ "$lab" -eq 900 ] && continue
         if [ "$lab" -eq 340 ]; then earlier; else collect; fi
         if [ "$lab" -gt 900 ] || [ "$lab" -eq 340 ]; then lock_screen $((lab - value)) "$began"
         elif [ "$lab" -gt 0 ]; then power_key $((lab - value)) "$began"; fi ;;

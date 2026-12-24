@@ -96,6 +96,7 @@ second from the busiest core of each cluster, with the idle times this package c
 |---|---|
 | `baldur-cpu-load=0`, `1`, `2` | the highest level allowed, the same and count, by the work. `sysctl debug.baldur_cpu_load` changes it while macOS runs |
 | `baldur-cpu-ab=<s>` | by the work and at the limit in turns; a line `BALDUR Load:` for each turn with clocks, temperatures and the battery's power |
+| `baldur-cpu-boost=1` | while a finger is on the glass (last second) or pictures keep coming (from the first picture after a pause of 100 ms, `baldur_cpu_moved` from the display driver), both clusters take the highest level the temperature allows and the memory its top rung. `sysctl debug.baldur_cpu_boost` changes it. An experiment after round 67 (docs/performance.md): the clocks held high all the time took the small late pictures away; this does the same only while something moves |
 | `iceland-gpu-burst-busy=<percent>` | the GPU does the same: moving pictures raise its clock only when it is that busy, or after a finger |
 
 Not measured on the tablet yet.

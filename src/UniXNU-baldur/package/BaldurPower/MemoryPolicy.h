@@ -34,6 +34,7 @@ struct Look {
     uint32_t mhz[2], busy[2];                                   // of both clusters; per mille of the busiest core
     uint32_t bandwidth;                                         // MB/s of the last look, or kUnknown
     bool lit, touched, moving, saving;                          // the panel; a finger just now; pictures keep coming; Low Power Mode or heat
+    bool boost = false;                                         // baldur-cpu-boost: a finger or pictures take the top rung
 };
 
 class Governor {
@@ -43,7 +44,7 @@ public:
     uint32_t rung() const { return now_; }
     uint32_t next(const Look &l)
     {
-        uint32_t want = !l.lit ? 0 : l.touched ? 4 : l.moving ? 3 : 0;
+        uint32_t want = !l.lit ? 0 : l.boost && (l.touched || l.moving) ? kTop : l.touched ? 4 : l.moving ? 3 : 0;
         const bool misses = l.bandwidth == kUnknown || l.bandwidth >= kMisses;
         for (unsigned c = 0; c < 2; ++c) {
             if (l.busy[c] < kBusy) continue;

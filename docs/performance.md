@@ -132,11 +132,48 @@ At 120 and 60 Hz "later than 1/120 s" says nothing (every frame is a whole refre
 figures to read. The window is never short of a picture at 120 or 60 Hz; at 165 Hz the program-moved one loses its periodic 18 to 30 ms gaps
 (about 3 % of pictures), the finger-dragged one almost nothing.
 
+## Round 70: a boost only while something moves
+
+Build 92 adds `baldur-cpu-boost=1` (sysctl `debug.baldur_cpu_boost`): while a finger is on the glass or pictures keep coming, both clusters are
+to take the highest level allowed and the memory its top rung, from the first picture after a pause on (the display driver tells the governor).
+Round 70 (image `meas92-lab`, lab 900) ran the set four times: as it is, with the boost, with the clocks held as in round 67, as it is again.
+Pictures a second, longest gap, pictures later than 1/120 s:
+
+| Animation | as it is | boost | clocks held | as it is again |
+|---|---|---|---|---|
+| window comes | 174, 7 ms, 0 | 169, 10 ms, 1 | 172, 6 ms, 0 | 173, 7 ms, 0 |
+| window grows | 83, 19 ms, 23 | 101, 18 ms, 21 | 110, 14 ms, 20 | 91, 16 ms, 26 |
+| window shrinks | 144, 17 ms, 7 | 138, 18 ms, 9 | 155, 13 ms, 5 | 131, 16 ms, 12 |
+| sheet comes | 166, 10 ms, 1 | 165, 11 ms, 3 | 169, 13 ms, 1 | 165, 10 ms, 2 |
+| sheet goes | 159, 12 ms, 4 | 160, 12 ms, 4 | 168, 12 ms, 1 | 159, 12 ms, 3 |
+| into the Dock | 113, 13 ms, 32 | 113, 15 ms, 30 | 116, 15 ms, 30 | 115, 15 ms, 30 |
+| out of the Dock | 129, 13 ms, 29 | 128, 18 ms, 30 | 129, 13 ms, 29 | 130, 14 ms, 28 |
+| Mission Control | 113, 54 ms, 14 | 119, 55 ms, 12 | 122, 54 ms, 10 | 113, 55 ms, 14 |
+| and back | 156, 17 ms, 8 | 154, 14 ms, 14 | 162, 14 ms, 6 | 155, 17 ms, 11 |
+| desktop shown | 140, 45 ms, 11 | 143, 29 ms, 10 | 150, 22 ms, 10 | 147, 28 ms, 14 |
+| windows back | 152, 20 ms, 9 | 142, 25 ms, 9 | 151, 21 ms, 9 | 144, 26 ms, 8 |
+| full screen | 101, 110 ms, 22 | 100, 79 ms, 34 | 117, 73 ms, 26 | 96, 109 ms, 31 |
+| window again | 140, 48 ms, 9 | 139, 73 ms, 14 | 154, 32 ms, 6 | 146, 37 ms, 18 |
+| text under a finger | 154, 135 ms, 2 | 166, 7 ms, 0 | 166, 7 ms, 0 | 166, 10 ms, 1 |
+| notifications | 96, 79 ms, 15 | 94, 79 ms, 15 | 93, 91 ms, 17 | 97, 85 ms, 15 |
+| and away | 160, 15 ms, 3 | 170, 6 ms, 0 | 168, 8 ms, 0 | 169, 7 ms, 0 |
+| Settings list, a finger | 162, 11 ms, 32 | 146, 18 ms, 58 | 143, 23 ms, 31 | 146, 18 ms, 50 |
+| Safari list, a finger | 55, 36 ms, 95 | 141, 18 ms, 68 | 140, 18 ms, 38 | 138, 24 ms, 65 |
+
+The boost column is within the noise of the two "as it is" columns everywhere. The two things that looked like gains of the boost (text
+under a finger losing its 135 ms first gap, "and away" its late pictures) are there in the fourth run as well: they are first-run effects,
+not clocks. The clocks held still take window grows, shrinks, full screen and window again a little higher, as in round 67. The kernel's own
+clock samples during the boost round show cluster 1 asked for level 20 of 26 under a finger, the ordinary "finger" floor (78 %), not the
+top: the boost did not raise the clocks in this round. Whether the switch took (the sysctl) or the path is wrong is checked next by hand.
+The drag was as before (165 Hz: 159.6 by the program, 164.9 by a finger; 120 Hz: 118.2 and 120.0; 60 Hz: 59.7 and 60.0).
+
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
   does in that frame (a `log show` of SkyLight around the gap, and the GPU submit sizes the Metal plug-in logs).
-- A clock boost at the start of an animation and under a finger (the small jitter and the lists' late frames respond to it, round 67).
+- The clock boost (build 92): round 70 showed no effect and the clock samples say it was not in force; check the switch by hand, then
+  measure again. What the clocks held gain over the ordinary policy is small (window grows, shrinks, full screen) and the lists' late
+  frames did not follow in round 70.
 - The periodic 18 to 30 ms gaps of the program-moved window, at the same moments in every run.
 
 ## Known shortcomings

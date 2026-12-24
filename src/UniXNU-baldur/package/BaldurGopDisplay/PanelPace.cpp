@@ -16,6 +16,7 @@
 #include "PanelPace.h"
 
 extern "C" bool baldur_touch_test(uint32_t x, uint32_t y, uint32_t toX, uint32_t toY, uint32_t ms) __attribute__((weak_import));
+extern "C" void baldur_cpu_moved(void) __attribute__((weak_import));     // BaldurCpuFreq: the first picture after a pause
 
 namespace {
 
@@ -82,11 +83,14 @@ void publish(void *, wait_result_t)
 
 // One caller at a time: PanelTurn.cpp's lock.
 static volatile uint32_t gCount;
+static uint64_t gLastShown;
 extern "C" uint32_t baldur_pace_count(void) { return __atomic_load_n(&gCount, __ATOMIC_RELAXED); }
 
 extern "C" void baldur_pace_picture(uint64_t swapped, uint64_t shown, bool apart)
 {
     (void)__atomic_add_fetch(&gCount, 1, __ATOMIC_RELAXED);
+    if (baldur_cpu_moved && shown > gLastShown && microseconds(shown - gLastShown) >= 100000) baldur_cpu_moved();   // an animation begins
+    gLastShown = shown;
     if (gWanted == ~0u) {
         uint32_t value = 0;
         (void)PE_parse_boot_argn("baldur-pace", &value, sizeof(value));

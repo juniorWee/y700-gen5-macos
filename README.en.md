@@ -107,8 +107,9 @@ really received and put on the panel, not an estimate.
 - The set again with the processor at its highest and the memory clock fixed (round 67): the window and sheet animations lose
   almost all late pictures, text under a finger has none, the lists' late frames drop to a third; but full screen's 115 ms, Mission
   Control's 54 ms and a notification's 85 ms do not move by a millisecond. Those are WindowServer's cost of composing that one frame,
-  not a clock ramp. Next: a short clock boost at the start of an animation and under a finger, and a look at what WindowServer draws
-  in that frame.
+  not a clock ramp. Round 70 tried a boost only under a finger and at the start of an animation (`baldur-cpu-boost=1`): no measurable
+  difference, and the kernel's clock samples show the boost was not in force that round (level 78 % under a finger, not the top); the switch
+  is checked by hand next, then measured again. Next after that: what WindowServer draws in full screen's long frame.
 - Against the Gen 4 port [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS): they report the same
   program-moved window at 120 Hz going from 43 to 109 FPS (mean). Ours, same test, is 159 at 165 Hz, 165 when a finger drags it. The
   panels run at different rates, so this is not yet the same test under the same conditions; round 69 ran the same

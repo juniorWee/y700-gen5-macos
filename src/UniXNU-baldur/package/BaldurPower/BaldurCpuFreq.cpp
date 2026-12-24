@@ -12,7 +12,9 @@
 // 3.9 GHz with the cores 90 % idle, and the resting chip had 60 C and more (log 49).
 // Boot arguments: baldur-cpu: 0 off, 1 only read, otherwise the ceiling in percent of the top level (default 100). baldur-cpu-load: 0 or absent
 // as before, 1 only counts, 2 on (needs baldur-cpuidle, which counts the idle time); sysctl debug.baldur_cpu_load changes it.
-// baldur-cpu-ab=<s>: on and off in turns, the GPU's iceland-gpu-burst-busy with it, each with a line about clocks, temperatures and the
+// baldur-cpu-boost=1 (sysctl debug.baldur_cpu_boost): while a finger is on the glass or pictures keep coming, both clusters take the highest level
+// the temperature allows and the memory its top rung, from the first picture on (the display driver's baldur_cpu_moved); an experiment after
+// round 67, where the clocks held high all the time took the small late pictures away. baldur-cpu-ab=<s>: on and off in turns, the GPU's iceland-gpu-burst-busy with it, each with a line about clocks, temperatures and the
 // battery's power.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -28,13 +30,14 @@ extern "C" int32_t iceland_soc_max_temp_deci(void);   // read by the GPU's clock
 extern "C" int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
 extern "C" void baldur_cpu_rest(bool on);              // the panel is off (true) or on
 extern "C" void baldur_cpu_touched(void);              // a finger after a pause (BaldurIdle)
+extern "C" void baldur_cpu_moved(void);                // the first picture after a pause (BaldurGopDisplay, PanelPace.cpp)
 extern "C" bool baldur_load_follows(void);             // for the GPU's clocks (adreno840): false in the "at the limit" turns of baldur-cpu-ab
 extern "C" bool baldur_idle_times(unsigned long long idle[8], unsigned long long *now, unsigned long long *touched) __attribute__((weak_import));   // BaldurIdle
 extern "C" unsigned baldur_idle_level(void) __attribute__((weak_import));
 extern "C" int baldur_idle_power(void) __attribute__((weak_import));
 extern "C" uint32_t baldur_pace_count(void) __attribute__((weak_import));   // BaldurGopDisplay: pictures shown so far
 extern "C" void baldur_memory_start(void);              // BaldurMemory.cpp
-extern "C" void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit, bool touched, bool moving, bool saving);
+extern "C" void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit, bool touched, bool moving, bool saving, bool boost);
 extern "C" volatile uint32_t iceland_pm_lpm;           // macOS's Low Power Mode (BaldurPlatform; else the GPU driver's stand-in, 0)
 extern "C" processor_t cpu_to_processor(int cpu);
 extern "C" processor_t thread_bind(processor_t processor);
@@ -175,6 +178,20 @@ unsigned measuredMHz(unsigned *cpu)   // of the CPU this runs on: a chain of dep
 
 volatile uint32_t gLoad;                                 // baldur-cpu-load
 uint32_t gLoadAb;
+volatile uint32_t gBoost;                                // baldur-cpu-boost
+volatile uint32_t gMoved;                                // counted up by baldur_cpu_moved
+struct sysctl_oid gBoostOid;
+
+int boostSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    int changed = 0;
+    uint32_t wanted = gBoost;
+    const int error = sysctl_io_number(request, wanted, sizeof wanted, &wanted, &changed);
+    if (error || !changed) return error;
+    if (wanted > 1) return EINVAL;
+    __atomic_store_n(&gBoost, wanted, __ATOMIC_RELAXED);
+    return 0;
+}
 
 int loadSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
 {
@@ -191,7 +208,8 @@ struct sysctl_oid gLoadOid;
 struct Load {
     baldur_load::Governor governor[2];
     unsigned long long idle[8], at, counted;             // of the last look; counted: when the pictures were
-    uint32_t pictures;
+    uint32_t pictures, movedSeen;                        // movedSeen: gMoved at the last look
+    unsigned long long movingUntil;                      // a first picture after a pause counts as moving until then
     bool known, moving, governed, fresh;                 // fresh: a finger within the last second
     uint32_t most[2];                                    // per mille of the busiest core of each cluster in that look
     // since the last report: weighted with the time of each look; temperatures and powers: how many there are, and their sums
@@ -222,12 +240,15 @@ struct Load {
             pictures = p;
             counted = t;
         }
+        if (const uint32_t m = __atomic_load_n(&gMoved, __ATOMIC_RELAXED); m != movedSeen) movedSeen = m, movingUntil = t + kSecond / 4;
+        if (t < movingUntil) moving = true;
         if (!usable) return false;
         span += passed;
         for (unsigned d = 0; d < 2; ++d) {
             levels[d] += passed * now[d];
             busy[d] += passed * most[d];
-            want[d] = governor[d].next(baldur_load::kShape[d], now[d], {top_[d], allow[d], most[d], lit, t - touched < kSecond, moving});
+            want[d] = governor[d].next(baldur_load::kShape[d], now[d], {top_[d], allow[d], most[d], lit, t - touched < kSecond, moving,
+                                                                       __atomic_load_n(&gBoost, __ATOMIC_RELAXED) != 0});
         }
         if (now[1] >= allow[1]) top += passed;
         return true;
@@ -356,7 +377,7 @@ void worker(void *, wait_result_t)
                 constexpr uint32_t kAll[2] = {1000, 1000};
                 const uint32_t mhz[2] = {baldur_load::kShape[0].mhz(set[0]), baldur_load::kShape[1].mhz(set[1])};
                 baldur_memory_look(mhz, seen ? gLoads.most : kAll, !rest, seen && gLoads.fresh, seen && gLoads.moving,
-                                   __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) || now[1] < top[1] / 2);
+                                   __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) || now[1] < top[1] / 2, __atomic_load_n(&gBoost, __ATOMIC_RELAXED) != 0);
             }
             if (seen && gLoads.governed) want[0] = wanted[0], want[1] = wanted[1];
             else if (load && gLoads.known && gLoads.governed)                       // too soon after the last look: as it is, but never above what is allowed
@@ -419,6 +440,12 @@ void baldur_cpu_touched(void)
     if (__atomic_load_n(&gLoad, __ATOMIC_RELAXED) == 2) (void)thread_wakeup(event_t(&gRest));
 }
 
+void baldur_cpu_moved(void)
+{
+    (void)__atomic_add_fetch(&gMoved, 1, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&gLoad, __ATOMIC_RELAXED) == 2 && __atomic_load_n(&gBoost, __ATOMIC_RELAXED)) (void)thread_wakeup(event_t(&gRest));
+}
+
 bool baldur_load_follows(void) { return !gLoadAb || gLoads.governed; }
 
 void baldur_cpufreq_start(void)
@@ -429,6 +456,17 @@ void baldur_cpufreq_start(void)
     uint32_t load = 0;
     (void)PE_parse_boot_argn("baldur-cpu-load", &load, sizeof(load));
     (void)PE_parse_boot_argn("baldur-cpu-ab", &gLoadAb, sizeof(gLoadAb));
+    uint32_t boost = 0;
+    (void)PE_parse_boot_argn("baldur-cpu-boost", &boost, sizeof(boost));
+    gBoost = boost ? 1 : 0;
+    gBoostOid.oid_parent = &sysctl__debug_children;
+    gBoostOid.oid_number = OID_AUTO;
+    gBoostOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2;
+    gBoostOid.oid_name = "baldur_cpu_boost";
+    gBoostOid.oid_handler = boostSysctl;
+    gBoostOid.oid_fmt = "IU";
+    gBoostOid.oid_descr = "BaldurCpuFreq: 1 the highest clocks allowed while a finger or pictures are there";
+    sysctl_register_oid(&gBoostOid);
     gLoad = load > 2 ? 2 : load;
     if (gLoadAb && gLoadAb < 10) gLoadAb = 10;
     gLoadOid.oid_parent = &sysctl__debug_children;

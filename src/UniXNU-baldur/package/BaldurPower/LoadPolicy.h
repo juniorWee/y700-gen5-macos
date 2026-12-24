@@ -23,11 +23,13 @@ struct Look {
     uint32_t top, limit;                // the highest level, and the one temperature, battery and Low Power Mode allow
     uint32_t busy;                      // per mille of the last look, of the cluster's busiest core
     bool lit, touched, moving;          // the panel; a finger within the last second; pictures keep coming
+    bool boost = false;                 // baldur-cpu-boost: a finger or pictures take the highest level allowed, at once
 };
 
 // The level that is kept however little there is to do.
 inline uint32_t least(const Look &l)
 {
+    if (l.boost && l.lit && (l.touched || l.moving)) return l.limit ? l.limit : 1;
     const uint32_t percent = !l.lit ? 20 : l.touched ? 78 : l.moving ? 58 : 30, level = l.top * percent / 100;
     return level ? level : 1;
 }

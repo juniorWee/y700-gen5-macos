@@ -66,5 +66,19 @@ int main()
                     CHECK(level >= 1 && level <= (limit ? limit : 1));
                 }
             }
+    // the boost: a finger or pictures take the limit at once, nothing else changes
+    {
+        Life c{1, 26, 5, {}};
+        Look l{26, 20, 100, true, true, false, true};
+        CHECK(c.governor.next(kShape[1], c.level, l) == 20);
+        l.touched = false, l.moving = true;
+        CHECK(c.governor.next(kShape[1], 20, l) == 20);
+        l.moving = false;
+        for (int n = 0; n < 7; ++n) c.level = c.governor.next(kShape[1], c.level, l);
+        CHECK(c.level < 20);                 // back down once nothing moves
+        l.lit = false, l.touched = true;
+        for (int n = 0; n < 7; ++n) c.level = c.governor.next(kShape[1], c.level, l);
+        CHECK(c.level <= 26 * 20 / 100 + 1);   // the panel off: no boost
+    }
     std::puts("ok");
 }

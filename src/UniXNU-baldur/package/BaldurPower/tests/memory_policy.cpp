@@ -9,9 +9,21 @@ using namespace baldur_memory;
 #define CHECK(x) do { if (!(x)) { std::printf("line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
 static uint32_t settle(Look l) { Governor g; for (int i = 0; i < 20; ++i) g.next(l); return g.rung(); }
+static void boostChecks()
+{
+    Look l{{800, 1000}, {100, 100}, 300, true, true, false, false, true};
+    CHECK(settle(l) == kTop);                                   // a finger with the boost: the top rung
+    l.touched = false, l.moving = true;
+    CHECK(settle(l) == kTop);
+    l.moving = false;
+    CHECK(settle(l) < kTop);                                    // nothing moves: as before
+    l.boost = false, l.touched = true;
+    CHECK(settle(l) == 4);                                      // without the boost: as before
+}
 
 int main()
 {
+    boostChecks();
     for (uint32_t r = 1; r <= kTop; ++r) CHECK(kRungs[r].memory > kRungs[r - 1].memory && kRungs[r].cache >= kRungs[r - 1].cache);
     // the device tree's own pairs
     CHECK(rungAt(kBig, 614) == 1 && rungAt(kBig, 615) == 2 && rungAt(kBig, 4366) == kTop && rungAt(kSmall, 3628) == 6 && rungAt(kSmall, 340) == 1);
