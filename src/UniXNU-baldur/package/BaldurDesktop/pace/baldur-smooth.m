@@ -190,7 +190,7 @@ static PaceSum movement(const char *what)
         uint32_t length = 0;
         const uint64_t begins = pace_longest(&list, start, start + 2000000, &length);
         pace_gaps(&list, start, start + 2000000, 25000);
-        if (gpu_times("    graphics calls: ", start * 1000, (start + 2000000) * 1000, 3000))
+        if (gpu_times("    graphics calls: ", start * 1000, (start + 2000000) * 1000, 300))
             (void)gpu_times("    graphics calls in the longest gap: ", begins * 1000, (begins + length) * 1000, 500);
     }
     if (list.lost) printf("%-22s %llu pictures were not read in time\n", "", list.lost), list.lost = 0;
@@ -397,6 +397,7 @@ static CGRect largestWindow(NSString *owner)
             if (before.x == after.x && before.y == after.y) puts("    the window did not move");
             if (!way) printf("    %u steps of the program, %.1f a second\n", self.steps, self.steps * 1e6 / (now() - self.began));
             pace_gaps(&list, start, end, 13000);
+            (void)gpu_times("    graphics calls: ", start * 1000, end * 1000, 300);   // the driver's record of the span: who called what, for how long
             if (list.lost) printf("%-22s %llu pictures were not read in time\n", "", list.lost), list.lost = 0;
             if (i) pace_add(way ? &finger : &by, s);
             fflush(stdout);

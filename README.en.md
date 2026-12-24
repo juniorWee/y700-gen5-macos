@@ -113,11 +113,16 @@ really received and put on the panel, not an estimate.
   the long gaps are not the clocks, and the boost stays off. Next: what WindowServer draws in full screen's long frame.
 - A Safari-sized window (1400 x 900 points) drops frames while dragged, on the tablet alone (rounds 71 and 72): 87 pictures a second
   moved by the program, 68 by a finger, 10.7 ms from WindowServer's swap to the panel against 3.2 ms for the small window, with the GPU at
-  its top clock. The composition grows with the window's area, about 1 ms a million pixels, far below what the GPU can fill: the Metal
-  plug-in's per-draw cost is the suspect (the upstream patch series advertises a "per-draw CPU reduction", to be rebased on). With a 4K
-  monitor attached the small window's finger drag falls from 165 to 139 a second and the large one does not change; on the monitor itself the
-  window moves at the monitor's 60 Hz and loses a picture now and then (longest gap 30 ms): the copy of a 4K picture takes 6 to 10 ms on
-  average there, 22 ms at most, and is to be split across threads next.
+  its top clock. Rounds 74 to 80 took that frame apart: the frosted glass of the test window costs 5 ms of GPU a picture (the same window
+  opaque: 5.0 ms from the swap to the panel), the Metal plug-in's commit 0.27 ms, the kernel's cache maintenance a few milliseconds a
+  second, the GMEM planner override nothing; WindowServer itself runs at 11 % of a processor and waits. Its main thread sat 26 % of
+  its time inside our display driver's swap call, where the processors turned the picture for the upright panel; with the GPU turning it
+  behind WindowServer's own work (`baldur-gpu-turn=2`, in the everyday image from day104) every picture reaches the panel 1 ms sooner,
+  fewer are late and the kernel's share of a processor while anything moves falls from 37 to 8 %. The large window's rate itself, 89 a
+  second, has not moved yet: the rest is Core Animation's own render of the layer tree, 3.4 ms a picture on that thread, under study.
+  With a 4K monitor attached the small window's finger drag falls from 165 to 139 a second and the large one does not change; on the
+  monitor itself the window moves at the monitor's 60 Hz and loses a picture now and then: the copy of a 4K picture takes 3 to 5 ms on
+  four threads as on one (bound by the memory path), and a path without any copy is the next piece of work there.
 - Against the Gen 4 port [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS): they report the same
   program-moved window at 120 Hz going from 43 to 109 FPS (mean). Ours, same test, is 159 at 165 Hz, 165 when a finger drags it. The
   panels run at different rates, so this is not yet the same test under the same conditions; round 69 ran the same

@@ -2,6 +2,8 @@
 // Is it the graphics driver that keeps a picture waiting? Its own record of every call (package/adreno840/GpuCalls.h, baldur-gpu-calls=1), added up
 // for one movement and for its longest gap. Plain C: tests/gpu_times.c.
 #pragma once
+#include <errno.h>
+#include <string.h>
 #include <libproc.h>
 #include <mach/mach_time.h>
 #include <stdio.h>
@@ -55,17 +57,18 @@ static inline void gpu_times_print(const char *what, const GpuTimesRow *rows, un
         if (r->kib) printf(", %.1f MB", r->kib / 1024.0);
     }
     if (shown) printf("\n");
+    else printf("%snone of %u kinds reached %u us\n", what, used, least);
 }
 
 // Everything between two times. False: the kernel keeps no record.
 static inline bool gpu_times(const char *what, uint64_t from, uint64_t to, uint32_t least)
 {
-    static GpuCall calls[65536];
+    static GpuCall calls[GpuCallsKept];       // the whole record: a busy two seconds hold more than 65536 calls, and the kernel refuses a span that does not fit
     mach_timebase_info_data_t base;
     size_t bytes = sizeof calls;
     mach_timebase_info(&base);
     uint64_t span[2] = {from * base.denom / base.numer, to * base.denom / base.numer};
-    if (sysctlbyname("debug.baldur_gpu_calls", calls, &bytes, span, sizeof span)) return false;
+    if (sysctlbyname("debug.baldur_gpu_calls", calls, &bytes, span, sizeof span)) return printf("%snot read: %s\n", what, strerror(errno)), false;
     static GpuTimesRow rows[GpuTimesRows];
     gpu_times_print(what, rows, gpu_times_add(calls, bytes / sizeof calls[0], from, to, base, rows), least);
     return true;

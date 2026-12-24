@@ -121,3 +121,19 @@ MiaM1ku's `DpPort.h` for this tablet also names the WCD939x. The device tree and
 - At 4K60 the copy moves 2 GB/s with the CPU.
 - The external display borrows a function of Apple's at a fixed address (`hotPlug_notify`, 26C5035r only). Its first instruction is checked first.
 - Whether the tablet gives 5 V to an adapter without its own power under macOS.
+
+## The copy, measured (rounds 72 and 74)
+
+Every picture for the monitor is copied by the CPU from WindowServer's buffer into the fixed frames the controller scans (33 MB at 4K).
+Build 98 times the copy apart from the wait for the GPU; build 99 splits it across four threads (`debug.baldur_dp_copy_threads`, boot
+`baldur-dp-copy-threads`, default 4). Round 74, the real monitor on the long edge: the copy itself 2.9 to 3.7 ms a picture at rest and
+3.6 to 4.6 ms during animations, against 3 to 4 and 6 to 10 ms on one thread in round 72. The threads buy little: the copy is bound by
+the memory path. At 60 pictures a second that is 2 GB/s of traffic and about 3 ms of a core each picture, a share of the heat the owner
+feels with the monitor attached. The way out is no copy: the controller scanning a buffer WindowServer draws into (the monitor needs no
+turn, unlike the panel), as Apple's own displays work and as chenyuhao0628's "DPU zero-copy flip proof" does on the Gen 4
+(docs/community.md). That is the next piece of work on this path.
+
+The panel path's register dump (`choose(tell)`, build 97) is written at the engine's start, and the kernel's message buffer holds 1 MiB
+(the kernel's cap), about 13 minutes of macOS: by the end of a lab round it is gone. From round 76 the lab saves the buffer at 150 s
+(`dmesg.txt.gz`), with the monitor's attach and the dump still in it, when the monitor is attached before the test starts.
+

@@ -33,7 +33,9 @@
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
+#include <pexpert/pexpert.h>
 #include <ptrauth.h>
+#include <sys/sysctl.h>
 
 #define say(format, ...) IOLog("BALDUR Dp: display: " format "\n", ##__VA_ARGS__)
 
@@ -140,6 +142,55 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
     uint32_t remap;
     IOService *monitor;                                             // the IODisplay below this one, with the EDID
 
+    // ---- the plain copy split across threads: the copy thread takes band 0, the helpers 1 to 3; debug.baldur_dp_copy_threads says how many
+    struct Band { uint8_t *to; const uint8_t *from; uint64_t toStride, fromStride, bytes; uint32_t y0, y1; };
+    struct Helper { BaldurDpDisplay *self; unsigned index; };
+    IOLock *bandLock;
+    Band band[4];
+    Helper helper[3];
+    uint32_t bandGen, bandDone, bandHelpers;                        // the job the helpers are given; how many finished it; helpers running
+    static void helperThread(void *context, wait_result_t)
+    {
+        Helper *h = static_cast<Helper *>(context);
+        BaldurDpDisplay *self = h->self;
+        uint32_t seen = 0;
+        for (;;) {
+            IOLockLock(self->bandLock);
+            while (self->bandGen == seen) IOLockSleep(self->bandLock, &self->bandGen, THREAD_UNINT);
+            seen = self->bandGen;
+            const Band b = self->band[h->index + 1];
+            IOLockUnlock(self->bandLock);
+            for (uint32_t y = b.y0; y < b.y1 && self->plugged; ++y) memcpy(b.to + y * b.toStride, b.from + y * b.fromStride, b.bytes);
+            IOLockLock(self->bandLock);
+            ++self->bandDone;
+            IOLockWakeup(self->bandLock, &self->bandDone, false);
+            IOLockUnlock(self->bandLock);
+        }
+    }
+    void copyRows(uint8_t *to, const uint8_t *from, uint64_t toStride, uint64_t fromStride, uint64_t bytes, uint32_t height)
+    {
+        uint32_t threads = __atomic_load_n(&gCopyThreads, __ATOMIC_RELAXED);
+        if (threads > bandHelpers + 1) threads = bandHelpers + 1;
+        if (threads <= 1 || height < 64 || !bandLock) {
+            for (uint32_t y = 0; y < height && plugged; ++y) memcpy(to + y * toStride, from + y * fromStride, bytes);
+            return;
+        }
+        const uint32_t rows = (height + threads - 1) / threads;
+        IOLockLock(bandLock);
+        for (unsigned i = 0; i < 4; ++i) {
+            const uint32_t y0 = i < threads ? i * rows : 0, y1 = i < threads ? (y0 + rows < height ? y0 + rows : height) : 0;
+            band[i] = {to, from, toStride, fromStride, bytes, y0, y1};
+        }
+        bandDone = 0;
+        ++bandGen;
+        IOLockWakeup(bandLock, &bandGen, false);
+        IOLockUnlock(bandLock);
+        for (uint32_t y = band[0].y0; y < band[0].y1 && plugged; ++y) memcpy(to + y * toStride, from + y * fromStride, bytes);
+        IOLockLock(bandLock);
+        while (bandDone < bandHelpers) IOLockSleep(bandLock, &bandDone, THREAD_UNINT);
+        IOLockUnlock(bandLock);
+    }
+
     IOLock *lock;                                                   // the job
     Job job;
     bool waiting, copying, held, drawing;                           // a job waits; the thread has one; no drawing now (a new mode); it draws
@@ -164,6 +215,17 @@ public:
         thread_t thread = nullptr;
         if (!lock || kernel_thread_start(copyThread, this, &thread) != KERN_SUCCESS) return false;
         thread_deallocate(thread);
+        bandLock = IOLockAlloc();
+        for (unsigned i = 0; bandLock && i < 3; ++i) {
+            helper[i] = {this, i};
+            thread_t t = nullptr;
+            if (kernel_thread_start(helperThread, &helper[i], &t) != KERN_SUCCESS) break;
+            thread_deallocate(t);
+            ++bandHelpers;
+        }
+        copyThreadsSysctl();
+        say("the copy is split across %u threads (debug.baldur_dp_copy_threads)", __atomic_load_n(&gCopyThreads, __ATOMIC_RELAXED) < bandHelpers + 1 ?
+            __atomic_load_n(&gCopyThreads, __ATOMIC_RELAXED) : bandHelpers + 1);
         return true;
     }
     void free() override {native_legacy_parent_free(this);}
@@ -415,6 +477,37 @@ public:
         return false;
     }
 
+    // ---- how many threads copy (1 to 4) ------------------------------------------------------------------------------------------------------
+    static inline volatile uint32_t gCopyThreads = 4;
+    static inline struct sysctl_oid gCopyOid = {};
+    static inline bool gCopyRegistered = false;
+    static int copySysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+    {
+        int changed = 0;
+        uint32_t wanted = gCopyThreads;
+        const int error = sysctl_io_number(request, wanted, sizeof wanted, &wanted, &changed);
+        if (error || !changed) return error;
+        if (wanted < 1 || wanted > 4) return EINVAL;
+        __atomic_store_n(&gCopyThreads, wanted, __ATOMIC_RELAXED);
+        return 0;
+    }
+    static void copyThreadsSysctl()
+    {
+        if (gCopyRegistered) return;
+        gCopyRegistered = true;
+        uint32_t n = 0;
+        if (PE_parse_boot_argn("baldur-dp-copy-threads", &n, sizeof n) && n >= 1 && n <= 4) gCopyThreads = n;
+        gCopyOid.oid_parent = &sysctl__debug_children;
+        gCopyOid.oid_number = OID_AUTO;
+        gCopyOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2;
+        gCopyOid.oid_name = "baldur_dp_copy_threads";
+        gCopyOid.oid_handler = copySysctl;
+        gCopyOid.oid_fmt = "IU";
+        gCopyOid.oid_descr = "BaldurDp: how many threads copy a picture for the monitor, 1 to 4";
+        gCopyOid.oid_version = SYSCTL_OID_VERSION;                  // without it the kernel drops the entry
+        sysctl_register_oid(&gCopyOid);
+    }
+
     // ---- the copy thread -----------------------------------------------------------------------------------------------------------------
 
     static void copyThread(void *context, wait_result_t)
@@ -569,8 +662,7 @@ public:
             for (uint64_t at = 0; at < used; at += 1u << 30) flush_dcache64(addr64_t(from + at), unsigned(used - at < 1u << 30 ? used - at : 1u << 30), false);
             const bool whole = !j.half && !j.source[0] && !j.source[1] && !j.target[0] && !j.target[1] && j.source[2] == j.width && j.source[3] == j.height &&
                                j.target[2] == j.width && j.target[3] == j.height;
-            if (whole)
-                for (uint32_t y = 0; y < j.height && plugged; ++y) memcpy(frame + y * stride, from + y * j.stride, stride);
+            if (whole) copyRows(frame, from, stride, j.stride, stride, j.height);
             else if (!j.half && fits(j, frame, stride, from)) {
             } else {
                 const uint8_t *table = j.half ? halfTable() : nullptr;

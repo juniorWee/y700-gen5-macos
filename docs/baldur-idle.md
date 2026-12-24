@@ -101,3 +101,34 @@ second from the busiest core of each cluster, with the idle times this package c
 | `iceland-gpu-burst-busy=<percent>` | the GPU does the same: moving pictures raise its clock only when it is that busy, or after a finger |
 
 Not measured on the tablet yet.
+
+## Heat: what the idle desktop takes
+
+The owner finds the tablet warm (2026-12-24). Round 70's idle desktop (lab 900's quiet minutes) took 5.9 W with the clusters held at level 15 of 27 by the
+"pictures coming" floor (58 %): something repainted at about 16 pictures a second. Lab mode 1750 (`heat96-lab`, build 96) measures the idle desktop in
+five stretches of 300 s: as it is, lower floors (`debug.baldur_cpu_floors=1`), hardly any (2), lower floors at 60 Hz, as it is at 60 Hz; with
+`baldur-cpuidle=2 baldur-cpuidle-ab=150` the retention state alternates inside each stretch. The power is the battery driver's draw figure
+(`baldur_battery_draw`, read every 5 s, averaged over each Load line); the tablet hangs on the USB cable throughout.
+
+Round 73 (first run) is only half usable: macOS put the panel to sleep after a few minutes, so most stretches were measured dark, and the
+Load line slows from every 60 s to every 600 s after its 15th line. Round 75 (`heat102-lab`, build 102: `caffeinate` keeps the panel lit,
+the Load line stays at one a minute for 40 minutes) measured all five stretches lit, nothing moving (pictures in 0 to 3 % of the looks),
+the battery full on the cable, the chip at 40 to 45 C:
+
+| stretch | clock levels (of 27 / 26) | draw |
+|---|---|---|
+| as it is, 165 Hz | 8.3 to 9.0 / 7.0 to 7.4 | 3.9 to 4.1 W |
+| lower floors, 165 Hz | 4.4 to 10.1 / 3.0 to 6.0 | 3.8 to 5.0 W |
+| hardly any floor, 165 Hz | 1.3 to 4.3 / 1.0 to 2.9 | 3.85 to 3.9 W |
+| lower floors, 60 Hz | 3.0 to 5.7 / 1.8 to 3.8 | 4.2 to 4.75 W |
+| as it is, 60 Hz | 6.5 to 8.2 / 4.8 to 7.0 | 4.5 to 4.7 W |
+
+- With nothing moving the ordinary policy already sits at level 8 to 9 of 27: the floors are not what heats the tablet at rest. Taking them
+  away changes the draw by less than the noise (0.2 W between lines of the same stretch); the floors stay as they are.
+- 60 Hz costs more than 165 Hz at rest, 4.5 against 3.9 W: the panel's 60 Hz mode is no saving on this tablet (the controller or the
+  panel's own driver draws more in it). A lower refresh rate is not a lever against the heat.
+- Retention (level 2) ran through both rounds without a refusal: 69 to 80 % of the idle time retained, wake-ups 2200 to 3200 a second;
+  level 1 against level 2 is inside the noise once the start is over (3.88 against 3.80 W).
+- The 5.9 W of round 70 against 3.9 W here: the difference is what moves on the desktop (repaints, the clocks they pull up, the GPU).
+  The heat in use is composition and the picture path, not the idle policy; the window-drag work in performance.md is the lever.
+

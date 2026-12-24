@@ -213,15 +213,147 @@ gap 30 ms: one picture now and then is lost, which is the drop the owner sees th
 during the drags, the longest 22 ms, up to 21 of 300 pictures longer than the 16.7 ms refresh. That time includes the wait for the GPU to
 finish the picture; build 98 times the copy alone. If the copy is most of it, it is split across threads next.
 
+## Round 74: what the frosted glass costs, and the monitor's copy on four threads
+
+Round 74 (image `meas100-lab`, kernel 99, 2026-12-24 16:41) dragged the Safari-sized window (1400 x 900 points) three ways on the tablet
+alone: as it is (a frosted-glass NSVisualEffectView, as Safari's toolbar), as an opaque view with the window's shadow, and opaque without
+the shadow (`baldur-smooth --drag 2 --wide 1 --plain 1|2`).
+
+| Window | moved by | pictures a second | later than 1/60 s | from the swap to the panel |
+|---|---|---|---|---|
+| frosted glass | the program | 82 | 32 to 37 of 245 | 10.3 to 10.5 ms |
+| frosted glass | a finger | 68 | 95 to 105 of 270 | 11.2 to 11.3 ms |
+| opaque, with shadow | the program | 90 | 24 of 262 | 5.0 ms |
+| opaque, with shadow | a finger | 78 | 110 to 118 of 310 | 5.2 to 5.3 ms |
+| opaque, no shadow | the program | 90 | 23 to 24 of 263 | 4.0 to 4.3 ms |
+| opaque, no shadow | a finger | 79 | 113 to 115 of 315 | 4.5 ms |
+| 580 x 250 points, as it is | the program | 160 | 2 to 4 of 640 | 3.3 to 3.4 ms |
+
+- The frosted glass doubles the composition: 10.3 ms from the swap to the panel against 5.0 ms for the same window opaque. The blur is
+  drawn again for every picture while the window moves (the glass samples what lies behind it). The shadow costs about 0.8 ms more.
+- The opaque window still takes 5.0 ms against 3.3 ms for the small one, and reaches 90 pictures a second, not 165: a frame of about
+  11 ms, of which 5 ms lie after the swap. The 6 ms before the swap (3 ms for the small window) are the lead: the Metal plug-in's
+  processor time per commit (its own `nmv2-commit-time` line) and the kernel's cache maintenance of the surfaces each submission imports
+  (`NativeAdrenoMemory::publishForDevice`: `dc cvac` over the window's pages, 20 MB for this window; the GPU rows of the boot log,
+  `log-gpu=1`, count the KiB per phase). Round 76 measures both.
+- The per-draw patch of mzakamin-hub's newer series (0200, docs/community.md) does not apply to the series in use: 6 of its 13 hunks
+  build on patches 0129 to 0199, and that whole series drew the green block of round 60. It waits.
+
+The real 4K monitor hung on the long edge from 76 s to 809 s. The copy of build 99, split across four threads: 2.9 to 3.7 ms per 4K
+picture at rest ("made in" 3.2 to 3.8 ms), 3.6 to 4.6 ms during the animations (5.3 to 7.0 ms, the longest 25 to 33 ms, 3 to 14 of 300
+pictures later than a refresh), against round 72's single thread (3 to 4 ms at rest, 6 to 10 ms during drags). A small gain in the busy
+minutes, none at rest: the copy is bound by the memory path, not by the cores. At 60 pictures a second it moves 2 GB/s and takes about
+3 ms of a core per picture; the way out is no copy at all (the controller scanning WindowServer's own buffer; docs/baldur-dp.md). The
+drags on the monitor did not run: the lab waits for the second screen after the animations, and the monitor had been unplugged by then
+for the unattended run. The panel path's register dump (the corner block, docs/baldur-dp.md) was lost with the kernel log's first 86 s:
+the buffer holds 1 MiB (the kernel's cap), 13 minutes of macOS; from round 76 the lab saves it at 150 s.
+
+## Round 76: not the plug-in's commit, not the cache maintenance
+
+Round 76 (image `meas103-lab`, kernel 102, boot word `log-gpu=1` for the GPU rows of the boot log, 2026-12-24 17:44) measured the two
+suspects of round 74 while the Safari-sized window moved, and cleared both:
+
+- The Metal plug-in's processor time per commit (its own `nmv2-commit-time` line): 268 us on average over 9,700 commits, the longest
+  11.5 ms, 10 commits over 2 ms. Not the 6 ms.
+- The kernel's cache maintenance of imported surfaces (the `[maint]` row): 614,000 cleans before submissions in the 15 minutes, 19.7 GB in
+  all, 33 MB/s in the busiest stretches; 283 invalidations after completions, 875 MB. A few milliseconds a second. Not the 6 ms either.
+  (The driver skips the clean of a surface the processor has not touched since the last one, `gpu-impw-seed-skip=2`.)
+- The GPU (the `[gpu] live` line every 6 s): 35 to 57 % busy at 900 to 1200 MHz while the frosted-glass window moved, 13 to 29 % for
+  the opaque one: about 5 ms of GPU a picture for the glass, 2 to 3 ms for the opaque window. The GPU is never full, and the opaque
+  window reaches the same 90 pictures a second with half the GPU work.
+
+So the limit is before the swap and not in our code paths: WindowServer's own work per frame, or its pacing (the pictures come 1, 2 or
+3 refreshes apart: 211 gaps under 8.3 ms, 181 near 12 ms, 116 near 18 ms for the program-moved window). Round 78 samples
+WindowServer's threads during the drag (`sample WindowServer 3`) and its processor share, and reads the record of the driver's calls
+(its sysctl refused the tool in rounds 74 and 76; the tool now says why).
+
+## Round 77: the GMEM planner override, no
+
+Round 77 (`meas103f-lab`: round 76's image plus the boot word `nm-fbf-gmem=1`, our plug-in patch 0128, which lets WindowServer's
+framebuffer-fetch passes stay in GMEM instead of system memory) changed nothing for the frosted glass (88.9 pictures a second, 10.4 ms
+from the swap to the panel, against 88.0 and 10.9) and cost the opaque window a little (6.6 ms against 5.0; the finger's 76 against
+80 pictures a second). The GPU's busy share stayed where it was. The word stays off.
+
+## Round 78: where WindowServer waits
+
+Round 78 (`meas104-lab`: round 76's image plus a sample of WindowServer's threads while the Safari-sized window moves, `sample
+WindowServer 3`, and `top`) found WindowServer at 11 % of a processor during the drag (kernel_task 37 %, the test program 4 %): it is
+not short of processor time, it waits. Where (160 samples a thread):
+
+- The main thread: 124 of 160 inside `CGXUpdateDisplay`. Of those, 54 render the layer tree on the processor (Core Animation's own
+  `CA::OGL::render_layers`, 20 deep in the window's layers; 11 waiting for the plug-in's submit), and **41 blocked in our display driver's
+  `IOMobileFramebufferSwapEnd`** (`present_update` -> `swap_end` -> `kern_SwapEnd`): 26 % of the thread's time inside one call.
+- The display thread (`coreanimation.display.primary`): 64 of 160 blocked on a mutex inside the vsync callback, which the main thread
+  holds while it sits in that same swap call. The frame clock waits for the swap.
+- The render server thread: 92 of 160 waiting for fences (`CA::Render::Fence::resolve_batches`); the plug-in's completion thread 45 of
+  160 inside the kernel's fence wait.
+
+The swap call is ours (`package/BaldurGopDisplay`): on the panel the picture has to be turned (the desktop is landscape, the panel
+upright), and the turn, 1.8 to 4.5 ms of processor time a picture, runs inside the display's work loop, on WindowServer's own thread in
+the middle of `SwapEnd`, after the wait for the GPU's fence (6,428 of the 8,192 swaps of this round waited for one). PanelTurn.cpp says as
+much, and both ways out exist and are off: `baldur-turn-async=1` (a thread of its own turns the picture) and `baldur-gpu-turn=2` (the
+GPU turns it, queued right behind the work that draws it, nobody waits). They were measured on small animations once and changed
+nothing there; the Safari-sized window is where they should tell. Rounds 79 and 80 run the two.
+
+## Rounds 79 and 80: the turn off WindowServer's thread
+
+Round 79 (`meas105g-lab`: `baldur-gpu-turn=2`, the GPU turns the picture right behind WindowServer's own work) and round 80
+(`meas105a-lab`: `baldur-turn-async=1`, a thread of its own turns it), against round 76 (the processors turn it inside the swap call):
+
+| | pictures a second, Safari-sized window (glass / opaque / small) | from the swap to the panel | pictures later than a refresh (the turn's own count) | kernel_task during the drag |
+|---|---|---|---|---|
+| as it is (76, 78) | 88 / 89 / 160 | 10.9 / 5.0 / 3.4 ms | 11.6 %, 19.5 % | 37 % |
+| the GPU turns (79) | 89 / 89 / 160 | 9.5 / 4.0 / 2.5 ms | 10.9 % | 7.7 % |
+| a thread turns (80) | 89 / 89 / 160 | 11.0 / 5.1 / 3.4 ms | 15.5 % | 32 % |
+
+- The GPU turn takes the swap call off WindowServer's main thread entirely (no `kern_SwapEnd` left in its sample), shortens every
+  picture's way to the panel by about 1 ms, and takes 30 % of a processor out of the kernel while anything moves: 1.6 to 2 ms of
+  processor time a picture at up to 165 pictures a second, now 1 ms of GPU time a picture (`BALDUR Turn: ... GPU 11821, drawing 965 us`).
+  Fewer pictures late than before. It goes into the everyday image (day104); the old measurement (tests 36 to 40, 8 % late instead of
+  5 %) was on small animations with the GPU waiting in line, and it no longer holds.
+- The thread turn keeps the fence wait in the swap call (35 of 165 samples) and gains nothing.
+- The pictures a second of the large window did not move: 89 with either. So the swap call was not the limit of the rate, only of the
+  latency. WindowServer's main thread is busiest in Core Animation's own render of the layer tree (41 of 137 samples, about 3.4 ms a
+  picture) and still idle a quarter of the time; the pictures come 1, 2 or 3 refreshes apart. Round 81 samples the opaque and the small
+  window too, to see what in that work grows with the window.
+
+## Round 81: what WindowServer's thread does for a large window
+
+Round 81 (`meas106-lab`: the GPU turn in force, and WindowServer sampled during the frosted-glass, the opaque and the small window's
+drags) shows the main thread without the swap call now (6 of 168 samples, was 41), the display thread free (137 of 168 in its run loop,
+was 64 blocked on the vsync mutex) and the render server idle (105 of 168 in mach_msg, was 92 waiting for fences). What is left on the
+main thread, a picture of the Safari-sized window (11 ms at 89 a second):
+
+| | glass | opaque | small window |
+|---|---|---|---|
+| Core Animation's own render of the layer tree, on the processor (`CA::OGL::render`, a recursion 20 layers deep, all inside QuartzCore) | 2.5 ms | 2.2 ms | 0.6 ms |
+| the Metal plug-in's commit (`batch_commit_impl` emitting the command stream: the per-draw cost) | 1.0 ms | 1.0 ms | 0.4 ms |
+| the rest of `UpdateDisplays` (window list, Core Animation prepare, finalize) | 1.3 ms | 1.6 ms | 1.5 ms |
+| idle | a quarter of the time | a third | a fifth |
+
+About 5 ms of processor time a picture for the large window, at a refresh of 6.06 ms: one hiccup and the picture slips to the next
+refresh, which is what the gap histogram shows (233 gaps under 8 ms, 238 near 12 ms, 26 near 18 ms). The clusters ran at their middle
+levels meanwhile (the kernel's load line: levels 17 of 27 and 15 of 26 on average over the minute); `baldur-cpu-boost=1` (round 70 and 72:
+no gain on the small animations, which were never short of processor time) has not been tried on the large window. Round 82 drags it
+with the boost on and off in one run. The GPU during the glass drag: 56 to 58 % busy at 902 to 1200 MHz (5 ms a picture of blur); during
+the opaque drag 48 % busy at 342 MHz, the lowest level, where the same work would take a third of the time at the top level: the GPU's
+clock governor is the other half of the opaque window's 5 ms.
+
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
   does in that frame (a `log show` of SkyLight around the gap, and the GPU submit sizes the Metal plug-in logs).
-- The clock boost (build 92): no gain in round 72 either, with the switch in force; it stays off.
-- The monitor's copy thread: split the 4K copy across threads if build 98 shows the copy is most of the 6 to 10 ms (round 74).
-- The large window's composition (1 ms a million pixels): the frosted-glass test window blurs the desktop behind it anew for every picture,
-  which a Safari window does not; round 74 drags an opaque window as well (`baldur-smooth --plain`). What the clocks held gain over the ordinary policy is small (window grows, shrinks, full screen) and the lists' late
-  frames did not follow in round 70.
+- The clock boost (build 92): no gain on the small animations in round 72, with the switch in force; it stays off there. Tried on the
+  large window, where the processor time is the limit, in round 82.
+- The monitor's copy thread: four threads bought little (round 74); the copy is bound by the memory path.
+- The monitor without any copy: as Apple does it, WindowServer draws straight into the memory the display controller scans (the monitor needs
+  no turn, unlike the panel). Read chenyuhao0628's "DPU zero-copy flip proof" (Gen 4 toolkit 2, docs/community.md) first; the owner finds the
+  tablet hot with the monitor attached (2026-12-24), and the copy is a share of that.
+- The large window's composition, 89 pictures a second: with the swap call off WindowServer's thread (round 79, `baldur-gpu-turn=2`) what
+  remains is 5 ms of processor time a picture on its main thread, half of it Core Animation's own layer render, a fifth the plug-in's command
+  emission (mzakamin-hub's per-draw series, 0195 to 0212, cannot be applied to the series in use; the newer series drew a green block in
+  round 60), and the clusters at their middle levels. Next: the processors' boost while pictures keep coming (round 82), the GPU's clock
+  during opaque drags, and the newer plug-in series or a port of its per-draw patch.
 - The periodic 18 to 30 ms gaps of the program-moved window, at the same moments in every run.
 
 ## Known shortcomings

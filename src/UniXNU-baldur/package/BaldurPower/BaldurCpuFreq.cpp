@@ -389,7 +389,7 @@ void worker(void *, wait_result_t)
             if (++turn >= 4 * gLoadAb) gLoads.report(top, lastTemp), gLoads.governed = !gLoads.governed, turn = 0;
         } else {
             gLoads.governed = load == 2;
-            if (load && ++turn >= (gLoads.lines < 15 ? 240 : 2400)) gLoads.report(top, lastTemp), turn = 0;
+            if (load && ++turn >= (gLoads.lines < 40 ? 240 : 2400)) gLoads.report(top, lastTemp), turn = 0;   // every minute for 40 minutes (the heat test), then every ten
         }
         if (load && tick % 20 == 7 && baldur_idle_power)
             if (const int power = baldur_idle_power()) gLoads.milliwatts += power, ++gLoads.powers;

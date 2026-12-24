@@ -15,7 +15,11 @@ macOS draws in landscape, the panel is portrait, so every picture is turned by 9
 | `baldur-gpu-turn=5`, `6` | as 1 and 2, and also looks into the processors' caches; only if stale pixels show |
 
 Measured (tests 36, 39, 40): the GPU needs 1.2 ms a picture, done 1.3 to 3 ms after it was given to it. But it stands in line behind the programs' own
-work, so more pictures miss their refresh than with the processors (8 % instead of 5 %). The processors stay the default.
+work, so more pictures miss their refresh than with the processors (8 % instead of 5 %). The processors stayed the default until round 79
+(2026-12-24, docs/performance.md): with a Safari-sized window moving, the processors' turn runs inside the swap call on WindowServer's own
+thread (26 % of that thread's time), while `baldur-gpu-turn=2` takes it off the thread, shortens every picture's way to the panel by about 1 ms
+(3.9 against 4.1 to 4.5 ms on average), leaves fewer pictures late (10.9 % against 11.6 to 19.5 %) and saves 30 % of a processor while
+anything moves (kernel_task 37 % to 8 %). From day104 the everyday image carries `baldur-gpu-turn=2`.
 
 Log: two `BALDUR Turn:` lines every 10 s at first, then every 5 minutes; `BALDUR GpuTurn: ...` for the GPU. After a lost, wrong or late picture the
 processors take over for the rest of that start.

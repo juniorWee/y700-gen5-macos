@@ -303,6 +303,20 @@ animations() {
     report drag-wide.txt 100 "$smooth --drag 2 --wide 1"           # a Safari-sized window, the tablet alone: frosted glass, opaque, opaque without a shadow
     report drag-wide-plain.txt 100 "$smooth --drag 2 --wide 1 --plain 1"
     report drag-wide-bare.txt 100 "$smooth --drag 2 --wide 1 --plain 2"
+    # The same two with the processors' boost (both clusters at the top level while pictures keep coming): round 81 found WindowServer's main thread
+    # busy 5 ms a picture of the large window on the processor, at the clusters' middle levels.
+    report drag-wide-boost.txt 100 "sysctl debug.baldur_cpu_boost=1; $smooth --drag 2 --wide 1; sysctl debug.baldur_cpu_boost=0"
+    report drag-wide-plain-boost.txt 100 "sysctl debug.baldur_cpu_boost=1; $smooth --drag 2 --wide 1 --plain 1; sysctl debug.baldur_cpu_boost=0"
+    # Where WindowServer's time goes while the Safari-sized window moves: its processor share, and a sample of its threads (round 76 found
+    # the plug-in's commit at 0.27 ms and the kernel's cache maintenance at 33 MB/s, neither the 6 ms before the swap).
+    report drag-wide-sample.txt.gz 70 "{ $smooth --drag 1 --wide 1 & sleep 1; top -l 3 -s 1 -stats pid,command,cpu,th -n 6 | tail -8; sample WindowServer 3 1 -mayDie -file /dev/stdout 2>&1; wait; } | gzip -1"
+    # The same for the opaque window and for the small one: what in WindowServer's own work grows with the window (round 79).
+    report drag-plain-sample.txt.gz 70 "{ $smooth --drag 1 --wide 1 --plain 2 & sleep 1; top -l 3 -s 1 -stats pid,command,cpu,th -n 6 | tail -8; sample WindowServer 3 1 -mayDie -file /dev/stdout 2>&1; wait; } | gzip -1"
+    report drag-small-sample.txt.gz 70 "{ $smooth --drag 1 & sleep 1; top -l 3 -s 1 -stats pid,command,cpu,th -n 6 | tail -8; sample WindowServer 3 1 -mayDie -file /dev/stdout 2>&1; wait; } | gzip -1"
+    # The kernel's own message buffer holds 1 MiB (13 minutes of macOS): saved here, with the boot and the monitor's attach still in it.
+    report dmesg.txt.gz 20 "dmesg | gzip -1"
+    # WindowServer's Metal plug-in counts the processor time of each of its commits (nmv2-commit-time, patch 0042 of the series).
+    report commit-time.txt 40 "log show --last 4m --info --style compact --predicate 'subsystem == \"org.unixnu.nativemetal\"' | grep -a 'nmv2-commit' | tail -8"
     cpu=$(sysctl -n debug.baldur_cpu_load 2>/dev/null); mem=$(sysctl -n debug.baldur_mem 2>/dev/null); boost=$(sysctl -n debug.baldur_cpu_boost 2>/dev/null)
     # name, freeing later, pool, rounds, processor clock policy (0: cores count as busy, the highest clocks), memory clock mode (3: always the highest),
     # boost (1: the highest clocks while a finger or pictures are there)
@@ -330,13 +344,21 @@ animations() {
         report "drag-$hz.txt" 70 "$as_user /private/var/ngpu/bin/baldur-screens --list | sed -n 1,2p; $smooth --drag 1"
     done
     report screens.txt 20 "$as_user /private/var/ngpu/bin/baldur-screens --rate 165; $as_user /private/var/ngpu/bin/baldur-screens --list"
-    if sysctl debug.baldur_dp_pretend=1 >/dev/null 2>&1; then     # the same drags with a (pretended) 4K monitor attached, and one on the monitor itself
-        for i in $(seq 1 30); do [ "$($as_user /private/var/ngpu/bin/baldur-screens --list 2>/dev/null | grep -c '^screen')" -ge 2 ] && break; sleep 2; done
+    pretended=0
+    sysctl debug.baldur_dp_pretend=1 >/dev/null 2>&1 && pretended=1  # the same drags with a 4K monitor attached (pretended, or a real one on the cable), and one on the monitor itself
+    [ "$lab" -ge 1800 ] && patience=420 || patience=30                # lab 1800: a real monitor may be plugged in by hand within 14 minutes
+    for i in $(seq 1 $patience); do [ "$($as_user /private/var/ngpu/bin/baldur-screens --list 2>/dev/null | grep -c '^screen')" -ge 2 ] && break; sleep 2; done
+    if [ "$($as_user /private/var/ngpu/bin/baldur-screens --list 2>/dev/null | grep -c '^screen')" -ge 2 ]; then
         sleep 6
         report drag-monitor-small.txt 60 "$as_user /private/var/ngpu/bin/baldur-screens --list | grep '^screen'; $smooth --drag 1"
         report drag-monitor-wide.txt 60 "$smooth --drag 1 --wide 1"
         report drag-on-monitor.txt 40 "$smooth --drag 1 --wide 2"
-        sysctl debug.baldur_dp_pretend=0
+        if sysctl debug.baldur_dp_copy_threads=1 >/dev/null 2>&1; then    # the same with one thread copying the monitor's picture
+            report drag-on-monitor-1thread.txt 40 "sysctl debug.baldur_dp_copy_threads; $smooth --drag 1 --wide 2"
+            report drag-monitor-small-1thread.txt 40 "$smooth --drag 1"
+            sysctl debug.baldur_dp_copy_threads=4
+        fi
+        [ "$pretended" -eq 1 ] && sysctl debug.baldur_dp_pretend=0
     fi
     report screens-log.txt 40 "log show --last 4m --info --style compact --predicate 'process == \"WindowServer\" && eventMessage CONTAINS \"Display:\"' | grep -i 'mode\|config\|refresh' | tail -40"
 }
@@ -346,6 +368,7 @@ animations() {
 heat() {
     desktop_there && console_user || return
     as_user="launchctl asuser $uid sudo -H -u $user"
+    caffeinate -d -i -t 1700 3<&- &                                   # the panel must stay lit for the whole test (round 73: it went dark by itself)
     sleep 30
     for stretch in "as-it-is 0 165" "low-floors 1 165" "no-floors 2 165" "low-floors-60hz 1 60" "as-it-is-60hz 0 60"; do
         set -- $stretch
@@ -369,7 +392,7 @@ while read -r word value <&3; do
             :
         elif [ "$value" -eq 430 ] || [ "$value" -eq 620 ]; then      # 620: with a film of the animations (baldur-pace=1)
             screens_and_keys 3<&- &
-        elif [ "$value" -eq 760 ] || [ "$value" -eq 900 ]; then      # 900: with the boost round as well
+        elif [ "$value" -eq 760 ] || [ "$value" -eq 900 ] || [ "$value" -eq 1800 ]; then      # 900: with the boost round as well; 1800: waits for a real monitor
             animations 3<&- &
         elif [ "$value" -eq 1750 ]; then
             heat 3<&- &
@@ -382,7 +405,7 @@ while read -r word value <&3; do
         fi ;;
     collect)
         began=$(date +%s)
-        [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] || [ "$lab" -eq 900 ] || [ "$lab" -eq 1750 ] && continue
+        [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] || [ "$lab" -eq 900 ] || [ "$lab" -eq 1750 ] || [ "$lab" -eq 1800 ] && continue
         if [ "$lab" -eq 340 ]; then earlier; else collect; fi
         if [ "$lab" -gt 900 ] || [ "$lab" -eq 340 ]; then lock_screen $((lab - value)) "$began"
         elif [ "$lab" -gt 0 ]; then power_key $((lab - value)) "$began"; fi ;;
