@@ -275,11 +275,11 @@ screens_and_keys() {
     pkill -x TextEdit
     if [ "$lab" -eq 620 ] && [ -c /dev/baldurpace ] && [ -x /private/var/ngpu/bin/baldur-record ]; then     # the real desktop, for the promo
         rm -f /private/var/tmp/anim.mov
-        $as_user /private/var/ngpu/bin/baldur-record 70 /private/var/tmp/anim.mov 1 >/private/var/tmp/anim.txt 2>&1 &
+        $as_user /private/var/ngpu/bin/baldur-record 45 /private/var/tmp/anim.mov 1 >/private/var/tmp/anim.txt 2>&1 &
         sleep 3
         launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --all 1 --user $uid >/private/var/tmp/anim-smooth.txt 2>&1
         wait
-        report anim.txt 5 "cat /private/var/tmp/anim.txt; tail -5 /private/var/tmp/anim-smooth.txt"
+        report anim.txt 5 "cat /private/var/tmp/anim.txt; tail -5 /private/var/tmp/anim-smooth.txt; ls -la /Users/Shared"
         report anim.mov 60 "cat /private/var/tmp/anim.mov"
         rm -f /private/var/tmp/anim.mov
     fi

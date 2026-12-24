@@ -47,7 +47,9 @@ stay as the firmware has them. Readings every 20 s and within about a second of 
 and the adapter. If the SOCCP falls silent, macOS keeps the last readings.
 
 Not covered: no shut-down of our own at an empty battery (the driver sets `AtCriticalLevel` at 2 %, what macOS makes of it is not known); charging
-cannot be controlled from macOS.
+follows macOS's own Battery > Charge Limit setting through the SMC key CHLS (`baldur-charge=2`), and `baldur-charge-limit=<percent>` (55..100, or the
+sysctl `debug.baldur_charge_limit`) holds a limit of its own while macOS asks for none; the firmware keeps the thresholds itself (build 87, not yet seen
+on the tablet: nobody has switched the macOS setting on there yet).
 
 Before a restart or shut-down the channel to the SOCCP is closed. Android's `battery_chg_reboot_notify` also tells it that the system goes (owner 32778,
 notice 0x47, 16 bytes); here only with `baldur-battery-ending=1`, because that notice does harm. The power chips keep a log of their own

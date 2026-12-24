@@ -13,10 +13,19 @@
 //
 // Level 1 maps the shared memory and logs what is there. Level 2 attaches, reads every 20 s and publishes (BaldurSmartBattery.cpp).
 //
+// The charge limit (BaldurCharge.h, with baldur-charge=2): macOS's own setting, Battery > Charge Limit, arrives as the SMC key CHLS (BaldurSmc.cpp)
+// and has the first claim. While macOS asks for none, baldur-charge-limit=55..100 on the boot line (0: none, the default) or the sysctl
+// debug.baldur_charge_limit (root; 0 takes it away) stands in; baldur-charge-limit alone means baldur-charge=2. The sysctl is also where a bridge
+// that reads macOS 27's own preference (UniXNU's power-bridge, PR 427: --charge-limit-sysctl debug.baldur_charge_limit) can write.
+//
 // From iceland's package/power/IcelandBatteryProbe.cpp (requests, publishing) and wuji's package/WujiSoccp.cpp (attaching to a running
 // SOCCP); the message layouts and property numbers were checked against this tablet's own qti_battery_charger.ko.
 #include "BaldurCharge.h"
 #include "BaldurPlatform.h"
+#ifdef KERNEL
+#include <sys/errno.h>
+#include <sys/sysctl.h>
+#endif
 extern "C" {
 #include "QcomGlink.h"
 #include "QcomSmem.h"
@@ -90,7 +99,7 @@ int32_t gTemperature = -1000, gOnline = -1;
 int32_t gDraw;                                    // mW, see baldur_battery_draw
 uint32_t gEnding;                                 // baldur-battery-ending: tell the SOCCP that the system goes
 uint32_t gCharge;                                 // baldur-charge: 0 nothing, 1 look, 2 work
-uint32_t gAsked, gFallback;                       // from powerd or a test: percent, and powerd's policy bits << 8; from the boot argument
+uint32_t gAsked, gFallback;                       // from powerd or a test: percent, and powerd's policy bits << 8; from the boot argument or the sysctl
 uint32_t gHold;                                   // from Y700.app
 
 volatile uint32_t *item(uint16_t id, uint32_t *size)
@@ -370,7 +379,7 @@ void ask()
     if (b.subscribed && gCharge && b.rounds) {
         const uint32_t asked = __atomic_load_n(&gAsked, __ATOMIC_ACQUIRE) & 0xffu;
         b.limiter.asked = int32_t(asked);
-        b.limiter.fallback = int32_t(gFallback);
+        b.limiter.fallback = int32_t(__atomic_load_n(&gFallback, __ATOMIC_ACQUIRE));
         b.limiter.hold(__atomic_load_n(&gHold, __ATOMIC_ACQUIRE) != 0);
         if (b.limiter.next(now, gCharge >= 2, &b.limitRequest)) {
             const uint32_t message[6] = {kOwner, kRequest, b.limitRequest.opcode, b.limitRequest.word[0], b.limitRequest.word[1], b.limitRequest.word[2]};
@@ -724,17 +733,78 @@ bool baldur_charge_hold(bool on)
     return true;
 }
 
+// The limit while macOS asks for none: the boot argument's, or what root writes to the sysctl. 0 takes it away; macOS's own wish (CHLS) comes
+// first whatever this says. False: not with this boot argument, or not 0 and not 55..100. The battery's thread acts on it, as on every wish.
+bool baldur_charge_fallback(uint32_t percent, const char *who)
+{
+    if (__atomic_load_n(&gCharge, __ATOMIC_ACQUIRE) < 2 || !baldur_charge::valid(percent)) return false;
+    static SInt32 told;
+    if (__atomic_exchange_n(&gFallback, percent, __ATOMIC_ACQ_REL) != percent && OSIncrementAtomic(&told) < 40)
+        BP_LOG("charge: %s asks for a limit of %u%% while macOS asks for none", who, percent);
+    return true;
+}
+
+#ifdef KERNEL
+namespace {
+
+// sysctl debug.baldur_charge_limit: read, the stand-in limit; written (root), a new one. As package/adreno840/GpuFree.cpp registers its own.
+struct sysctl_oid gLimitOid;
+
+int limitSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    int value = int(__atomic_load_n(&gFallback, __ATOMIC_ACQUIRE)), changed = 0;
+    const int error = sysctl_io_number(request, value, sizeof value, &value, &changed);
+    if (error || !changed) return error;
+    return value >= 0 && baldur_charge_fallback(uint32_t(value), "sysctl") ? 0 : EINVAL;
+}
+
+void publishLimitSysctl()
+{
+    gLimitOid.oid_parent = &sysctl__debug_children;
+    gLimitOid.oid_number = OID_AUTO;
+    gLimitOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2;
+    gLimitOid.oid_arg1 = nullptr;
+    gLimitOid.oid_name = "baldur_charge_limit";
+    gLimitOid.oid_handler = limitSysctl;
+    gLimitOid.oid_fmt = "I";
+    gLimitOid.oid_descr = "charge limit in percent while macOS asks for none: 0 none, 55..100 (package/BaldurPlatform/BaldurBattery.cpp)";
+    gLimitOid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gLimitOid);
+}
+
+}  // namespace
+#endif
+
+// baldur-charge: 0 nothing, 1 look, 2 work. Not given: 2 when baldur-charge-limit asks for a limit, else 0. *limit: the boot argument's, 0 or 55..100.
+static uint32_t chargeLevel(uint32_t *limit)
+{
+    uint32_t charge = 0, wanted = 0;
+    const bool given = PE_parse_boot_argn("baldur-charge", &charge, sizeof charge) != 0;
+    (void)PE_parse_boot_argn("baldur-charge-limit", &wanted, sizeof wanted);
+    *limit = baldur_charge::valid(wanted) ? wanted : 0;
+    if (!given && *limit) charge = 2;
+    return charge;
+}
+
 // The battery's own driver starts 45 s after macOS (package/BaldurDrivers), powerd long before: it writes the limit it remembers once and to
-// whoever is there. So the SMC service comes early and keeps the wish until the battery manager can be told. No hardware is touched here.
+// whoever is there. So the SMC service and the sysctl come early and keep the wish until the battery manager can be told. The boot argument's
+// limit is read here, once, so that a sysctl written before the driver runs is not overwritten by it. No hardware is touched here.
 extern "C" void baldur_charge_early(void)
 {
     static uint32_t done;
-    uint32_t charge = 0, battery = 0;
-    (void)PE_parse_boot_argn("baldur-charge", &charge, sizeof charge);
+    uint32_t battery = 0, limit = 0;
+    const uint32_t charge = chargeLevel(&limit);
     (void)PE_parse_boot_argn("baldur-battery", &battery, sizeof battery);
     if (charge < 2 || battery < 2 || __atomic_exchange_n(&done, 1u, __ATOMIC_ACQ_REL)) return;
     __atomic_store_n(&gCharge, 2u, __ATOMIC_RELEASE);
+    if (limit) {
+        __atomic_store_n(&gFallback, limit, __ATOMIC_RELEASE);
+        BP_LOG("charge: limit of %u%% from the boot argument while macOS asks for none", limit);
+    }
     BP_LOG("charge: SMC for macOS's setting %s", baldur_platform_smc_publish() ? "published" : "NOT published");
+#ifdef KERNEL
+    publishLimitSysctl();
+#endif
 }
 
 void baldur_platform_battery(uint32_t level)
@@ -742,18 +812,14 @@ void baldur_platform_battery(uint32_t level)
     gBattery = static_cast<Battery *>(IOMallocZero(sizeof(Battery)));   // 10 KB: not in the kernel's own data
     if (!gBattery) return;
     const bool there = survey();
-    uint32_t charge = 0, limit = 0;
-    (void)PE_parse_boot_argn("baldur-charge", &charge, sizeof charge);
-    (void)PE_parse_boot_argn("baldur-charge-limit", &limit, sizeof limit);
+    uint32_t limit = 0;
+    const uint32_t charge = chargeLevel(&limit);
     (void)PE_parse_boot_argn("baldur-battery-ending", &gEnding, sizeof gEnding);
     if (there && level >= 2 && charge) {
         baldur_charge_early();                          // when package/BaldurDrivers has not done it
         __atomic_store_n(&gCharge, charge > 2 ? 2u : charge, __ATOMIC_RELEASE);
-        BP_LOG("charge: level %u, macOS has asked for %u%% so far", gCharge, __atomic_load_n(&gAsked, __ATOMIC_ACQUIRE) & 0xffu);
-        if (limit && baldur_charge::valid(limit)) {
-            gFallback = limit;
-            BP_LOG("charge: limit of %u%% from the boot argument while macOS asks for none", limit);
-        }
+        BP_LOG("charge: level %u, macOS has asked for %u%% so far, the boot argument or the sysctl for %u%%", gCharge,
+               __atomic_load_n(&gAsked, __ATOMIC_ACQUIRE) & 0xffu, __atomic_load_n(&gFallback, __ATOMIC_ACQUIRE));
     }
     if (there && level >= 2 && baldur_platform_thread(linkThread, "baldur-battery")) return;
     __atomic_store_n(&gCharge, 0u, __ATOMIC_RELEASE);

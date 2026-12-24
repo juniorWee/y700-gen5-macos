@@ -30,4 +30,21 @@ always set and one that dies half way.
 
 Log: `BALDUR Touch: announcements believed: N changes announced, M not; R reads, S spared`. Off with `baldur-touch-latch=0`.
 
+`baldur-touch-chunk=N` (default 64, as before; up to 4096): bytes per SRAM write of the firmware download. 4096 means one DMA transfer per
+write and saves about 290 ms of the 720 ms download (host test: 56 instead of 966 transfers); the log line `firmware ... in N ms, 4096-byte writes`
+shows it. Build 87 tries it in the lab image first.
+
 **State 2026-12-23: host tests only, not yet run on the tablet.**
+
+## The lock screen
+
+The password field of the lock screen takes keys only from keyboards macOS trusts. Ours typed nothing into it, neither as an `IOHIDUserDevice`
+(rounds 59, 60: Secure Event Input ignores an unentitled user-space keyboard; Nothing1024's port makes one work with the
+`com.apple.developer.hid.virtual.device` entitlement and a trust-cache entry) nor as the kernel's own HID keyboard (`TB323FU Keys`, rounds 62 to 64:
+the same keyboard types into TextEdit; the field had the focus and stayed empty). A USB keyboard works. So since build 90 the lock screen gets
+macOS's own Accessibility Keyboard (`UAVirtualKeyboardSetEnabled` and `launchctl kickstart gui/UID/com.apple.AssistiveControl`, as the Gen 4 port's
+`nativeOnce` does), ours leaves with the lock and comes back with the desktop (`package/BaldurDesktop/osk/baldur-osk.m`, `appleAtLock`). Round 66
+shows it on the lock screen; whether it types the password there has not been checked by a person yet.
+
+The kernel keyboard's first key opened Keyboard Setup Assistant ("Your Novatek device cannot be identified") until tune.sh seeded
+`/Library/Preferences/com.apple.keyboardtype.plist` with `20566-6900-0` and `20566-6900-33` = 40 (ANSI), keyed product-vendor-country code.

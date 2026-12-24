@@ -252,6 +252,14 @@ static int check_reset_state_at(struct nvt_chip *c, uint32_t event_buf, unsigned
     return NVT_ERR_TIMEOUT;
 }
 
+// Bytes per SRAM write: 64 (one Novatek page at most) unless asked for more, the other way on the second attempt, 64 on the third.
+static uint32_t chunk_of(const struct nvt_chip *c, unsigned attempt) {
+    const uint32_t first = c->dl_chunk_first > 64u && c->dl_chunk_first <= NVT_TRANSFER_LEN ? c->dl_chunk_first : 64u;
+    if (attempt == 1u) return first;
+    if (attempt == 2u) return first == 64u ? 4096u : 64u;
+    return 64u;
+}
+
 int nvt_download_firmware_nt36536(struct nvt_chip *c, const struct nvt_fw *fw) {
     if (!c->map || fw->count < 2u) return NVT_ERR_PARAM;
     const struct nvt_map *m = c->map;
@@ -278,12 +286,13 @@ int nvt_download_firmware_nt36536(struct nvt_chip *c, const struct nvt_fw *fw) {
         }
 
         c->dl_stage = 4u;
+        c->dl_chunk = chunk_of(c, attempt);
         for (unsigned i = 0; i < fw->count; ++i) {
             const struct nvt_fw_partition *p = &fw->part[i];
             if (!p->size) continue;
             uint32_t sz = p->size + 1u;
             if ((uint64_t)p->bin_addr + sz > fw->size) sz = p->size;
-            r = write_sram_chunked(c, fw->data, p->sram_addr, sz, p->bin_addr, attempt == 2u ? 4096u : 64u);
+            r = write_sram_chunked(c, fw->data, p->sram_addr, sz, p->bin_addr, c->dl_chunk);
             if (r) break;
         }
         if (r) { c->dl_rc = r; continue; }

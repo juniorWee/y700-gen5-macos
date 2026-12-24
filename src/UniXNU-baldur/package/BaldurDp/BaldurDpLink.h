@@ -25,6 +25,7 @@ struct Link {
 
     // what has been done, to be undone in the opposite order
     bool phyPowered, phyTaken, controllerUp, auxClockOn, linkClocks, pixelClock, mainLink, streaming, sinkTouched;
+    bool streamed;                                                  // a picture or the idle pattern went over the link since the last reset under the link clock
     bool reversed, wide;
     uint32_t foundPhyDomain, foundCom[6], foundPower, foundBias, foundMask, foundAux[10], foundReset, auxFailures;
     unsigned pinLanes, rate, lanes, rateLimit;                      // the trained link; the limit from the boot argument
@@ -72,6 +73,17 @@ struct Link {
         cc.set(at, 1);
         return cc.wait(at, 1, 0, 1000, 5);
     }
+    // The root's registers back to what was found (the crystal), before its branches go off and the PLL behind it stops. A root takes a new
+    // source only while it runs: when the branch is off already, the root is held on for the switch (bit 1, as Linux clk_rcg2_shared_disable
+    // does; MiaM1ku 0a96f51 parks the roots so). Nothing was written: nothing is switched.
+    void rootBack(uint32_t root, uint32_t branchAt)
+    {
+        if (!found.undo(cc, true, root, 0x14)) return;
+        const bool hold = !runs(cc.get(branchAt)) && !(cc.get(root) & 2);
+        if (hold) cc.set(root, 2);
+        (void)rootUpdate(root);
+        if (hold) cc.clear(root, 2);
+    }
 
     bool auxClock()
     {
@@ -103,15 +115,20 @@ struct Link {
         for (unsigned i = 0; i < 10; ++i) phy.put(kPhyAux + 4 * i, kAuxSetting[i]);
         phy.put(kPhyAuxMask, 0x1f);
     }
+    // In the order of the tablet's own driver (msm_drm.ko, by MiaM1ku 0a96f51): the block held in reset while the plug's orientation is set, the
+    // power-down bit set after the reset is released. Linux only releases the reset that power-on left asserted; this PHY is found up on the
+    // tablet (nothing resets it between two plugs), and the orientation set before the reset was lost.
     void common(bool everything)
     {
-        phy.set(kComPower, 1);
         phy.set(kComOverride, everything ? 0x3f : 3);
-        phy.put(kComTypeC, 2u | (reversed ? 1 : 0));
         phy.put(kComMode, pinLanes == 4 ? 2 : (foundCom[0] & 1) | 2);   // four lanes: none is left for USB 3
-        phy.clear(kComOverride, 3);
+        phy.set(kComReset, 1);
+        dp_pause(10);
+        phy.put(kComTypeC, 2u | (reversed ? 1 : 0));
         phy.clear(kComSwi, 3);
         phy.clear(kComReset, 1);
+        phy.set(kComPower, 1);
+        phy.clear(kComOverride, 3);
     }
     bool phyForAux()
     {
@@ -195,6 +212,21 @@ struct Link {
         if ((phy.get(kComMode) & 2) == 0) common(phyPowered);        // the pulse may take the PHY's setting along
         auxPart();
     }
+    // The controller's reset once more, now with the link clock running: the link part's state machines take the reset only with their clock
+    // (MiaM1ku 0a96f51, after the tablet's own driver), and without it a link trained after a picture did not recover its clock there. What the
+    // reset takes along, the AUX channel's settings, is set again. Only after a picture: the first plug goes as before.
+    void resetLinkPart()
+    {
+        if (!linkBlockRuns()) return;
+        next("controller reset under the link clock");
+        ahb.put(kSwReset, foundReset | 1);
+        dp_pause(1000);
+        ahb.put(kSwReset, foundReset & ~1u);
+        ahb.put(kAuxTimeout, 0xffff);
+        ahb.put(kAuxLimits, 0xffff);
+        ahb.set(kAuxControl, 1);
+        streamed = false;
+    }
 
     // ---- AUX channel -------------------------------------------------------------------------------------------------------------------
 
@@ -274,8 +306,10 @@ struct Link {
         tmdsKhz = 0;
         uint8_t port[4] = {};
         if (branch && (dpcd[5] & 0x10) && !readDpcd(0x80, port, 4) && ((port[0] & 7) == 2 || (port[0] & 7) == 3)) tmdsKhz = port[1] * 2500u;
-        (void)writeDpcd(0x600, 1);                                  // awake
-        dp_pause(1000);
+        uint8_t power = 0;                                          // awake (D0), the other bits of the register as they are (DP 1.4, 5.2.5)
+        if (readDpcd(0x600, &power, 1, 3)) power = 0;
+        (void)writeDpcd(0x600, uint8_t((power & ~7u) | 1));
+        dp_pause(2000);
         dp_log("AUX: works. DPCD %u.%u, %02x x%u, %s%s, training interval %02x, patterns %s%s%s", dpcd[0] >> 4, dpcd[0] & 15, dpcd[1], dpcd[2] & 0x1f,
                branch ? "adapter" : "monitor", dpcd[2] & 0x80 ? ", enhanced frames" : "", dpcd[14] & 0x7f, dpcd[3] & 0x80 ? "4" : "", dpcd[2] & 0x40 ? "3" : "", "2");
         if (branch) dp_log("adapter: port type %u, most TMDS clock %u kHz%s", port[0] & 7, tmdsKhz, tmdsKhz ? "" : " (not stated)");
@@ -501,13 +535,28 @@ struct Link {
         return fit >= 4 ? 4 : fit >= 2 ? 2 : 1;
     }
 
+    // The transmitters' drivers, bias and polarity and the two state machines as after power-on, before the PHY's power goes: the next plug or
+    // attempt then starts from the same state as the first (MiaM1ku 0a96f51; the tablet's own driver does the same before power-down). Through
+    // the journal: what was found comes back with the rest when the PHY is given back.
+    void park()
+    {
+        for (uint32_t tx : kBothTx) {
+            found.put(phy, tx + kTxHighZ, 0);
+            found.put(phy, tx + kTxBias, 0);
+            found.put(phy, tx + kTxPolarity, 0);
+        }
+        found.put(phy, kPhyConfig, 0);
+        found.put(phy, kResetSm, 0);
+    }
     void lower()                                                    // between two attempts
     {
         if (linkBlockRuns()) {
             link.put(kState, 0);
             link.clear(kMainLink, 1);
         }
+        rootBack(kCcLinkRoot, kCcLink);                             // the root off the PLL before the PLL stops
         linkClocksOff();
+        park();
         phy.put(kPhyPower, 2);
         dp_pause(20000);
     }
@@ -528,6 +577,7 @@ struct Link {
             which = 0;
             Trained result = kEqualizeFailed;
             if (phyFull() && linkClocksOn()) {
+                if (streamed) resetLinkPart();
                 mainLinkOn();
                 uint8_t spread[2] = {uint8_t(dpcd[3] & 1 ? 0x10 : 0), 1};
                 if (writeDpcd(0x101, uint8_t(lanes | (dpcd[2] & 0x80))) || writeDpcd(0x100, kBandwidthCode[rate]) || aux(true, false, 0x107, spread, 2)) {
@@ -660,6 +710,7 @@ struct Link {
             found.put(pixel, kTimingOn, 1);
         }
         found.put(link, kState, 0x80);                              // send video
+        streamed = true;
         const bool ready = signal(1, 200), sends = link.wait(kReadyBits, 1, 1, 10000, 1000);
         dp_log("picture on the link: %ux%u, unit %u, boundary %08x %08x, M %x N %x, %u pixel%s a clock: ready %u, sends %u", m.w, m.h, unit.tu, unit.boundary,
                unit.boundary2, mv, nv, wide ? 2 : 1, wide ? "s" : "", ready, sends);
@@ -678,6 +729,7 @@ struct Link {
     {
         if (!streaming || !linkBlockRuns()) return;
         link.put(kState, 0x100);
+        streamed = true;
         (void)signal(8, 30);
     }
     void stopStream()
@@ -697,7 +749,7 @@ struct Link {
         if (!pixelClock) return;
         const bool alive = pixelBlockRuns();
         (void)found.undo(pixel, alive);
-        if (found.undo(cc, runs(cc.get(kCcPixel)), kCcPixelRoot, 0x14)) (void)rootUpdate(kCcPixelRoot);
+        rootBack(kCcPixelRoot, kCcPixel);
         branchOff(kCcPixel);
         pixelClock = false;
     }
@@ -733,11 +785,12 @@ struct Link {
         (void)found.undo(link, linkBlockRuns());
         mainLink = false;
         if (linkClocks) {
-            if (found.undo(cc, runs(cc.get(kCcLink)), kCcLinkRoot, 0x14)) (void)rootUpdate(kCcLinkRoot);
+            rootBack(kCcLinkRoot, kCcLink);
             linkClocksOff();
             linkClocks = false;
         }
         if (phyTaken && phyAwake()) {
+            park();
             phy.put(kPhyPower, 2);
             (void)found.undo(phy, true);
             auxPart();
@@ -757,7 +810,7 @@ struct Link {
         phyBack();
         if (auxClockOn) {
             branchOff(kCcAux);
-            if (found.undo(cc, true, kCcAuxRoot, 0x14)) (void)rootUpdate(kCcAuxRoot);
+            rootBack(kCcAuxRoot, kCcAux);
             auxClockOn = false;
         }
     }

@@ -12,6 +12,8 @@
 // It wants the panel at 120 Hz (baldur-hz=120): at 164 Hz the controller stops following pens (tb323fu-linux).
 // Boot argument baldur-touch-latch: 1 (default) once the interrupt pin's latch has proved itself, the controller is only read when it has news
 // (TouchLatch.h); 0 always.
+// Boot argument baldur-touch-chunk: bytes per write of the firmware download: 64 (default, as before: about 4000 writes, 720 ms) or up to 4096
+// (as Linux's driver writes, across the controller's pages: about 60 writes); the second attempt goes the other way. work/drivers/touch-wake.
 // Boot argument baldur-touch: 0 off, 1 only identify the controller, 2 start with the pointer, 3 start with direct touch (default).
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -59,7 +61,7 @@ constexpr uint64_t kCrystalHz = 19200000ull;
 constexpr unsigned kClockDivider = 4u;   // 4.8 MHz
 constexpr unsigned kMaxReloads = 5u;
 
-uint32_t gStarted = 0, gMode = 3, gPen = 0, gLatchOn = 1;
+uint32_t gStarted = 0, gMode = 3, gPen = 0, gLatchOn = 1, gChunk = 0;
 baldur_touch::Latch gLatch;
 static_assert(baldur_pen::kFrame == NVT_FRAME_LEN && baldur_pen::kAt == NVT_COORD_BUF_LEN, "where the pen's block is");
 
@@ -101,6 +103,12 @@ uint64_t nowMs()
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     return ns / 1000000ull;
+}
+uint64_t nowUs()
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000ull;
 }
 int busXfer(void *, const uint8_t *tx, uint8_t *rx, size_t len) { return baldur_gpi_spi_transfer(tx, rx, len); }
 void busDelay(void *, unsigned ms)
@@ -197,9 +205,9 @@ bool loadFirmware()
     nvt_chip &c = t.chip;
     const uint64_t start = nowMs();
     int rc = nvt_download_firmware_nt36536(&c, &t.fw);
-    IOLog("BALDUR Touch: firmware rc=%d attempt=%u stage=%u polls=%u state=%02x crc=%02x ilm=%08x/%08x dlm=%08x/%08x in %llu ms\n", rc,
-          c.dl_attempt, c.dl_stage, c.dl_polls, c.dl_reset_state[0], c.crc_flags, c.crc_golden[0], c.crc_result[0], c.crc_golden[1],
-          c.crc_result[1], nowMs() - start);
+    IOLog("BALDUR Touch: firmware rc=%d attempt=%u stage=%u polls=%u state=%02x crc=%02x ilm=%08x/%08x dlm=%08x/%08x in %llu ms, %u-byte writes\n",
+          rc, c.dl_attempt, c.dl_stage, c.dl_polls, c.dl_reset_state[0], c.crc_flags, c.crc_golden[0], c.crc_result[0], c.crc_golden[1],
+          c.crc_result[1], nowMs() - start, c.dl_chunk);
     if (rc) return false;
     rc = nvt_get_fw_info_nt36536(&c, &t.info);
     IOLog("BALDUR Touch: info rc=%d version=%02x type=%02x protocol=%02x PID=%04x range=%ux%u nodes=%ux%u\n", rc, t.info.fw_ver,
@@ -398,6 +406,7 @@ void worker(void *, wait_result_t)
     gT->chip.bus = &gT->bus;
     gT->chip.scratch = gT->scratch;
     gT->chip.rxbuf = gT->rx;
+    gT->chip.dl_chunk_first = gChunk;
     bool found = false;
     for (unsigned n = 0; n < 3u && !found; ++n) {   // as it is, after its reset line, after the engineering reset too
         if (n) pulseReset();
@@ -502,6 +511,8 @@ void worker(void *, wait_result_t)
     bool testing = false, again = false;                    // again: what was read is not dealt with yet, so read once more whatever the pin says
     unsigned pace = 4;
     uint64_t lastGoodMs = nowMs(), lastTouchMs = 0;
+    uint64_t lastFingerMs = lastGoodMs, turnUs = 0;         // the last frame with a finger in it; when this turn of the loop began
+    uint32_t wakeTold = 0;
     uint32_t heldBefore = 0;
     int32_t sentX[NVT_MAX_FINGERS + 1] = {}, sentY[NVT_MAX_FINGERS + 1] = {};
     auto send = [&](const pianotouch::GestureOut &out) {
@@ -555,6 +566,9 @@ void worker(void *, wait_result_t)
     IOLog("BALDUR Touch: ready (%s, irq=%u)\n", direct ? "direct touch" : "pointer", rd32(gT->irqPin.va, 4) & 1u);
 
     for (;;) {
+        // How long the turn before took, its sleep included: the most a finger that came meanwhile has waited for this loop (wakeNote below).
+        const uint64_t turnBeganUs = nowUs(), lastTurnUs = turnUs;
+        turnUs = turnBeganUs;
         // The buffer always holds the current state, and the interrupt is a short pulse: only its latch can tell that there is something new.
         static uint8_t last[NVT_FRAME_LEN];
         bool fired = false;
@@ -676,6 +690,18 @@ void worker(void *, wait_result_t)
         else if (testX < deskW && testY < deskH) seen[1] = true, contacts[n++] = {1, false, testX, testY, ++slotFrames[1]};
         for (unsigned i = 0; i <= NVT_MAX_FINGERS; ++i)
             if (!seen[i]) slotFrames[i] = 0;
+        // The first finger after ten seconds without one (work/drivers/touch-wake): the turn before it, which it may have waited for, and
+        // how long it took to deal with it. Times only.
+        const uint64_t restMs = now - lastFingerMs;
+        const bool fingerCame = n && restMs >= 10000u;
+        if (n) lastFingerMs = now;
+        auto wakeNote = [&](const char *what) {
+            if (!fingerCame || wakeTold >= 8u) return;
+            ++wakeTold;
+            IOLog("BALDUR Touch: finger after %llu s of rest: the turn before took %llu us (%s), %s %llu us after this one began\n", restMs / 1000u,
+                  lastTurnUs ? turnBeganUs - lastTurnUs : 0ull, gLatch.believed ? "announcements believed" : "read every turn", what,
+                  nowUs() - turnBeganUs);
+        };
         // The hand that holds the pen: its touches count neither while the pen is near nor afterwards, until all of them are up.
         if (n && penDevice && pen.keepsFingersOut(now)) palm = true;
         else if (!n) palm = false;
@@ -689,6 +715,7 @@ void worker(void *, wait_result_t)
         else if (!n) dark = false;
         if (dark) {
             if (down) release();
+            wakeNote("swallowed on a dark screen");
             IOSleep(baldur_screen_lit && !baldur_screen_lit() ? 40 : 8);
             continue;
         }
@@ -765,6 +792,7 @@ void worker(void *, wait_result_t)
             send(out);
             lastTouchMs = now;
         }
+        wakeNote("macOS told");
         down = n != 0;
         pace = n || pen.here ? 1 : now - lastTouchMs < 10000u ? 2 : 4;     // a finger must not wait to be seen
         IOSleep(pace);
@@ -789,6 +817,8 @@ extern "C" void baldur_touch_start(void)
     (void)PE_parse_boot_argn("baldur-touch", &gMode, sizeof(gMode));
     (void)PE_parse_boot_argn("baldur-pen", &gPen, sizeof(gPen));
     (void)PE_parse_boot_argn("baldur-touch-latch", &gLatchOn, sizeof(gLatchOn));
+    (void)PE_parse_boot_argn("baldur-touch-chunk", &gChunk, sizeof(gChunk));
+    if (gChunk > 4096u) gChunk = 4096u;   // and its command byte: one GPI DMA transfer (BaldurGpiSpi.cpp)
     if (!gMode || __atomic_exchange_n(&gStarted, 1u, __ATOMIC_ACQ_REL)) return;
     thread_t thread = nullptr;
     const kern_return_t kr = kernel_thread_start(worker, nullptr, &thread);

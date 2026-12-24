@@ -23,6 +23,14 @@ done = 0
 for i, n in enumerate(sizes): print(f'  {{ {done}U, {where[i]}U, {n}U }},'); done += n
 print('};')
 PY
-xcrun clang++ -std=c++20 -O1 -g -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-const-variable -Wno-switch -fsanitize=address,undefined \
-    -I"$out" -o "$out/test" "$here/ufs_model.cpp"
-"$out/test"
+build() {  # build SOURCE FLAGS...
+    local source=$1; shift
+    xcrun clang++ -std=c++20 -g -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-const-variable -Wno-switch "$@" -I"$out" -o "$out/${source%.cpp}" "$here/$source"
+}
+build ufs_model.cpp -O1 -fsanitize=address,undefined
+"$out/ufs_model"
+# Error recovery (RootRecover.h). UFS_RUNS: how many of its runs, each with its own faults; ufs_recover SEED repeats one with its log.
+build ufs_recover.cpp -O1 -fsanitize=address,undefined
+"$out/ufs_recover" 1 60
+build ufs_recover.cpp -O2
+"$out/ufs_recover" 1 "${UFS_RUNS:-1000}"

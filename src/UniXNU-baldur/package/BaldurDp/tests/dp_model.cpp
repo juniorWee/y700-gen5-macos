@@ -798,6 +798,45 @@ static void badDays()
 }
 
 // Pulled at every moment of the way up, by the cable or by the monitor's line alone.
+// Plugged in again after a pull, with a link that works only slower: the controller's link part is reset under its clock before the second
+// training and not before the first; the transmitters and the clock roots are as after power-on before the PHY's power goes, every time; the
+// orientation goes into the combo PHY while its block is in reset and the power-down bit after that; the monitor is woken with its other bits kept.
+static void pluggedAgain()
+{
+    Machine x;
+    Model &m = x.m;
+    unsigned resets = 0, resetsWithoutClock = 0, powerOffs = 0;
+    bool parked = true, roots = true, typecInReset = true, powerAfterReset = true;
+    const auto root = [&](uint32_t at) {return m.r[kDispCc + at + 4] & 0x700;};
+    m.wrote = [&](uint64_t at, uint32_t v) {                        // before the register takes the value
+        if (at == kAhb + kSwReset && (v & 1)) ++(m.running(kCcLink) ? resets : resetsWithoutClock);
+        if (at == kPhy + kPhyPower && v == 2) {
+            ++powerOffs;
+            for (uint32_t tx : {kTxA, kTxB}) parked = parked && !m.r[kPhy + tx + kTxBias] && !m.r[kPhy + tx + kTxHighZ] && !m.r[kPhy + tx + kTxPolarity];
+            parked = parked && !m.r[kPhy + kPhyConfig] && !m.r[kPhy + kResetSm] && !m.running(kCcLink) && !m.running(kCcPixel);
+        }
+        if (at == kDispCc + kCcLink && !(v & 1)) roots = roots && !root(kCcLinkRoot);
+        if (at == kDispCc + kCcPixel && !(v & 1)) roots = roots && !root(kCcPixelRoot);
+        if (at == kPhy + kComTypeC && (v & 2)) typecInReset = typecInReset && (m.r[kPhy + kComReset] & 1);
+        if (at == kPhy + kComPower && (v & 1)) powerAfterReset = powerAfterReset && !(m.r[kPhy + kComReset] & 1);
+    };
+    m.sink.worksRate = 2;
+    m.sink.dpcd[0x600] = 0x22;                                      // asleep, with a bit of its own
+    x.report(3, true), x.run(9000);
+    CHECK(x.drawing && x.e->link.rate == 2 && !resets && resetsWithoutClock == 1 && m.sink.dpcd[0x600] == 0x21);
+    CHECK(powerOffs == 1 && parked && roots && typecInReset && powerAfterReset);
+    x.pull(), x.run(1000), x.same();
+    CHECK(powerOffs == 2 && parked && roots);
+    x.report(3, true), x.run(9000);
+    CHECK(x.drawing && x.connects == 2 && x.e->link.rate == 2 && resets == 1 && powerOffs == 3 && parked && roots && typecInReset && powerAfterReset);
+    unsigned i = 0;                                                 // another mode: trained again, so reset again
+    while (x.e->list.mode[i].h != 720) ++i;
+    x.e->wantedMode = int(i), x.run(4000);
+    CHECK(x.drawing && x.e->chosen == i && resets == 2 && parked && roots);
+    m.wrote = nullptr;
+    x.pull(), x.run(1000), x.same();
+}
+
 static void pulledAnywhere()
 {
     uint64_t steps;
@@ -1101,6 +1140,7 @@ int main(int count, char **)
     plugTests();
     goodDay();
     badDays();
+    pluggedAgain();
     pulledAnywhere();
     soundTests();
     printf("all tests passed\n");

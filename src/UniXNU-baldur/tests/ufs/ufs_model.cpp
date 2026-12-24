@@ -3,6 +3,7 @@
 // processors' caches. There are two copies of the memory: what the processors see and what is in the RAM. Cache maintenance copies between them;
 // whether the controller sees the one or the other is the model's choice, for each direction. Built by run.sh with ShengUfs in the include path.
 #include <cassert>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +25,8 @@ static void IOLockSleep(IOLock *, void *, int) { assert(!"a thread would sleep f
 static void IOLockWakeup(IOLock *, void *, bool) {}
 static void IODelay(unsigned) {}
 static void IOSleep(unsigned) {}
+static void IOLog(const char *, ...) {}
+static bool hostDeviceReset() { return false; }  // recovery is off here: ufs_recover.cpp
 static uint64_t now;
 static uint64_t mach_absolute_time() { return ++now; }
 static void clock_interval_to_deadline(uint32_t us, uint32_t, uint64_t *deadline) { *deadline = now + us; }

@@ -18,10 +18,13 @@ joonhoekim/tb323fu-linux 26d6c91
     facts about this tablet only: DisplayPort on the bottom connector with FSA4480, HBR3 on four lanes and sound work there
 MiaM1ku/Y700-5th-Gen-macOS b64570d (display and power parts from lenzhang/UniXNU-xiaomipad8pro 751a0a1)
     a comparison only, no code. Its DpPort.h names a WCD939x switch; its notes, this tablet's device tree and Linux name the FSA4480
-MiaM1ku/Y700-5th-Gen-macOS 0a96f51 (v0.2.5, five fixes for unplugging and plugging in again)
-    compared, no code. One idea taken: when the equalizer fails, the same link with training pattern 3, then 2, before a slower one. The others
-    were here already: order of the PHY's resets, clock roots put back before their branches go off, waking the monitor (DPCD 0x600), the queue
-    emptied and the refresh clock restarted at a plug
+MiaM1ku/Y700-5th-Gen-macOS 0a96f51 (v0.2.5, five fixes for unplugging and plugging in again, its facts from the tablet's own msm_drm.ko)
+    compared, no code; written anew here: when the equalizer fails, the same link with training pattern 3, then 2, before a slower one; the
+    controller reset once more under the link clock before a link is trained again after a picture; the combo PHY's common block held in reset
+    while the orientation is set, its power-down bit after; transmitters and state machines zeroed before the PHY's power goes; a clock root
+    switched back with the root held on when its branch is off already; the monitor woken (DPCD 0x600) with its other bits kept. The queue
+    emptied and the refresh clock restarted at a plug were here already (BaldurDpDisplay.cpp). Not taken: DP_PHY+0xc8, a PHY reset between
+    two attempts, a new attempt on a plain repeated "monitor there"
 
 Different here
     Four lanes and HBR3; two pixels a clock and two mixers for wide pictures.

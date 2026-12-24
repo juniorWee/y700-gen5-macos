@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host test: the firmware download against a model of the controller's memory, contacts to reports. usage: touch_host FIRMWARE
+// Host test: the firmware download against a model of the controller's memory, in 64-byte and 4 KiB writes, contacts to reports.
+// usage: touch_host FIRMWARE, or touch_host - for a made-up image of the same layout
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,14 +42,33 @@ static int xfer(void *, const uint8_t *tx, uint8_t *rx, size_t len)
 }
 static void delay(void *, unsigned) {}
 
+// An image as nvt_fw_parse_nt36536 reads one: word 0 the end of the entries (= where the ILM begins), the ILM and DLM records
+// {bin, sram, size} at 0 and 12, from 0x30 16-byte entries {sram, size, bin, crc}, the one with bin 0 being the header itself.
+static std::vector<uint8_t> madeUp()
+{
+    const uint32_t ilm = 20000, dlm = 9000;
+    std::vector<uint8_t> d(0x250 + ilm + dlm + 1);
+    auto put = [&](size_t at, uint32_t v) { for (unsigned b = 0; b < 4; ++b) d[at + b] = uint8_t(v >> (8 * b)); };
+    put(0, 0x250), put(4, 0), put(8, ilm);
+    put(12, 0x250 + ilm), put(16, 0x100000), put(20, dlm);
+    put(0x30, 0x1158c0), put(0x34, 0x250), put(0x38, 0), put(0x3c, 0);
+    for (size_t i = 0x250; i < d.size(); ++i) d[i] = uint8_t(i * 7 + 3);
+    put(0x18, nvt_crc32_words(&d[0x250], ilm, d.size() - 0x250)), put(0x1c, nvt_crc32_words(&d[0x250 + ilm], dlm, d.size() - 0x250 - ilm));
+    return d;
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
-    FILE *f = fopen(argv[1], "rb");
-    assert(f);
-    std::vector<uint8_t> file(1u << 20);
-    file.resize(fread(file.data(), 1, file.size(), f));
-    fclose(f);
+    std::vector<uint8_t> file;
+    if (!strcmp(argv[1], "-")) file = madeUp();
+    else {
+        FILE *f = fopen(argv[1], "rb");
+        assert(f);
+        file.resize(1u << 20);
+        file.resize(fread(file.data(), 1, file.size(), f));
+        fclose(f);
+    }
     nvt_fw fw;
     int rc = nvt_fw_parse_nt36536(&fw, file.data(), file.size());
     printf("firmware %zu bytes, parse %d, second header %d\n", file.size(), rc, fw.cascade_2nd_header);
@@ -68,12 +88,20 @@ int main(int argc, char **argv)
     chip.scratch = static_cast<uint8_t *>(malloc(NVT_TRANSFER_LEN + 16));
     chip.rxbuf = static_cast<uint8_t *>(malloc(NVT_READ_MAX + 16));
     assert(!nvt_identify_nt36536(&chip, 0) && !engReset && chip.cascade);
-    assert(!nvt_download_firmware_nt36536(&chip, &fw) && chip.dl_attempt == 1);
-    for (unsigned i = 0; i < fw.count; ++i)
-        assert(!memcmp(&mem[fw.part[i].sram_addr], &file[fw.part[i].bin_addr], fw.part[i].size));
+    unsigned long counted[2] = {};
+    for (unsigned way = 0; way < 2; ++way) {              // as before, then in 4 KiB writes across the pages (baldur-touch-chunk=4096)
+        std::fill(mem.begin(), mem.end(), 0);
+        transfers = 0;
+        chip.dl_chunk_first = way ? 4096u : 0u;
+        assert(!nvt_download_firmware_nt36536(&chip, &fw) && chip.dl_attempt == 1 && chip.dl_chunk == (way ? 4096u : 64u));
+        for (unsigned i = 0; i < fw.count; ++i)
+            assert(!memcmp(&mem[fw.part[i].sram_addr], &file[fw.part[i].bin_addr], fw.part[i].size));
+        counted[way] = transfers;
+    }
+    assert(counted[1] * 8 < counted[0]);
     nvt_fw_info info;
     assert(!nvt_get_fw_info_nt36536(&chip, &info) && info.abs_x_max == 19040 && info.abs_y_max == 30400 && info.pid == 0x609f);
-    printf("download: %lu transfers, every part in place\n", transfers);
+    printf("download: %lu transfers in 64-byte writes, %lu in 4 KiB ones, every part in place both times\n", counted[0], counted[1]);
 
     // One finger at 9520, 15200 (the middle), then lifted.
     const uint8_t finger[6] = {(1 << 3) | 1, 9520 >> 8, 9520 & 255, 15200 >> 8, 15200 & 255, 20};

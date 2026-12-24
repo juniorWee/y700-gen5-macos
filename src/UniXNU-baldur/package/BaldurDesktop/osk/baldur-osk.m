@@ -145,6 +145,7 @@ static void setKeyboard(bool show, const CGPoint *tapped) {     // main thread
 
 // macOS keeps the Accessibility Keyboard's switch, and earlier versions of this program left it on: without this both would be on the screen,
 // and its own close button has been seen to do nothing here. So its program is ended too if it is still there two seconds later.
+static void appleAtLock(bool locked);
 static void putAppleAway(const char *when) {
     if (gApple || !gUa.ready) return;
     const bool on = gUa.isEnabled() != false;
@@ -589,10 +590,10 @@ static void touchReport(void *context, IOReturn result, void *sender, IOHIDRepor
     }
     switch (event) {
         case OskTouchTap: {
-            if (baldurLocked()) {       // nobody to ask for the focus: any tap wants to unlock
-                if (gApple || gOnKeyboard || gExternalCount || keyboardShown()) break;
-                setKeyboard(true, NULL);
-                note("lock screen: tap -> SHOW");
+            if (baldurLocked()) {       // the lock screen has macOS's own keyboard (appleAtLock); a tap asks for it again if it went away
+                if (gApple || gOnKeyboard || gExternalCount || !gUa.ready || gUa.isEnabled()) break;
+                appleAtLock(true);
+                note("lock screen: tap -> Accessibility Keyboard");
                 break;
             }
             if (!gFollow || gOnKeyboard || gExternalCount || !readAutoShowPref()) break;
@@ -654,6 +655,22 @@ static void byHand(bool show) {         // it stays that way until the user or a
     note("by hand -> %s", show ? "SHOW" : "HIDE");
 }
 
+// The lock screen takes keys only from keyboards it trusts: ours (the user-space device and the kernel's) typed nothing into the password field in
+// rounds 59 to 64, a USB keyboard does. macOS's own Accessibility Keyboard types there, so the lock screen gets that one (as the Gen 4 port does),
+// and ours comes back with the desktop.
+static void appleAtLock(bool locked) {
+    if (gApple || !gUa.ready) return;
+    if (!locked) { putAppleAway("unlock"); return; }
+    gUa.setEnabled(true, false, true, true);
+    CFPreferencesAppSynchronize(UA_DOMAIN);
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
+    task.arguments = @[@"kickstart", [NSString stringWithFormat:@"gui/%u/com.apple.AssistiveControl", getuid()]];
+    NSError *error = nil;
+    const bool started = [task launchAndReturnError:&error];
+    note("lock screen: Accessibility Keyboard asked for (on now %d, start %d)", gUa.isEnabled() ? 1 : 0, started ? 1 : 0);
+}
+
 static void later(double seconds, dispatch_block_t then) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), then); }
 // For a test without hands: notifyutil -p org.baldur.osk.lock-test. Locks the screen, shows the keyboard on it, types three letters and takes them
 // back a good minute later: three dots in the password's field mean that typing works. The screen stays locked.
@@ -663,12 +680,10 @@ static void lockTest(void) {
     later(8, ^{
         note("lock test: locked %d", baldurLocked());
         if (!baldurLocked()) return;
-        setKeyboard(true, NULL);
-        later(2, ^{
-            bool sent = true;
-            for (int i = 0; i < 3; ++i) sent = baldurLockKey(0, 0) && sent;
-            note("lock test: keyboard shown %d, three letters sent %d", keyboardShown(), sent);
-            later(80, ^{ for (int i = 0; i < 3; ++i) baldurLockKey(0x33, 0); });
+        appleAtLock(true);
+        later(4, ^{
+            const bool running = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.inputmethod.AssistiveControl"].count > 0;
+            note("lock test: Accessibility Keyboard enabled %d, running %d", gUa.ready && gUa.isEnabled() ? 1 : 0, running ? 1 : 0);
         });
     });
 }
@@ -764,11 +779,11 @@ int main(int argc, char **argv) {
             makeRoomForFocus();
         });
         note("keyboard=%s", gApple ? "apple" : "own");
-        baldurLockWatch(note, ^(bool locked) {      // it leaves with the desktop, and with the lock screen
-            (void)locked;
+        baldurLockWatch(note, ^(bool locked) {      // ours leaves with the desktop and with the lock screen; the lock screen gets macOS's own
             __atomic_add_fetch(&gTap, 1, __ATOMIC_RELAXED);
             gOurs = false;
             if (!gApple) setKeyboard(false, NULL);
+            appleAtLock(locked);
         });
         putAppleAway("start");
         onNotify(TOGGLE_NOTIFY, ^{ byHand(!keyboardShown()); });

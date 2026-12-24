@@ -8,9 +8,10 @@ apps=/private/var/db/.baldur-no-relaunch-1
 powerkey=/private/var/db/.baldur-power-key-1
 user=$(/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null) || exit 0
 uid=$(/usr/bin/id -u "$user") || exit 0
-# Films put into the image at build time (BALDUR_DESKTOP_EXTRA) go to /Users/Shared once, where Finder shows them.
+# Films put into the image at build time (BALDUR_DESKTOP_EXTRA) go to /Users/Shared, where Finder shows them; a newer film replaces the old one.
 for film in "/Library/Application Support/UniXNU/Desktop"/*.mp4; do
-    [ -f "$film" ] && [ ! -e "/Users/Shared/$(/usr/bin/basename "$film")" ] && /bin/cp "$film" /Users/Shared/ && /bin/chmod 644 "/Users/Shared/$(/usr/bin/basename "$film")"
+    [ -f "$film" ] || continue
+    /usr/bin/cmp -s "$film" "/Users/Shared/$(/usr/bin/basename "$film")" || { /bin/cp "$film" /Users/Shared/ && /bin/chmod 644 "/Users/Shared/$(/usr/bin/basename "$film")"; }
 done
 # System services are switched off in the kernel (package/BootWatchdogPolicy.c), which writes launchd's list before launchd reads it.
 /bin/launchctl disable "gui/$uid/com.apple.ModelCatalogAgent"
@@ -54,6 +55,13 @@ if ! /usr/bin/defaults read /Library/Preferences/.GlobalPreferences AppleLanguag
     language=$(as /usr/bin/defaults read -g AppleLanguages 2>/dev/null | /usr/bin/sed -n 's/^ *"\{0,1\}\([A-Za-z][A-Za-z0-9-]*\)"\{0,1\},\{0,1\}$/\1/p' | /usr/bin/head -1)
     [ -n "$language" ] && /usr/bin/defaults write /Library/Preferences/.GlobalPreferences AppleLanguages -array "$language"
 fi
+# The kernel's keyboard (TB323FU Keys, 6900:20566) is no keyboard macOS knows: without an answer here, Keyboard Setup Assistant opens at its first
+# key ("Your Novatek device cannot be identified"). Keyed "<product>-<vendor>-<country code>"; 40 = ANSI.
+for key in 20566-6900-0 20566-6900-33; do
+    /usr/bin/defaults read /Library/Preferences/com.apple.keyboardtype keyboardtype 2>/dev/null | /usr/bin/grep -q "\"$key\"" ||
+        /usr/bin/defaults write /Library/Preferences/com.apple.keyboardtype keyboardtype -dict-add "$key" -int 40
+done
+/bin/chmod 644 /Library/Preferences/com.apple.keyboardtype.plist 2>/dev/null
 # No apps from the last session at login: a test ends in a sudden restart, so what the test had opened came back at every start. Asked for in
 # macOS's own restart window ("reopen windows"), it still works, because that sets TALLogoutSavesState.
 if [ ! -e "$apps" ]; then

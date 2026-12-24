@@ -87,6 +87,9 @@ struct nvt_chip {
     uint8_t dl_reset_state[5];
     uint8_t crc_flags;
     uint32_t crc_golden[2], crc_result[2];
+    uint32_t dl_chunk_first;   // bytes per SRAM write on the first attempt: 0 or 64 as before (never across the chip's 128-byte pages), or more,
+                               // across them as Linux's driver writes (63 KiB at a time); the second attempt goes the other way
+    uint32_t dl_chunk;         // what the last attempt used
 };
 
 uint32_t nvt_crc32_words(const uint8_t *data, size_t len, size_t avail);

@@ -6,7 +6,8 @@
 // baldur-dp-display=0: no display for macOS, the monitor shows colour bars. baldur-dp-mode=1080: 1920x1080 at 60 Hz before the monitor's own
 // wish. baldur-dp-wide=0: no pictures that need two pixels a clock or two mixers (over 2560 wide or 300 MHz). baldur-dp-rate=1..4: at most RBR,
 // HBR, HBR2, HBR3. baldur-dp-test=<s>: the DisplayPort block's own test picture for so long before the display controller's.
-// baldur-dp-pretend=<s>: a monitor that is not there (BaldurDpPretend.h).
+// baldur-dp-pretend=<s>: a monitor that is not there (BaldurDpPretend.h); baldur-dp-pretend-cycle=<s>: that monitor pulled every so many seconds
+// and plugged in again as long after (at most 600).
 // baldur-dp-audio=1 looks what sound the monitor takes, 2 plays (BaldurDpSound.h).
 #include "BaldurDpDisplay.h"
 #include "BaldurDpEngine.h"
@@ -28,7 +29,7 @@ Engine gEngine;
 IOLock *gShow;                                                      // the display path's address registers, against the thread's start and stop
 bool gLive, gBars, gFramesBad;
 uint8_t *gFrame[2];
-uint32_t gLevel, gStarted, gPretend;
+uint32_t gLevel, gStarted, gPretend, gPretendCycle;
 
 uint32_t argument(const char *name, uint32_t otherwise)
 {
@@ -170,8 +171,24 @@ void pretend(void *, wait_result_t)
     if (chosen >= 0 && clearFrames(nullptr, e.list.mode[chosen]) && connectDisplay(nullptr, e.list, unsigned(chosen), e.link.edid, 256)) {
         e.chosen = unsigned(chosen);
         dp_log("a monitor is PRETENDED: mode %d of %u", chosen, e.list.count);
+        uint64_t cycleAt = gPretendCycle ? dp_ms() + gPretendCycle * 1000ull : 0;
         for (;;) {
             IOSleep(50);
+            if (cycleAt && dp_ms() >= cycleAt) {                    // pulled and plugged in again, as a cable would be: hot plug 0, then 1
+                disconnectDisplay(nullptr);
+                dp_log("the pretended monitor is pulled for %u s", gPretendCycle);
+                IOSleep(gPretendCycle * 1000);
+                e.onScreen = 0;
+                __atomic_store_n(&e.wantedMode, -1, __ATOMIC_RELEASE);
+                if (!clearFrames(nullptr, e.list.mode[chosen]) || !connectDisplay(nullptr, e.list, unsigned(chosen), e.link.edid, 256)) {
+                    dp_log("the pretended monitor could not be plugged in again");
+                    break;
+                }
+                e.chosen = unsigned(chosen);
+                dp_log("the pretended monitor is plugged in again: mode %d", chosen);
+                cycleAt = dp_ms() + gPretendCycle * 1000ull;
+                continue;
+            }
             const int wish = __atomic_exchange_n(&e.wantedMode, -1, __ATOMIC_ACQ_REL);
             if (wish < 0 || unsigned(wish) >= e.list.count) continue;
             holdDisplay(nullptr);
@@ -204,6 +221,8 @@ extern "C" void baldur_dp_start(void)
     gShow = IOLockAlloc();
     if (!gShow) return;
     gPretend = argument("baldur-dp-pretend", 0);
+    gPretendCycle = argument("baldur-dp-pretend-cycle", 0);
+    if (gPretendCycle > 600) gPretendCycle = 600;
     if (gPretend) {
         thread_t thread = nullptr;
         gEngine.wantedMode = -1;

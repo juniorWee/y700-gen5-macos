@@ -57,6 +57,8 @@ Package `package/BaldurDp`, archive `libBaldurDp.a`, build `scripts/build-baldur
 | `baldur-dp-wide=0` | nothing over 2560 wide or 300 MHz (no two-pixel, two-mixer path, so no 4K60) |
 | `baldur-dp-rate=1..4` | at most RBR, HBR, HBR2, HBR3 |
 | `baldur-dp-test=<s>` | the DisplayPort block's own test picture for so many seconds (at most 60) before ours; not with wide modes |
+| `baldur-dp-pretend=<s>` | after so many seconds a pretended 4K monitor without a cable (macOS's side only: modes, hot plug, `baldur-screens --list/--try`) |
+| `baldur-dp-pretend-cycle=<s>` | the pretended monitor pulled and plugged again every so many seconds (unplug/replug on macOS's side; build 87) |
 
 `baldur-battery=2` is needed: the battery driver owns the channel on which the connector reports.
 

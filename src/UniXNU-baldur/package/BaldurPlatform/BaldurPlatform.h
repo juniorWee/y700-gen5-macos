@@ -79,6 +79,7 @@ bool baldur_platform_smart_battery_publish(const BaldurBatterySnapshot &snapshot
 bool baldur_charge_ask(uint32_t percent, uint8_t policy, const char *who);     // 0 (none) or 55 to 100; false: no such limit
 void baldur_charge_asked(uint8_t *percent, uint8_t *policy);
 bool baldur_charge_hold(bool on);                                              // rest at the present charge; false: not with this boot argument
+bool baldur_charge_fallback(uint32_t percent, const char *who);                // the limit while macOS asks for none (boot argument, sysctl); 0: none
 bool baldur_platform_smc_publish(void);                                        // BaldurSmc.cpp
 extern "C" void baldur_charge_early(void);                                     // package/BaldurDrivers, before user space
 
