@@ -339,21 +339,41 @@ with the boost on and off in one run. The GPU during the glass drag: 56 to 58 % 
 the opaque drag 48 % busy at 342 MHz, the lowest level, where the same work would take a third of the time at the top level: the GPU's
 clock governor is the other half of the opaque window's 5 ms.
 
+## Round 82: the processors' boost, and the driver's call record
+
+Round 82 (`meas107-lab`) dragged the Safari-sized window with the processors' boost off and on, in one run, with the kernel reporting the
+boost in force ("boost 1 in 2390 looks", cluster 1 at its top level 81 % of the minute, levels 23.6 of 27 and 22.5 of 26 on average):
+
+| | glass, program / finger | opaque, program / finger | swap to panel, glass / opaque |
+|---|---|---|---|
+| as it is | 89.2 / 69.8 a second | 89.3 / 80.7 | 9.7 / 4.0 ms |
+| boost | 89.2 / 69.8 | 89.3 / 81.1 | 9.8 / 4.1 |
+
+Nothing moved: the processors' speed is not the limit of the large window either, with 5 ms of work a picture on WindowServer's thread.
+The driver's own record of the graphics calls in a two-second drag says where the time goes instead: WindowServer made 267 waits for a
+fence that took 2,075 ms together (7.8 ms each on average, 12.4 ms at most) and 266 submits of 36 us each. WindowServer waits for the
+GPU. The GPU, at its top level of 1200 MHz through the glass drag, was 52 to 60 % busy at 89 pictures a second: 6.5 ms of GPU a picture
+of frosted glass, more than one refresh of 6.06 ms. With the swap depth of two, a picture whose GPU work outlasts a refresh pushes the
+next one to the refresh after: the 1-2-1-2 rhythm of the gap histogram. The opaque window at 902 to 1200 MHz, 26 to 57 % busy: about
+4 ms of GPU a picture for a composition of one window and the wallpaper into a 3K picture, which the GPU's bandwidth would allow in a
+fraction of that. The GPU's time a picture, not the processors', is the lever: the plug-in's command stream for WindowServer's passes
+(round 83 tries mzakamin-hub's newer series, with its binning pass, the CCU rule and the tiled small render targets), and for the glass
+the blur itself.
+
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
   does in that frame (a `log show` of SkyLight around the gap, and the GPU submit sizes the Metal plug-in logs).
-- The clock boost (build 92): no gain on the small animations in round 72, with the switch in force; it stays off there. Tried on the
-  large window, where the processor time is the limit, in round 82.
+- The clock boost (build 92): no gain on the small animations in round 72, and none on the large window in round 82, with the switch in
+  force both times. It stays off.
 - The monitor's copy thread: four threads bought little (round 74); the copy is bound by the memory path.
 - The monitor without any copy: as Apple does it, WindowServer draws straight into the memory the display controller scans (the monitor needs
   no turn, unlike the panel). Read chenyuhao0628's "DPU zero-copy flip proof" (Gen 4 toolkit 2, docs/community.md) first; the owner finds the
   tablet hot with the monitor attached (2026-12-24), and the copy is a share of that.
-- The large window's composition, 89 pictures a second: with the swap call off WindowServer's thread (round 79, `baldur-gpu-turn=2`) what
-  remains is 5 ms of processor time a picture on its main thread, half of it Core Animation's own layer render, a fifth the plug-in's command
-  emission (mzakamin-hub's per-draw series, 0195 to 0212, cannot be applied to the series in use; the newer series drew a green block in
-  round 60), and the clusters at their middle levels. Next: the processors' boost while pictures keep coming (round 82), the GPU's clock
-  during opaque drags, and the newer plug-in series or a port of its per-draw patch.
+- The large window's composition, 89 pictures a second: not the swap call (off the thread since round 79), not the processors' clocks
+  (round 82), not the plug-in's commit nor the kernel's cache maintenance (round 76). The GPU takes 6.5 ms a picture of frosted glass and
+  about 4 ms of an opaque window at its top clock (round 82), more than or near a refresh, and the swap depth of two turns that into
+  every other refresh. Next: the newer plug-in series (round 83) and what WindowServer's passes cost on the GPU one by one.
 - The periodic 18 to 30 ms gaps of the program-moved window, at the same moments in every run.
 
 ## Known shortcomings
