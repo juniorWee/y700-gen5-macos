@@ -1,151 +1,147 @@
-# macOS 27.3 on the Lenovo Legion Y700 Gen 5 (TB323FU)
+# 联想拯救者 Y700 五代（TB323FU）运行 macOS 27.3
 
-English | [简体中文](README.zh-CN.md)
+简体中文 | [English](README.en.md)
 
-> **中文简介：** 在联想拯救者 Y700 五代（TB323FU，骁龙 SM8850P）上直接运行 macOS 27.3，不是虚拟机。目前可用：显卡加速桌面、165 Hz 原生分辨率、触摸、中英文屏幕键盘、Wi-Fi、扬声器、视频硬解、蓝牙、隔空投送、Apple 账户登录、电池和按键；画面可跟随平板方向翻转，也可锁定；外接显示器和摄像头已能显示画面，仍在完善。完整的功能状态、已知问题和风险见[中文说明](README.zh-CN.md)。
+![平板上的 macOS 桌面，由 Adreno 840 绘制](docs/images/desktop.png)
 
-![macOS desktop on the tablet, drawn by the Adreno 840](docs/images/desktop.png)
+*平板自己的画面，由显示驱动于 2026 年 12 月 24 日截取。账户名和序列号已涂掉。*
 
-*The tablet's own picture, taken by the display driver on 24 December 2026. The account's name and the serial number are painted over.*
+在联想拯救者 Y700 五代（TB323FU，代号 baldur，骁龙 SM8850P，16 GB）上直接运行 macOS 27.3（26C5035r），不是虚拟机。启动过程：UEFI（Mu-Silicium）→ [UniXNU](https://github.com/UniXNU/UniXNU) → DarwinBoot → XNU。安卓保留在平板上，macOS 从内存启动，**不刷写任何启动分区**。
 
-Bare-metal macOS 27.3 (26C5035r) on the Lenovo Legion Y700 Gen 5 (TB323FU, "baldur", Snapdragon SM8850P, 16 GB), without a virtual machine. Boot chain: UEFI (Mu-Silicium) → [UniXNU](https://github.com/UniXNU/UniXNU) → DarwinBoot → XNU. Android stays on the tablet; macOS starts from RAM and **no boot partition is flashed**.
+这是业余爱好项目，仍在开发。请先看[风险和限制](#风险和限制)。
 
-This is a hobby experiment, still in development. Read [Risks and limits](#risks-and-limits) first.
+- 有同款平板：[从原厂系统到 macOS 桌面](docs/from-zero.md)（英文），逐步说明，并标明哪些步骤还没有验证过。
+- 移植到别的设备：[单独使用某个驱动](docs/reuse.md)（英文），写明每个驱动控制什么硬件、需要改哪些地方。
+- 想帮忙或反馈问题：[CONTRIBUTING.md](CONTRIBUTING.md)（英文），用中文提问也可以。
 
-- You have the same tablet: [from a stock tablet to the desktop](docs/from-zero.md), step by step, with what is not proven.
-- You port another device: [taking single drivers](docs/reuse.md), with what each one drives and what has to be changed.
-- You want to help or report something: [CONTRIBUTING.md](CONTRIBUTING.md).
+## 进度
 
-## Progress
+截至 2026 年 12 月 24 日：macOS 能启动、自动登录，以屏幕原生分辨率和 165 Hz 显示横屏桌面，画面由显卡绘制。触摸、平板式屏幕键盘（中文和英文）、Wi-Fi、扬声器、视频硬解、电源键和音量键、电池、时钟、亮度都可以用，画面会跟着平板的方向翻转，也可以锁定。
 
-As of 24 December 2026, macOS starts, logs in by itself and shows a landscape desktop at the panel's own resolution and 165 Hz, drawn by the GPU. Touch, a tablet-style on-screen keyboard (Chinese and English), Wi-Fi, speakers, hardware video decoding, the power and volume keys, battery, clock and brightness work. The picture follows the way the tablet is held, or stays locked.
+![文本窗口上的屏幕键盘](docs/images/keyboard.png)
 
-![The on-screen keyboard over a text window](docs/images/keyboard.png)
+*为这个移植专门做的屏幕键盘，另有拼音九宫格。*
 
-*The on-screen keyboard made for this port. It has nine keys for pinyin too.*
+<img src="docs/images/portrait.png" width="420" alt="竖屏桌面和键盘">
 
-<img src="docs/images/portrait.png" width="420" alt="The desktop held upright, with the keyboard">
+*竖着拿时，桌面会跟着转成竖屏。*
 
-*Held upright, the desktop turns with the tablet.*
+### 功能状态
 
-### Status
+“可用”表示在这台平板上跑通过；“部分可用”表示只有一部分跑通，见说明；“开发中”表示代码正在写，还没上过真机。
 
-"Verified" means it ran on this tablet. "Partly" means some of it did, see the notes. "In progress" means it is being written and has never run on the tablet.
-
-| Part | State | Notes |
+| 部分 | 状态 | 说明 |
 | --- | --- | --- |
-| UEFI, UniXNU, XNU | Verified | Mu-Silicium platform package `baldurPkg` |
-| Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition. Transfers without cache maintenance, several reads at once: 2.0 GB/s in one thread, 4.5 GB/s with four, writing 1.5 GB/s; 962,432 blocks written, read back and compared without an error ([docs/baldur-storage.md](docs/baldur-storage.md)) |
-| Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, one picture pixel per panel pixel. No notch: the menu bar runs across the whole width |
-| Colours | Verified | White is set to D65 from the factory calibration that the tablet carries, or from the vendor's typical values; it can be switched off in the Y700 menu. The menu app installs a colour profile with the panel's real primaries (about P3), and macOS converts sRGB pictures to it |
-| Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves. Heavy pictures get a second refresh, so small animations of windows have 0.1 % late pictures instead of 5 %. A window going to full screen still loses pictures ([docs/baldur-gpu-display.md](docs/baldur-gpu-display.md)) |
-| Automatic rotation | Verified | The accelerometer turns the picture over when the tablet is held the other way round, with a short animation. The Y700 menu in the menu bar locks it. Upright too, once "Allow Portrait" is chosen there: all four directions passed in an automatic test, 0.2 to 0.5 s each; nobody has used it by hand yet |
-| Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm. When it hangs it is restarted: with a hang made on purpose, noticed after 1.4 s and running again 22 ms later, with the desktop and all programs still there |
-| OpenGL | Partly | macOS's own OpenGL 4.1 runs through Metal on the Adreno, in windows too. In an automatic test 11 of 12 checks were right; depth came out wrong because two parts converted it; that is corrected, not tried again yet. Off by default (`baldur-gl`), then the processors draw it ([docs/baldur-opengl.md](docs/baldur-opengl.md)) |
-| Touch | Verified | Published as a native ten-finger touch screen. New, not run yet: the controller is only read when it announces something, which should take most of the idle load off the processors ([docs/baldur-touch.md](docs/baldur-touch.md)) |
-| On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English, opens in text fields or from a button. It stays at the bottom and moves a covered window up. Drag its handle to change the height; it can also float as a small keyboard and be resized at the corners (used by hand). Each key gives a short vibration. It stays away while a USB keyboard is attached. It also opens on the lock screen, but what was typed there did not arrive; that is changed, not run yet |
-| Speakers | Verified | Both amplifiers. For safety 16 to 20 dB below Android's level. The vendor's measured correction for these speakers, when you give the build your own tablet's file |
-| Sound effect | Partly | Runs in the audio service on the tablet; nobody has judged its sound yet. Our own, in place of Android's Dolby processing: virtual bass, wider stage, clearer voices, three-band compressor, limiter. Off, music or film in the Y700 menu |
-| Power and volume keys | Verified | The power key turns the screen off and on, held for a second and a quarter it opens macOS's window with Restart and Shut Down. The volume keys change the volume |
-| Sleep | Partly | Only the screen goes off, also when idle (time chosen in the menu bar). A real sleep in the manner of Linux's s2idle is written ([docs/baldur-sleep.md](docs/baldur-sleep.md)) and off by default. In its first test the kernel stopped before it slept (a loop counted more cores than the chip has); that is corrected, not tried again yet |
-| Battery | Verified | Level, charging state, voltage, temperature |
-| Date and time | Verified | From the PMIC's counter and Android's stored offset; nothing is written |
-| Screen brightness | Verified | macOS's own brightness control, up to the panel's 600 nits |
-| Processor clocks and temperature | Verified | Full clocks when needed, taken back above 93 C and when the battery gets warm. The clocks follow the work: in an automatic test the chip had about 50 C on average instead of 60 C |
-| Memory clock | Partly | The memory answers our requests: 69 GB/s with several cores at the highest clock, 41 GB/s without a request, Android has 77. The mode that follows the work reaches 47 so far. Off by default (`baldur-mem`, [docs/baldur-memory-clock.md](docs/baldur-memory-clock.md)) |
-| Wi-Fi (WCN7860) | Verified | Joins networks from macOS's own menu and by itself after a start; 573 Mbit/s link rate seen, an address about 3 s after the radio's start. Access points that announce a power limit now work too |
-| Network shares (SMB) | Not tried yet | macOS's own SMB client is in the kernel collection now, as in UniXNU since 11f8d60 |
-| USB host | Partly | On the connector at the short edge: a hub, keyboards and an Ethernet adapter are recognized; not each of them was used |
-| Bluetooth (WCN7860) | Verified | macOS's own bluetoothd runs on it; used by hand with a real device |
-| AirDrop | Verified | Used by hand with a real device |
-| Memory | Verified | macOS gets 13 GB of 16 GB |
-| Restart into Android | Verified | File systems are written first. See the note on Android's start below |
-| External display (USB-C DisplayPort) | Partly | On the connector at the long edge. A 4K monitor shows the whole desktop at 3840 x 2160 and 60 Hz (used by hand). Open: another resolution cannot be chosen in System Settings yet, and while the monitor was attached a small coloured block flickered now and then in a corner of the tablet's own screen |
-| Sound over the external display | Not tried yet | A second output named after the monitor, 48 kHz stereo ([docs/baldur-dp-audio.md](docs/baldur-dp-audio.md)), off by default (`baldur-dp-audio`) |
-| Processor idle states | Partly | One retention state below WFI. Runs without trouble; the power it saves is not measured yet, so it is off by default |
-| Apple Account | Verified | Signing in works, with password and verification code. macOS's account programs must not see a virtual machine for this (`vmm-hide`), and the serial numbers must be the tablet's own random ones |
-| "Open Anyway" for programs Apple has not checked | Not tried yet | Today it fails whatever password is typed. A password check that macOS accepts for it is written ([docs/baldur-securetoken.md](docs/baldur-securetoken.md)), off by default (`baldur-securetoken`); read there what it costs before you switch it on |
-| Vibration | Verified | Two AW86937 motors; used by the on-screen keyboard, can be switched off in the Y700 menu |
-| Torch | Not tried yet | The rear camera's LED, three levels, from the Y700 menu ([docs/baldur-torch.md](docs/baldur-torch.md)), off by default (`baldur-torch`) |
-| Ambient light sensor | Verified | macOS sees it as its own light sensor and can adjust the brightness by itself. Small changes are kept from it, because each one started a fade that made animations stutter |
-| Video decoding in hardware | Verified | H.264, HEVC (8 and 10 bit, up to 4K), VP9 and AV1 through VideoToolbox. All six test clips came out bit for bit as from software, at 296 pictures per second in 4K and 618 to 978 below that. Protected films do not play |
-| Microphones | Partly | Both record and appear as an input. Their level in a quiet room is plausible; nobody has judged a recording yet |
-| Cameras | Partly | One front and one rear sensor, about 30 frames per second. Photo Booth shows the picture (used by hand). Colour and exposure are simple so far |
-| microSD | Partly | The driver runs; no card has been tried yet |
-| Battery charge limit | Partly | 80 % in the Y700 menu; not observed over a full charge yet |
-| Starting without a computer | Not yet | Every start needs `fastboot boot` |
+| UEFI、UniXNU、XNU | 可用 | Mu-Silicium 平台包 `baldurPkg` |
+| 存储（UFS） | 可用 | macOS 镜像是安卓数据分区里一个位置固定的文件。传输时不再逐行清理缓存，并且能同时进行多个读取：单线程读 2.0 GB/s，四个同时读 4.5 GB/s，写 1.5 GB/s；写入后读回比对 962,432 块，没有错误（[docs/baldur-storage.md](docs/baldur-storage.md)） |
+| 显示 | 可用 | 1904 x 3040 屏幕，由驱动转成横屏，像素一一对应，不缩放。没有刘海，菜单栏是完整的一条 |
+| 颜色 | 可用 | 白点按平板里的出厂校准（没有就用厂家典型值）调到 D65，可在 Y700 菜单里关掉；菜单程序会安装按屏幕真实色域（接近 P3）生成的颜色档案，macOS 会据此正确换算 sRGB 图片 |
+| 刷新率 | 可用 | 165 Hz，实测 166.9 Hz，没有迟到的帧；三缓冲，不撕裂；画面静止时自动降低。复杂画面多给一次刷新的时间，窗口小动画的迟到帧从 5% 降到 0.1%；窗口进入全屏时仍会掉帧（[docs/baldur-gpu-display.md](docs/baldur-gpu-display.md)） |
+| 自动旋转 | 可用 | 反过来拿平板时，画面带动画翻转；在菜单栏的 Y700 菜单里可以锁定方向。在那里打开“允许竖屏”后，四个方向都会跟着转：自动测试全部通过，每次 0.2 到 0.5 秒，还没有人亲手用过 |
+| Adreno 840 显卡（Metal） | 可用 | 最高 1200 MHz，发热时降低；卡死后会自动重启显卡：人为制造一次卡死，1.4 秒后发现，22 毫秒后恢复，桌面和应用都还在 |
+| OpenGL | 部分可用 | macOS 自带的 OpenGL 4.1 已能通过 Metal 在 Adreno 上绘制，窗口也正常。自动测试 12 项对了 11 项，深度值不对，原因是两个环节各换算了一次，已改正，还没再试。默认关闭（`baldur-gl`），关闭时由处理器绘制（[docs/baldur-opengl.md](docs/baldur-opengl.md)） |
+| 触摸 | 可用 | 以原生十点触摸屏的形式提供给系统。新改动（还没上真机）：触控芯片有新数据时才去读取，应能去掉大部分空闲时的处理器占用（[docs/baldur-touch.md](docs/baldur-touch.md)） |
+| 屏幕键盘 | 可用 | 自己做的：26 键和 9 键，拼音带候选词，也支持英文；点输入框或按钮弹出。键盘固定在底部，被挡住的窗口会自动上移；拖动把手可以改高度，也可以变成浮动小键盘、拖角改大小；按键带轻微震动；接了 USB 键盘就不弹。锁屏界面也能弹出，但按键没有输入进去；已修改，还没上真机 |
+| 扬声器 | 可用 | 左右两个功放都工作；为了安全，音量比安卓低 16 到 20 dB；编译时放入自己平板里的文件，就能用上厂家对喇叭的测量校正 |
+| 音效 | 部分可用 | 已在平板的音频服务里运行，还没有人评价过听感。自己写的，代替安卓上的杜比处理：虚拟低音、声场加宽、人声增强、三段压缩、限幅；在 Y700 菜单里选关闭、音乐或电影 |
+| 电源键和音量键 | 可用 | 电源键开关屏幕，按住约 1.25 秒打开 macOS 的重启、关机窗口；音量键调音量 |
+| 睡眠 | 部分可用 | 目前只是熄屏，闲置时也会熄屏（时间在菜单栏里选）。真正的睡眠（类似 Linux 的 s2idle）已写好（[docs/baldur-sleep.md](docs/baldur-sleep.md)），默认关闭。第一次测试时内核在睡下之前就停了（一个循环数的核心比芯片实际的多），已改正，还没再试 |
+| 电池 | 可用 | 电量、充电状态、电压、温度 |
+| 日期和时间 | 可用 | 读取电源芯片的计数和安卓保存的偏移，不写入任何内容 |
+| 屏幕亮度 | 可用 | 使用 macOS 自带的亮度调节，最高到屏幕的 600 尼特 |
+| 处理器频率和温度 | 可用 | 需要时满频运行，超过 93 °C 或电池变热时降低。频率随负载变化：自动测试里芯片平均约 50 °C，之前约 60 °C |
+| 内存频率 | 部分可用 | 内存会响应我们的调频请求：最高频率下多核读取 69 GB/s，不请求时 41 GB/s，安卓是 77 GB/s。随负载调节的模式目前只到 47 GB/s。默认关闭（`baldur-mem`，[docs/baldur-memory-clock.md](docs/baldur-memory-clock.md)） |
+| Wi-Fi（WCN7860） | 可用 | 在 macOS 自带菜单里连接，开机后自动重连；见过 573 Mbit/s 的连接速率，无线模块启动后约 3 秒拿到地址；会公布功率上限的接入点现在也能正常使用 |
+| 网络共享（SMB） | 还没试过 | macOS 自带的 SMB 客户端现在已放进内核集合，做法同 UniXNU 11f8d60 |
+| USB 外设 | 部分可用 | 短边接口：能识别扩展坞、键盘和有线网卡，没有逐个试用 |
+| 蓝牙（WCN7860） | 可用 | 使用系统自带的 bluetoothd，已用真实设备手动试过 |
+| 隔空投送（AirDrop） | 可用 | 已用真实设备手动试过 |
+| 内存 | 可用 | 16 GB 中 macOS 可用 13 GB |
+| 重启回安卓 | 可用 | 会先写完文件系统；安卓启动的问题见下 |
+| 外接显示器（USB-C DisplayPort） | 部分可用 | 长边接口。4K 显示器能以 3840 x 2160、60 Hz 显示完整桌面（手动试过）。还没解决：系统设置里不能选别的分辨率；接着显示器时，平板自己的屏幕角落偶尔有一小块彩色闪烁 |
+| 外接显示器的声音 | 还没试过 | 系统里会多出一个以显示器命名的输出，48 kHz 立体声（[docs/baldur-dp-audio.md](docs/baldur-dp-audio.md)），默认关闭（`baldur-dp-audio`） |
+| 处理器空闲省电 | 部分可用 | WFI 之下唯一的一档保持状态；运行稳定，省多少电还没测出来，所以默认关闭 |
+| Apple 账户 | 可用 | 可以登录，密码和验证码都正常。前提是账户相关的程序看不到“虚拟机”标志（`vmm-hide`），并且序列号是这台平板自己的随机号码 |
+| “仍要打开”未经苹果检查的应用 | 还没试过 | 目前不管输入什么密码都会失败。macOS 认可的密码核对方式已写好（[docs/baldur-securetoken.md](docs/baldur-securetoken.md)），默认关闭（`baldur-securetoken`）；打开之前请先看里面写的代价 |
+| 震动 | 可用 | 两个 AW86937 马达；屏幕键盘在用，可在 Y700 菜单里关掉 |
+| 手电筒 | 还没试过 | 后置摄像头旁的 LED，三档亮度，在 Y700 菜单里开关（[docs/baldur-torch.md](docs/baldur-torch.md)），默认关闭（`baldur-torch`） |
+| 环境光传感器 | 可用 | macOS 把它认成自带的光线传感器，可以自动调节亮度。微小的变化不再告诉它，因为每次变化都会引起一段渐变，让动画卡顿 |
+| 视频硬解 | 可用 | 通过 VideoToolbox 解码 H.264、HEVC（8 位和 10 位，最高 4K）、VP9 和 AV1。六段测试视频的结果和软件解码逐位相同，4K 每秒 296 帧，其余每秒 618 到 978 帧。有版权保护的影片不能播放 |
+| 麦克风 | 部分可用 | 两个麦克风都能录音，系统里能看到输入设备；安静房间里的电平合理，还没有人听过录音效果 |
+| 摄像头 | 部分可用 | 前置和后置各一个传感器，约每秒 30 帧，Photo Booth 能显示画面（手动试过）。颜色和曝光目前只做了简单处理 |
+| microSD 卡 | 部分可用 | 驱动能运行，还没插过卡 |
+| 充电上限 | 部分可用 | 在 Y700 菜单里可限制到 80%，还没观察过一次完整充电 |
+| 不接电脑启动 | 还不行 | 每次启动都需要 `fastboot boot` |
 
-### Known problems
+### 已知问题
 
-- Android can stop on its boot screen when it is started with a USB hub on the connector at the short edge. It did so after four macOS sessions, each time with the same hub connected, and once a second restart did not help. The processor that looks after battery and USB-C answers for about three seconds and then no more, and Android waits for it. At least one start with the hub was normal, and so were more than 20 without it. **Unplug the hub before you restart into Android.** If it hangs, `adb` with root usually works already, and `tools/to-fastboot.sh` leads on to the next `fastboot boot`. macOS closes its connection to that processor before a restart, which was not enough.
-- `adb reboot bootloader` often ends in Android instead of fastboot. Before every restart Android tells the same processor that the system goes, and the power chips then lose their supply for a moment, together with the reason for the restart. `tools/to-fastboot.sh` restarts without that message and was in fastboot after 15 seconds at the first try.
-- A few apps may open by themselves after login.
-- System Settings > Displays takes one or two seconds to open. Most of that is one small picture of the wallpaper: macOS 27's default wallpaper is stored as HEVC 4:4:4, which the chip's decoder cannot do, so macOS decodes it on the processors. It takes 1.2 s, 2 s the first time.
-- The first start of an app is slow, because its graphics shaders are compiled then. Later starts take them from a cache, now also in sandboxed apps and System Settings pages.
+- 短边接口接着 USB 扩展坞时启动安卓，安卓可能卡在开机画面。四次用完 macOS 后出现过，每次都接着同一个扩展坞，其中一次再重启也没用。原因是管电池和 USB-C 的处理器只回应了大约三秒就不再回应，安卓一直在等它。接着扩展坞也至少有一次正常启动；不接时启动了二十多次，都正常。**重启回安卓之前请先拔掉扩展坞。** 卡住时，带 root 的 `adb` 通常已经能用，可以用 `tools/to-fastboot.sh` 直接进入下一次 `fastboot boot`。macOS 会在重启前断开与这个处理器的连接，但这还不够。
+- `adb reboot bootloader` 经常进不了 fastboot，又回到安卓。原因是安卓每次重启前都会通知上面那个处理器“系统要关了”，随后电源芯片会短暂断电，重启的目的也就丢了。`tools/to-fastboot.sh` 重启时不发这个通知，第一次就在 15 秒后进入了 fastboot。
+- 登录后可能有几个应用自己打开。
+- “系统设置 > 显示器”要一两秒才能打开，时间主要花在一张壁纸缩略图上：macOS 27 的默认壁纸是 HEVC 4:4:4 格式，芯片的硬解不支持，只能由处理器解码。这一步要 1.2 秒，第一次要 2 秒。
+- 应用第一次打开比较慢，因为这时要编译显卡着色器；之后会用缓存，沙盒应用和系统设置的各个页面现在也能用上。
 
-### Next
+### 接下来
 
-1. The GPU core sleeping between pictures: works in three tests, stays off until a longer one has passed.
-2. Other resolutions on the USB-C monitor.
-3. Less heat: clocks of processor and GPU that follow the work.
-4. Colour and exposure of the cameras done properly.
-5. Idle states of the processor, then real sleep.
-6. Starting macOS without a computer.
+1. 画面之间让显卡核心断电：三次测试正常，长时间测试通过之前保持关闭。
+2. 让 USB-C 外接显示器能切换分辨率。
+3. 降低发热：处理器和显卡按负载调频。
+4. 把摄像头的颜色和曝光做好。
+5. 处理器空闲省电，然后是真正的睡眠。
+6. 不接电脑启动 macOS。
 
-## Risks and limits
+## 风险和限制
 
-- For the **TB323FU** only. For other models see the projects under [Credits](#credits).
-- Needs a bootloader that accepts `fastboot boot`, and root in Android. You will lose data and may brick the tablet. At your own risk.
-- **Never** relock the bootloader, and never write `efisp`, `abl` or `xbl` by hand. (The usual way to root this tablet lets the tool LTBox write `efisp`; see step 1 of [docs/from-zero.md](docs/from-zero.md).)
-- `ShengUfs` needs a table (`PinnedExtentsTable.h`) that says where the macOS image lies on **your** flash. Another tablet's table makes the driver write into foreign data, so it is not here. Make your own: [docs/from-zero.md](docs/from-zero.md), step 9.
-- An image with automatic login holds the password in reversible form. Never share one.
+- 只适用于 **TB323FU**。其他型号请看[致谢](#致谢)里列出的项目。
+- 需要能接受 `fastboot boot` 的 bootloader，以及安卓的 root 权限。会丢失数据，也可能变砖，后果自负。
+- **千万不要**重新锁定 bootloader，也不要手动写入 `efisp`、`abl`、`xbl`。（这台平板常用的 root 方法会由 LTBox 工具写入 `efisp`，见 [docs/from-zero.md](docs/from-zero.md) 第 1 步。）
+- `ShengUfs` 需要一张表（`PinnedExtentsTable.h`），写明 macOS 镜像在**你的**闪存里的位置。用别人平板的表会写坏其他数据，所以仓库里没有。请按 [docs/from-zero.md](docs/from-zero.md) 第 9 步自己生成。
+- 带自动登录的镜像里，密码可以被还原，不要分享给别人。
 
-## What is not here
+## 仓库里没有什么
 
-No Apple files, no Lenovo or Qualcomm firmware, no bootable images and no keys, now or later. Take the firmware from your own tablet and macOS from Apple, and check for yourself what Apple's licence and your local law allow.
+没有苹果的文件，没有联想或高通的固件，没有可启动的镜像，也没有密钥，以后也不会有。固件请从自己的平板提取，macOS 请从苹果获取，并自行确认苹果的许可协议和当地法律是否允许。
 
-## Layout
+## 编译
 
-| Path | Content |
+完整步骤和全部命令见 [docs/from-zero.md](docs/from-zero.md)（英文）。需要一台装有 Xcode 的 Apple 芯片 Mac 和大约 100 GB 空间。目前没有一键安装，也还没有人在第二台平板上重复过。大致过程：
+
+1. `bash tools/setup-sources.sh`：按固定版本下载全部源码，并打上我们的补丁。
+2. `bash tools/pull-firmware.sh`：从你自己已 root 的平板复制固件和校准文件，只读取，不写入；加 `--dry-run` 可以先看清单。
+3. 自己准备仓库里不能放的东西：从苹果的恢复文件取得 macOS 内核和系统镜像，建立带有你账户的数据卷，在平板上为它们留出位置，并生成记录这个位置的表。
+4. `bash tools/build-nm-bundle.sh`：编译 Metal 插件。
+5. `bash tools/build-m3-image.sh logs/build.log`，然后 `bash tools/boot-image.sh 镜像文件`。
+
+每个驱动都有自己的启动参数，0 是关闭，1 是只读取硬件、不改动。新驱动请从 1 开始试。
+
+## 目录
+
+| 路径 | 内容 |
 | --- | --- |
-| `src/UniXNU-baldur/` | The UniXNU board repository: configuration, kernel patches, drivers |
-| `src/UniXNU-baldur/package/Baldur*`, `adreno840` | Driver sources; `UPSTREAM` in each folder names origin and licence |
-| `patches/ShengUfs.patch` | Changes to the storage driver |
-| `tools/` | Scripts that fetch the sources and your tablet's files, build, boot, fetch logs and check images |
-| `docs/` | [from-zero.md](docs/from-zero.md): the whole way. [reuse.md](docs/reuse.md): for porters. One page per driver: boot arguments, log lines, what is verified |
-| `experiments/` | Kernel patches that are in no image, and tests that run on a Mac |
+| `src/UniXNU-baldur/` | UniXNU 的板级仓库：配置、内核补丁、驱动 |
+| `src/UniXNU-baldur/package/Baldur*`、`adreno840` | 驱动源码，各目录里的 `UPSTREAM` 写明来源和许可证 |
+| `patches/ShengUfs.patch` | 对存储驱动的改动 |
+| `tools/` | 下载源码、提取自己平板上的文件、编译、启动、取日志和检查镜像的脚本 |
+| `docs/` | [from-zero.md](docs/from-zero.md) 是完整流程，[reuse.md](docs/reuse.md) 写给移植者。每个驱动一页：启动参数、日志含义、验证到什么程度（均为英文） |
+| `experiments/` | 没有放进任何镜像的内核补丁，以及可以在 Mac 上运行的测试 |
 
-## Building
+## 可能帮你省时间的经验
 
-The whole way, with every command: [docs/from-zero.md](docs/from-zero.md). It is not a one-click recipe, and nobody has repeated it on a second tablet yet. It needs an Apple silicon Mac with Xcode and about 100 GB of free space.
+- arm64e 内核里的 C 代码要加 `-mkernel` 编译。不加的话，函数指针的签名方式不同，C++ 第一次调用它就会内核崩溃。`tools/check-pac.py` 能找出这样的目标文件。
+- NativeMetal 插件的包旁边要有一个名为 `NativeAdrenoMetal.publish` 的文件，否则 Metal 拿不到显卡，WindowServer 会在 30 秒后退出，而且不说明原因。
+- DSP 的路由（QRTR）发出十个包后就会停下，直到收到 RESUME_TX，其中要写**接收方**的端口，不是发送方的。好几个移植项目共用的那份路由代码写错了。
+- ath12k 会把路由器公布的功率上限写给整个射频，之后 WCN7860 什么也收不到：能加入网络，但拿不到地址，然后以原因 4 断开。应当把上限只写给这条连接（`package/BaldurWifi/ath12k/0012`，由 linux-perpetua 项目发现）。
+- 同一条显示通路上还有别的刷新没完成时，刚交给显示控制器的地址看起来像“没有生效”。不要只看一次就断定它不再响应。
+- 比较两次启动要看启动 UUID，不要看时间：没有时钟驱动时，每次启动的起始时间都相同。
 
-In short:
+## 致谢
 
-1. `bash tools/setup-sources.sh` fetches all sources at the right versions and applies our patches.
-2. `bash tools/pull-firmware.sh` copies the firmware and calibration files from your own rooted tablet. It only reads there; `--dry-run` shows the list.
-3. You make what cannot be here: macOS's kernel and system image from Apple's restore file, a volume with your account, a place for them on your tablet, and the table that says where that is.
-4. `bash tools/build-nm-bundle.sh` builds the Metal plug-in (from [iceland-gpu-userland](https://github.com/mzakamin-hub/iceland-gpu-userland) and [NativeMetal](https://github.com/UniXNU/NativeMetal)).
-5. `bash tools/build-m3-image.sh logs/build.log`, then `bash tools/boot-image.sh IMAGE`. The first build makes up serial numbers for your tablet and keeps them in `local/identity`.
+这个移植建立在许多人的工作之上，完整名单和许可证见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 
-Every driver has a boot argument where 0 is off and 1 only looks at the hardware. Start new ones at 1.
+UniXNU 和 UniXNU-sheng、K1ym/UniXNU-wuji、minghangfeng-maker/y700g5-macos（同款平板）、zhangxucheng018/UniXNU-iceland、mzakamin-hub/UniXNU-iceland 和 iceland-gpu-userland、Nothing1024/y700-gen3-macos、chenyuhao0628/legion-y700-gen4-macos、5aaee9/tb322fc-unixnu-macos、ixame/wuji、lenzhang/UniXNU-xiaomipad8pro、yzddmr6/onepluspad-2pro-macos、joonhoekim/tb323fu-linux、Project-Silicium/Mu-Silicium。
 
-## Lessons that may save you time
+## 许可证
 
-- C code in an arm64e kernel needs `-mkernel`. Without it function pointers are signed differently, and the first call from C++ panics. `tools/check-pac.py` finds such objects.
-- The NativeMetal plug-in gives Metal no device unless a file named `NativeAdrenoMetal.publish` lies beside its bundle. WindowServer then aborts after 30 seconds without saying why.
-- The DSP's router (QRTR) stops after ten packets until it gets a RESUME_TX that names the receiving port, not the sender's. The copy of the router code found in several ports names the wrong one.
-- ath12k writes the power limit that an access point announces for the whole radio. After that the WCN7860 hears nothing: joined, no address, link lost with reason 4. Give the limit to the link (`package/BaldurWifi/ath12k/0012`, found by the linux-perpetua project).
-- An address handed to the display controller looks "not taken" while any other flush of the same path is pending. Do not conclude from one look that it has stopped listening.
-- Compare boot UUIDs, not times: without a clock driver every boot starts at the same time.
+我们自己的代码使用 BSD-2-Clause-Patent，见 [LICENSE](LICENSE)。带有其他声明的文件保留各自的许可证，补丁跟随它所修改的项目。带 Wi-Fi 驱动（或视频解码器）编译出的内核，同时含有 GPL-2.0 代码和不能与它一起分发的部分：请只自己编译自己用，不要转发。
 
-## Credits
-
-This port stands on other people's work. The full list with licences is in [THIRD_PARTY.md](THIRD_PARTY.md).
-
-UniXNU and UniXNU-sheng, K1ym/UniXNU-wuji, minghangfeng-maker/y700g5-macos (the same tablet), zhangxucheng018/UniXNU-iceland, mzakamin-hub/UniXNU-iceland and iceland-gpu-userland, Nothing1024/y700-gen3-macos, chenyuhao0628/legion-y700-gen4-macos, 5aaee9/tb322fc-unixnu-macos, ixame/wuji, lenzhang/UniXNU-xiaomipad8pro, yzddmr6/onepluspad-2pro-macos, joonhoekim/tb323fu-linux, Project-Silicium/Mu-Silicium.
-
-## License
-
-Our own code is BSD-2-Clause-Patent, see [LICENSE](LICENSE). Files with another notice keep theirs, and patches follow the licence of the project they change. A kernel built with the Wi-Fi driver (or the video decoder) contains GPL-2.0 code together with parts that cannot be combined with it for distribution: build it for yourself, do not pass it on.
-
-Not affiliated with Apple, Lenovo or Qualcomm. macOS is a trademark of Apple Inc.
+本项目与苹果、联想、高通无关。macOS 是苹果公司的商标。
