@@ -78,15 +78,56 @@ memory (817 MB instead of 427 MB), so the pool stays at its default of 128.
 miaoyu114514-coder/Y700-macOS (Legion Y700 Gen 4, SM8750) reports a 580 × 250 point window moved to and fro by the program at 120 Hz:
 43.0 FPS before and 103 to 115 FPS (mean 109.3) after hardware vsync and page flips. Our `--drag` test moves a window of the same size the
 same way: 159.3 pictures a second at 165 Hz, 164.9 when a finger drags it. The two panels run at different rates, so the figures are
-not the same test at the same rate; a run at 120 Hz on this tablet is pending (the 120 Hz mode is offered with `baldur-modes=1`, but
-WindowServer kept 165 Hz when asked for it in this round, so there is no 120 Hz figure yet).
+not the same test at the same rate; a run at 120 Hz on this tablet is pending (the 120 Hz mode is offered with `baldur-modes=1`; the lab's rate tool
+let the mode lapse before the drag in rounds 61 and 67, see below, and is fixed).
+
+## Round 67: the clocks held high
+
+The same set again on 2026-12-24 (image `meas90-lab`, kernel 89), three times in a row: as it is (processor policy 2, memory mode 2),
+then with the processor policy at its highest and the memory clock fixed (`debug.baldur_cpu_load=0`, `debug.baldur_mem=3`), then as it is
+again. Pictures a second, longest gap, pictures later than 1/120 s:
+
+| Animation | as it is | clocks held | as it is again |
+|---|---|---|---|
+| window comes | 166, 10 ms, 2 | 172, 6 ms, 0 | 169, 10 ms, 1 |
+| window grows | 94, 19 ms, 22 | 110, 18 ms, 19 | 82, 19 ms, 26 |
+| window shrinks | 115, 19 ms, 11 | 149, 12 ms, 7 | 135, 18 ms, 11 |
+| sheet comes | 168, 10 ms, 2 | 171, 8 ms, 0 | 161, 19 ms, 2 |
+| sheet goes | 136, 18 ms, 9 | 168, 12 ms, 1 | 137, 12 ms, 11 |
+| into the Dock | 115, 15 ms, 31 | 115, 13 ms, 32 | 113, 16 ms, 31 |
+| out of the Dock | 131, 13 ms, 28 | 131, 13 ms, 29 | 128, 17 ms, 30 |
+| Mission Control | 115, 54 ms, 12 | 122, 54 ms, 11 | 115, 54 ms, 16 |
+| and back | 152, 16 ms, 9 | 132, 99 ms, 6 | 137, 16 ms, 22 |
+| desktop shown | 133, 45 ms, 11 | 148, 23 ms, 12 | 126, 26 ms, 18 |
+| windows back | 118, 25 ms, 22 | 148, 25 ms, 8 | 131, 25 ms, 14 |
+| full screen | 96, 115 ms, 38 | 98, 115 ms, 31 | 107, 116 ms, 31 |
+| window again | 129, 64 ms, 18 | 153, 32 ms, 5 | 129, 73 ms, 16 |
+| text under a finger | 153, 135 ms, 3 | 166, 7 ms, 0 | 166, 11 ms, 1 |
+| notifications | 94, 79 ms, 15 | 95, 85 ms, 14 | 95, 85 ms, 15 |
+| and away | 168, 8 ms, 0 | 168, 8 ms, 0 | 169, 7 ms, 0 |
+| Settings list, a finger | 160, 12 ms, 93 | 146, 18 ms, 33 | 145, 18 ms, 85 |
+| Safari list, a finger | 52, 147 ms, 97 | 142, 18 ms, 36 | 136, 18 ms, 99 |
+
+(The first Safari run includes Safari's first start.) What the clocks explain: the small lateness. With the clocks held, the window
+and sheet animations lose their late pictures almost entirely, text under a finger has none, and the two lists' late frames drop to a
+third (93 to 33, 97 to 36). What they do not explain: the big gaps. Full screen keeps its 115 ms gap, Mission Control its 54 ms, a
+notification its 85 ms, and the Dock animations their 13 to 16 ms rhythm, to the millisecond, whatever the clocks do. Those are
+drawing costs inside WindowServer (the time it takes to compose that one frame), not a clock ramp. So a clock boost at the start of an
+animation would be worth having for the small jitter and the lists, and the big gaps need a look at what WindowServer draws in that
+one frame. The drag figures were the same as in round 61 (finger 164.7, program 160.2 a second).
+
+The 120 Hz run failed again for a reason now known: `baldur-screens --rate` used `CGDisplaySetDisplayMode`, whose mode lasts only as
+long as the program that asked for it runs. The kernel log shows the frame clock at 120 Hz, and 60 Hz, for the 2.4 s the tool was
+alive, then 165 Hz again before the drag began. The tool now configures the session (`CGCompleteDisplayConfiguration` with
+`kCGConfigureForSession`), as the Displays page does; the 120 and 60 Hz drag figures come with the next round.
 
 ## Open and next
 
-- The periodic 18 to 30 ms gaps of the program-moved window and the 100 ms gap of full screen: next round runs the set with the
-  processor clock policy held at its highest and the memory clock fixed, to tell a clock change from a drawing cost.
-- The lists' 12 ms frames: compare with the clocks held high; if they reach 165, a touch boost is the answer.
-- A run at 120 Hz once the mode change works.
+- The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
+  does in that frame (a `log show` of SkyLight around the gap, and the GPU submit sizes the Metal plug-in logs).
+- A clock boost at the start of an animation and under a finger (the small jitter and the lists' late frames respond to it, round 67).
+- The drag at 120 and 60 Hz, with the rate tool fixed.
+- The periodic 18 to 30 ms gaps of the program-moved window, at the same moments in every run.
 
 ## Known shortcomings
 

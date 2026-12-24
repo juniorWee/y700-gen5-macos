@@ -104,10 +104,16 @@ really received and put on the panel, not an estimate.
   second frame takes two refreshes: the programs' layout time, not the display path).
 - Two optimisations tried, freed GPU memory given back on a thread of its own and a larger WindowServer texture pool, changed nothing
   measurable; the pool also doubled WindowServer's memory, so both stay at their defaults.
+- The set again with the processor at its highest and the memory clock fixed (round 67): the window and sheet animations lose
+  almost all late pictures, text under a finger has none, the lists' late frames drop to a third; but full screen's 115 ms, Mission
+  Control's 54 ms and a notification's 85 ms do not move by a millisecond. Those are WindowServer's cost of composing that one frame,
+  not a clock ramp. Next: a short clock boost at the start of an animation and under a finger, and a look at what WindowServer draws
+  in that frame.
 - Against the Gen 4 port [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS): they report the same
   program-moved window at 120 Hz going from 43 to 109 FPS (mean). Ours, same test, is 159 at 165 Hz, 165 when a finger drags it. The
-  panels run at different rates, so this is not yet the same test under the same conditions; a 120 Hz run is pending (the mode is
-  offered, WindowServer did not switch to it in this round).
+  panels run at different rates, so this is not yet the same test under the same conditions; a 120 Hz run is pending: the lab's rate tool used an
+  API whose mode lasts only while the tool runs, so the panel was back at 165 Hz before the drag (round 67's kernel log shows it);
+  it now configures the session, and the 120 and 60 Hz figures come with the next round.
 
 ## Risks and limits
 

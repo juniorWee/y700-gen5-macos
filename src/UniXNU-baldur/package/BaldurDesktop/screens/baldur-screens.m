@@ -68,7 +68,13 @@ static int rate(double hz)
     }
     if (!best || fabs(CGDisplayModeGetRefreshRate(best) - hz) > 2) return printf("no mode of this size with %.0f Hz; now %s\n", hz, tellMode(now).UTF8String), 1;
     printf("was %s\n", tellMode(now).UTF8String);
-    const CGError error = CGDisplaySetDisplayMode(main, best, NULL);
+    // Not CGDisplaySetDisplayMode: that mode lasts only as long as the program that asked for it runs (round 67: the rate was back at 165 Hz
+    // the moment baldur-screens had exited, before the lab's drag). A configuration for the session stays, as the Displays page's does.
+    CGDisplayConfigRef config = NULL;
+    CGError error = CGBeginDisplayConfiguration(&config);
+    if (error == kCGErrorSuccess) error = CGConfigureDisplayWithDisplayMode(config, main, best, NULL);
+    if (error == kCGErrorSuccess) error = CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+    else if (config) CGCancelDisplayConfiguration(config);
     sleep(2);
     printf("error %d, now %s\n", error, modeOf(main).UTF8String);
     CGDisplayModeRelease(now);
