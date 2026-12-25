@@ -119,7 +119,12 @@ really received and put on the panel, not an estimate.
   its time inside our display driver's swap call, where the processors turned the picture for the upright panel; with the GPU turning it
   behind WindowServer's own work (`baldur-gpu-turn=2`, in the everyday image from day104) every picture reaches the panel 1 ms sooner,
   fewer are late and the kernel's share of a processor while anything moves falls from 37 to 8 %. The large window's rate itself, 89 a
-  second, has not moved yet: the rest is Core Animation's own render of the layer tree, 3.4 ms a picture on that thread, under study.
+  second, has not moved yet. A forced processor boost changes nothing (round 82), nor does mzakamin-hub's newer plug-in series with its
+  binning pass and per-draw savings (round 83, identical to the decimal). The frosted-glass window is bound by the GPU (6.5 ms a picture
+  at 1200 MHz, over one refresh of 6.06 ms); the opaque window needs only 2 to 3 ms of GPU and is bound by the 5 ms of processor time a
+  picture on WindowServer's thread (Core Animation's layer render through the plug-in, plus the plug-in's commit), so a finger moves it one
+  picture every two refreshes. Next: what a Metal call costs in this plug-in against Apple's, and the Turnip route upstream took on
+  2026-12-24 (docs/community.md).
   With a 4K monitor attached the small window's finger drag falls from 165 to 139 a second and the large one does not change; on the
   monitor itself the window moves at the monitor's 60 Hz and loses a picture now and then: the copy of a 4K picture takes 3 to 5 ms on
   four threads as on one (bound by the memory path), and a path without any copy is the next piece of work there.

@@ -360,6 +360,40 @@ fraction of that. The GPU's time a picture, not the processors', is the lever: t
 (round 83 tries mzakamin-hub's newer series, with its binning pass, the CCU rule and the tiled small render targets), and for the glass
 the blur itself.
 
+## Round 83: the newer plug-in series
+
+Round 83 (`meas108-lab`) is round 82's image with the Metal plug-in built from mzakamin-hub's newer series (`test/a840-driver3` at
+562ebd1, patches 0001 to 0212: the binning pass, the CCU rule, tiled small render targets, the LRZ hazard rule, the per-draw processor
+saving) in place of the series in use (0001 to 0128 plus the local seven), verified in the build's addons by the plug-in binary's
+checksum. Nothing moved, to the decimal:
+
+| | round 82, series in use | round 83, newer series |
+|---|---|---|
+| glass, program / finger | 89.2 / 69.8 a second | 89.1 / 70.5 |
+| opaque, program / finger | 89.3 / 80.7 | 89.3 / 81.4 |
+| opaque without a shadow, program / finger | 89.2 / 81.2 | 89.3 / 80.6 |
+| swap to panel, glass / opaque | 9.7 / 4.0 ms | 9.7 / 4.2 |
+| fence waits in a 3 s program drag, glass | 267 of 7.8 ms | 266 of 7.8 ms |
+| fence waits, opaque / without a shadow | 3.0 / 2.2 ms each | 3.1 / 2.2 ms each |
+| WindowServer's thread, 168 samples: in `CGXUpdateDisplay` / layer render / plug-in commit | 90 / 40 / 13 | 89 / 31 / 17 |
+
+The newer series makes the same command stream for WindowServer's passes, at the same GPU cost, with the same processor time to emit
+it. Its 40 screenshots show no green block (the stair-edged block of round 60 was on the lock screen and in the monitor's corner,
+which this round did not visit). It is not adopted: nothing to gain, and the round 60 block unexplained.
+
+The opaque rows say something new. A window without glass and without a shadow costs the GPU 2.2 ms a picture, a third of a refresh,
+and still moves at 89 pictures a second by the program and 81 by a finger: the same as the opaque window with its shadow (3 ms of GPU)
+and the same program rate as the glass window (7.8 ms). So the GPU's time is the limit of the glass window only. The opaque window's cap
+has another cause, common to every window of this size: WindowServer's thread spends about 5 ms on each picture (round 81), close to
+the refresh of 6.06 ms, and the finger drag's 81 a second is one picture every two refreshes (82.5). The lever for the opaque window
+is the processor time a picture on WindowServer's thread, the layer render (2.2 to 2.5 ms of QuartzCore's own code, driven by what the
+plug-in costs per call) and the plug-in's commit (1 ms); for the glass window that and the GPU time. The newer series changed neither.
+
+Upstream moved the same day: yzddmr6's v0.15.0 replaces the NativeMetal plug-in by Metal on Mesa's Turnip and ir3 ("TurnipMetal": submit
+and wait 204 to 24 us, GPU cycles a frame 8.2 M to 4.5 M, a web page scrolling at 115 instead of 84 a second, the lit idle desktop 3.9
+to 3.1 W, all on an SM8750); the Gen 4 ports took it the same day; no A840 port has yet (docs/community.md, 2026-12-25). Whether Mesa's
+A840 support is far enough for that route is the question to answer before more work on the plug-in's patches.
+
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
@@ -370,10 +404,11 @@ the blur itself.
 - The monitor without any copy: as Apple does it, WindowServer draws straight into the memory the display controller scans (the monitor needs
   no turn, unlike the panel). Read chenyuhao0628's "DPU zero-copy flip proof" (Gen 4 toolkit 2, docs/community.md) first; the owner finds the
   tablet hot with the monitor attached (2026-12-24), and the copy is a share of that.
-- The large window's composition, 89 pictures a second: not the swap call (off the thread since round 79), not the processors' clocks
-  (round 82), not the plug-in's commit nor the kernel's cache maintenance (round 76). The GPU takes 6.5 ms a picture of frosted glass and
-  about 4 ms of an opaque window at its top clock (round 82), more than or near a refresh, and the swap depth of two turns that into
-  every other refresh. Next: the newer plug-in series (round 83) and what WindowServer's passes cost on the GPU one by one.
+- The large window's composition, 89 pictures a second: not the swap call (round 79), not the processors' clocks (round 82), not
+  the plug-in's commit nor the kernel's cache maintenance (round 76), not the newer plug-in series (round 83). The glass window is
+  bound by the GPU (6.5 ms a picture at the top clock); the opaque window, at 2 to 3 ms of GPU, by the 5 ms of processor time a picture
+  on WindowServer's thread, which the newer series did not change either. Next: what a Metal call costs under QuartzCore's layer render
+  in this plug-in against Apple's, and the Turnip route upstream took (docs/community.md, 2026-12-25).
 - The periodic 18 to 30 ms gaps of the program-moved window, at the same moments in every run.
 
 ## Known shortcomings
