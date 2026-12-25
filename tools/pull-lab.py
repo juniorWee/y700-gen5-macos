@@ -5,13 +5,17 @@ import os, struct, subprocess, sys, zlib
 from pathlib import Path
 
 LAB = Path(__file__).resolve().parents[1]
-BASE, BLOCK, HEAD = 53385101312, 4096, 4 * 4096   # the 256 MiB below the log window of the pinned file
+BASE, BLOCK, HEAD = None, 4096, 4 * 4096   # the 256 MiB below the log window of the pinned file: its size minus 288 MiB (log=1, log-reserve 1024)
 SHOTS, REPORTS = 40, 160
 
 def region(offset, size, dump):
+    global BASE
     if dump:
         return dump[offset:offset + size]
     p = '/data/local/tmp'
+    if BASE is None:   # the file grew from 50 GB to 431 GiB on 26 December: the windows moved with its end
+        out = subprocess.run(['adb', 'shell', '-n', f"su -c 'stat -c %s {p}/macos-root.img'"], stdin=subprocess.DEVNULL, capture_output=True, check=True).stdout
+        BASE = int(out.strip()) - (32 + 256) * 1024 * 1024
     size = -(-size // BLOCK) * BLOCK
     data = subprocess.run(['adb', 'exec-out', f"su -c '{p}/pinfile readat {p}/macos-root.img /dev/block/by-name/userdata {BASE + offset} {size} 2>/dev/null'"],
                           stdin=subprocess.DEVNULL, capture_output=True, check=True).stdout

@@ -1,0 +1,249 @@
+# Plan: more real performance for daily work (2026-12-26)
+
+What can still make this tablet faster at real work (Photoshop, DaVinci Resolve, a monitor on the desk, hours of load), in the order to try it. Written
+from the code, the logs of rounds 80 to 98 and the community's work of the last days (`community.md`, section 2026-12-26). **Nothing in this plan has
+been built or run.** Where a gain is called an estimate, nobody has measured it on this tablet.
+
+"Series in use" is `patches/nm`; "0212" is `patches/nm212`; "the profiler branch" is `nm-a840-p3` with the capture fix, `patches/nmp3u`.
+
+## Where the time goes today
+
+| Limit | What is known | Source |
+|---|---|---|
+| **Heat rule** | From 40.5 °C of battery the GPU is held at 902 MHz, from 42.5 at 826, of 1200. In rounds 84 to 98 that rule, not the GPU's own heat (56 to 82 °C), held 53 of 99 busy looks. One round fell to 500 MHz, with the GPU at 62 °C and the battery at 44.5. Drags take 9 to 14 W, the idle desktop 3.9 | `performance.md`, "The thermal rules"; `IcelandGpuPower.cpp:1606-1642`; `baldur-idle.md` |
+| **Memory path** | One access costs 138 to 170 ns, under Android 90. One core reads 41 to 54 GB/s, under Android 70. The system cache in front of the memory is never switched on | `baldur-memory-clock.md`; no code in `src/` activates a slice |
+| **Frosted glass** | 7 ms of GPU a picture, so 132 a second instead of 165. One full-screen framebuffer-fetch pass is 45 % of it | `performance.md`, round 88 |
+| **Large programs** | No test of one. Known: wrong results from kernels with SIMD groups, a GPU restart after a dispatch of 0.5 to 1.5 s, at most 4 GiB of GPU memory a program, no argument buffers | `review-2026-12-25.md` part B; `NativeAdrenoSubmit.cpp:1801-1861` |
+| **Monitor** | Every picture copied by the processors: 2.9 to 3.7 ms at 4K, 2 GB/s | `baldur-dp.md`, round 74 |
+| **Memory size** | macOS gets 12.98 GiB, Linux 15.24 | `board.toml:418-422`; the tablet's own memory map |
+
+Opaque windows already reach 165 a second under a finger (round 84), and the main windows of Photoshop and Resolve are opaque. For those programs heat,
+memory and compute come before composition, and the plan is ordered so.
+
+**How much of the glass frame follows the GPU's clock.** The fence wait is 7.0 / 7.4 ms at 1200 MHz (round 84), 7.9 / 8.2 at 902 (93) and 8.1 / 8.4 at 826
+(94). Fitted as a / clock + b, the clock's part at 1200 MHz is about 2.5 ms and the fixed part about 4.7: some 60 % of the frame waits for something other
+than the GPU's core. The memory clock is at its highest in all three (`minBw`, `IcelandGpuPower.cpp:1678-1681`). So for glass fewer bytes and fewer flushes
+count for more than a higher clock. A calculation from three rounds, whose clock moved a little (1050 to 1200 MHz in the cool ones), not a measurement.
+
+## The order
+
+| | Change | What it should give | Effort | Risk |
+|---|---|---|---|---|
+| 1 | The new heat rule, `iceland-gpu-thermal=2` | 1050 to 1200 MHz where it is 826 to 902 today: up to a third more GPU under long load | Small, written | Medium: heat |
+| 2 | Memory: the bandwidth counter repaired (2a), the system cache switched on (2b) | Processors nearer to Android's figures; GPU reads and writes of shared buffers | Small; medium | Low; medium |
+| 3 | A plug-in for large programs: 0212, 0213, 0214, the ir3 order patch, a longer hang rule, and a work benchmark | Right results, no restarts, some blurs many times faster | Medium | Medium |
+| 4 | The 45 % pass, draw by draw | Decides how glass gets under 6 ms | Small | Low |
+| 5 | macOS told to draw less: Reduce Transparency | Glass as cheap as opaque: 7 → 2.6 ms | None | None |
+| 6 | Video: sandboxed programs, HDR formats, the encoder, Resolve itself | Films and exports off the processors | Medium | Low |
+| 7 | Upright framebuffer, measured with `baldur-rotate=0` | Up to 1 ms of GPU a picture | Small to measure | Low |
+| 8 | The monitor: no polling, then no copy | 3 ms of processor and 2 GB/s a picture at 4K | Medium; large | Medium |
+| 9 | 892 MiB more memory | Less swapping in large documents | Medium | High |
+| 10 | Less heat made in the first place | Longer at full clock | Small | Low |
+| 11 | Two hardware rings | A smooth desktop beside a long export | Large | High |
+| 12 | Panel scanned directly | No turn, no second buffer | Large | High |
+
+1, 4, 5 and 7 need no new driver code.
+
+## 1. The heat rule
+
+- **Hypothesis.** The present cap follows the battery, 23 °C and more below anything the GPU's own limit asks for. A rule by the chip's temperature, with the
+  battery as the last guard from 45 °C, keeps 1050 to 1200 MHz through long work.
+- **Change.** `iceland-gpu-thermal=2`, described in `performance.md` ("The new rule"); the image is `meas117-lab`. When this was written its header
+  `GpuThermal.h` was still a draft and not in `package/adreno840`.
+- **Measured by.** The rounds described there: the 900 s lab back to back until the battery passes 40.5 °C, two more, then the old image as the control. Read
+  the `[iceland-gpu] live` and `cap:` lines and the glass drag (131 a second against 119).
+- **Also needed: a steady load.** No lab mode keeps the GPU busy for long: 1750 measures the idle desktop, and the 900 s lab is mostly pauses. Add one that repeats
+  item 3's benchmark (or the glass drag) for 20 minutes and writes a line a minute: GPU clock, watts, GPU, CPU and battery temperature. The clock of minute
+  15 to 20 is the figure that matters for exports.
+- **Expected.** 902 → 1200 MHz is a third more for work that only waits for the GPU's core; glass gets a tenth. How long it lasts is unknown: the case can give
+  off only so much, and after this change the battery reaches its guard sooner.
+- **Next limit after it.** The processors have their own battery rule, 78 % of the clock from 42 °C and 55 % from 44.5 (`BaldurCpuFreq.cpp:52, 359-361`). It is
+  left alone in this round on purpose. It will be the next thing an export meets.
+- **Risk.** A hot case and an older battery. The limits to stop at are in `performance.md` (46 °C of battery, 100 °C of GPU).
+
+## 2. The memory path
+
+### 2a. The bandwidth counter counts, and is refused
+
+- **Finding.** All 18 kernel logs that have the driver's own check say `counter: 48 MB read ... it counted 50331696 MB ... NOT usable`. The code divides the
+  register by 16 (`BaldurMemory.cpp:78-100`), so the register held 0x30000300 to 0x3000030f. Its low 12 bits are 768 units of 64 KiB: **48 MiB, exactly
+  what was read.** Something else stands in the upper bits. Linux's driver for this generation (`icc-bwmon.c`, BWMON v5) uses bits 0 to 11 of its count fields
+  and a window of 20 bits; ours writes 24. So the counter is probably good and only the mask is missing.
+- **What it costs.** `baldur-mem=2` runs without the bandwidth (every report says `0 MB/s on average`) and skips the part of its policy that raises the memory by
+  the traffic (`MemoryPolicy.h:55-59`). It is a likely part of why mode 2 stays far below mode 3: 46.6 against 69.1 GB/s with several cores.
+- **Change.** `BaldurMemory.cpp:78-100` and `:184-188`: mask the value; at the start read 16, 48 and 400 MB and print the raw register each time, which shows how wide
+  the field is. If it is 12 bits it is full at 256 MiB, 5 ms at 50 GB/s, and the looks 100 ms apart need the counter's own window instead.
+- **Measured by.** `baldur-membench` in modes 1, 2 and 3 (`debug.baldur_mem`), the `BALDUR Memory: 20 s by the work` lines, and the watts of the same stretch.
+- **Expected.** Mode 2 near mode 3 under load (estimate). **Risk.** Low: more power when it asks for more. `baldur-mem=0` stays the way back.
+
+### 2b. The system cache
+
+- **Hypothesis.** The chip has a cache between everything and the memory. Linux switches its slices on at the start (`llcc-qcom.c`, `kaanapali_data`, activate_on_init);
+  nothing under macOS does, so all traffic goes to the memory. That fits the long access time.
+- **Change.** After yzddmr6 `13545f4`, `e85bb83` and `293672d`. A kernel patch behind a new word, `baldur-llcc`, in steps:
+  1. `=1` only reads the state of slices 1, 9, 11, 18 and 31 through the broadcast-OR view at 0x34800000 (`live.dts:7612-7616`).
+  2. `=2` activates the processors' slices: 1 (5120 KiB), the SMMUs' 18 (768 KiB) and 31 (512 KiB).
+  3. `=3` also the GPU's, 9 (5632 KiB) and 11 (512 KiB), and tags its traffic with slice 9 in the two `GBIF_SCACHE_CNTL` registers.
+- **What is different here.** Same chip as the OnePlus Pad 4, where the OR view can be read, and the AND view stops with an abort under Gunyah
+  (`hakios_iceland_llcc.c` in UniXNU-iceland). yzddmr6 uses the AND view to see that every bank has finished and a bank's own page to count them. Here the OR
+  view must do, and the number of banks (four) comes from the device tree. All writes belong before the audio DSP starts; after that they end in an SError.
+- **Measured by.** `baldur-membench` (access time, one core, several cores), the glass drag's fence wait, item 3's benchmark; `baldur-llcc=1` and `=3` in turns.
+- **Expected.** On their tablet: GPU writes 14.3 → 23.1 GB/s, reads 43.9 → 48.6, a partial redraw 0.13 → 0.07 ms, and **no gain for blurs, scrolling or video**. So
+  hope for large pictures and buffers shared between processor and GPU, not for glass.
+- **Risk.** Medium. Whether Gunyah lets the writes through on our chip is not known; if not, the tablet resets at the start. Boot from RAM only.
+
+## 3. A plug-in for Photoshop and Resolve
+
+- **Hypothesis.** The large programs are not limited by composition but by what the compute side gets wrong or stops. The series question of rounds 84 to 98 is
+  open only here: on drags all series are the same.
+- **First a benchmark for work.** The lab has nothing that measures it. One tool that uses only what macOS brings: a chain of Core Image filters on a
+  24-megapixel picture, MPS convolutions, Vision's face detection, a film decoded, scaled and encoded again, one kernel of 3 s and one of 8 s. For each the
+  time, the GPU clock and a comparison with the same work on the processors. Without the comparison silent errors stay silent.
+- **Change, one image after another.**
+
+| Image | Contents | Question |
+|---|---|---|
+| A | Series in use | The base |
+| B | 0212 with 0213 and 0214 of `test/a840-driver3` (`9c4cf0e`) and our 0002 to 0007 as they are rebased for 0212 | Are the results right? What do the 32 lanes cost? |
+| C | B with yzddmr6's Mesa patch 0022 (`511603d`) | Blurs with many samples; the glass pyramid too |
+| D | C with the new hang rule in the kernel | Do the 3 s and 8 s kernels survive? |
+| E | D with `NATIVE_METAL_TIER2_ARGBUF=1` | Argument buffers, which both programs ask for (untested) |
+
+- **The compiler patch.** ir3 fills the registers before the first texture fetch and then has to spill. On the A830 a blur of 243 samples went from 26 to 0.39 ms.
+  It applies to the Mesa trees of 0212 and of the profiler branch without a conflict (dry run); it has not been compiled. How many of macOS's shaders are of this kind here
+  is not known.
+- **The hang rule.** Ours judges by the command processor's place every 500 ms: a single dispatch gets 0.5 to 1.5 s, any job 1.5 to 2.5 s (`NativeAdrenoSubmit.cpp:1801-1861`),
+  and after 32 restarts in one start the GPU is given up (`BaldurGpuRecover.h:80-82`). yzddmr6 gives 10 s since 0.15.0, after Core ML jobs of 0.7 s had caused 147 restarts in 7 minutes. counhopig `ffa618c` is better: while the
+  status says the GPU is shading, 10 s; when it is not, 0.5 s; then only the culprit's jobs are dropped. Check the bit on our chip first (theirs is bit 22 of `RBBM_STATUS`).
+  `baldur-gpuhang=<s>` must still recover.
+- **Measured by.** The benchmark in each image; then Photoshop (a large blur, Camera Raw, a filter gallery) and Resolve (a 4K timeline with a grade, an export) by the
+  owner, with the kernel log read for `hang` afterwards.
+- **What stays limited.** No indirect command buffers, no ray tracing, and 4 GiB a program because each one's addresses lie between 4 and 8 GB
+  (`NativeAdrenoMetalV2.mm`, `recommendedMaxWorkingSetSize`). For Resolve the last one is the first to be raised, but only once the rest holds.
+- **Risk.** Medium. All shaders are compiled anew. Round 60's green area came up with the newer series: look at the screenshots. The profiler branch must not go into daily use without its
+  capture fix (rounds 86 to 91).
+
+## 4. The 45 % pass
+
+**What is known (round 88).** The test window is 1400 x 900 points of `NSVisualEffectView`, 2800 x 1800 pixels, 87 % of the screen. One frame under a finger: a pass at 370 x 223 makes
+the blurred small copy (0.6 ms), then a full-screen pass with 6 draws takes 2.7 to 3.6 ms. The opaque window has neither. The pass's largest shader is tiny:
+`fs=02082005` means at most 5 full registers, about 64 instructions, framebuffer fetch, no spilling (`pm4_a740_cabi.h:227`). So arithmetic is not what costs 3 ms.
+
+**What it draws**, by inference: the blurred copy scaled up to the window, then the material's colour layers on top, each reading what is already there.
+
+**Three explanations**, each with its test. All on the profiler branch with `nm-prof=1 nm-prof-every=64`:
+
+| | If this is the cause | Test | Then |
+|---|---|---|---|
+| a | Memory: each draw reads and writes every pixel. Six draws over the whole window would be 242 MB; at the memory's limit (85 GB/s) that is 2.8 ms, which is what is measured. But the frame moved by the program has 16 draws in the same time, so not all are large | Per draw: time, area, shader. Print the pass's flags, which are collected already but not shown (compressed or not, loads, stores) | Tiles for this one pass; compression |
+| b | The drains between the draws | `nm-fbfetch-drain=0` (`emitter.cpp:439-460`): the whole price of the drains, with trails allowed for this one test. Round 86 left out some and gained nothing | Merge draws; drain only where they overlap |
+| c | The overlap mode, which flushes and overwrites | `NATIVE_METAL_FB_FETCH_SPM=1` (`sysmem_3d.cpp:786-805`), never tried; it needs a boot word for WindowServer, as our patch 0008 did for the profiler | Keep it if the pictures stay right |
+
+**Tiles, looked at again.** They lost three times (rounds 85, 87, 91), but no pass in tiles was ever profiled. Round 91 moved the opaque window's framebuffer-fetch passes too, and those have
+few draws to save on. The screen is 23.2 MB and the tile memory 18 MiB, so two tiles should do, and a pass with six full-size draws needs one load and one store instead of six of
+each. Run `nm-fbf-gmem=1` with the profiler and compare this one pass: 2.9 ms in system memory against its time in tiles. If it wins there, the rule is "tiles only above so many
+covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`.
+
+- **Change.** `native-metal-v2-ffi/src/lib.rs:10761-10840`: print the flags. `emitter.cpp:81`: a timestamp behind each draw of a pass over 2 million pixels, with scissor and shader number.
+- **Expected.** If (a) and tiles hold, the pass falls to 1 ms or less and glass to about 5 ms a picture, near 165 a second (estimate). If none holds, item 5 is the answer.
+- **Risk.** Low; RAM boots with the profiler, never daily use. Each armed submit waits for the GPU.
+
+## 5. macOS told to draw less
+
+- **Hypothesis.** System Settings > Accessibility > Display > Reduce Transparency makes these materials opaque, so neither the small copy nor the full-screen pass is drawn.
+- **Change.** None in code. Set it by hand on the tablet. `BaldurDesktop/tune.sh` sets three animation defaults and nothing about transparency; writing the `com.apple.universalaccess` domain
+  from a script may be refused.
+- **Measured by.** The glass drag of the 900 s lab with the setting on: fence wait and pictures a second against 7.0 ms and 132. Then the menu bar, a menu over a picture, the
+  Dock and Mission Control by eye.
+- **Expected.** The opaque window's 2.6 ms and 165 a second (estimate; that macOS 27 still honours it for this material has to be seen). It also saves heat, which item 1
+  turns into clock.
+- **Risk.** None for the system; a matter of taste, so an entry in the Y700 menu and the owner's choice, not a default.
+
+## 6. Video for DaVinci Resolve and the browsers
+
+What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pictures a second in 4K (`baldur-video.md`, log 55).
+
+| Step | Change | Source | Measured by |
+|---|---|---|---|
+| a | Resolve itself, with an H.264 and an HEVC film. The driver appears about 110 s after macOS and a program started earlier stays with software: start it later | - | The driver's session lines in the kernel log; processor load while playing |
+| b | A decoder plug-in for programs in a sandbox (App Store programs, Chrome, Firefox), shown by the kernel in `/System/Library/Video/Plug-Ins` | olivezane `0953c30`, `7cc1b91`; yzddmr6 `userland/video-service` | A 4K film in Safari, Chrome and Firefox with the session lines beside it |
+| c | Formats 540 and 543 in the plug-in, without which HDR films are black | olivezane `ef9ea1e` | An HDR10 film |
+| d | The encoder, `baldur-video-enc=1`, already in our code and never run | `baldur-video.md:27` | An HEVC export with `avconvert`: time, watts, the file compared |
+| e | A memory vote while decoding | yzddmr6 `35d51dd` for the pattern | 8K or several streams, if ever short |
+
+- **Expected.** Playing and exporting without the processors, which are the hottest part of the chip. ProRes, 4:2:2 and HEVC 4:4:4 stay in software: for Resolve use optimised media in HEVC or
+  H.264 4:2:0.
+- **Risk.** Low for a to c. The encoder has never run: a wrong command stops the video processor, not macOS (expected, not proven).
+
+## 7. The upright framebuffer, measured first
+
+- **Hypothesis.** Our GPU turn costs 0.95 to 1.2 ms a picture. If WindowServer draws upright itself, that pass goes, and the panel could scan its picture (item 12).
+- **Change.** `baldur-rotate=0` (`PanelTurn.cpp:414`), and landscape set by `baldur-rotated` or System Settings. No build. Not run yet (`review-2026-12-25.md`, A4, 3).
+- **Measured by.** The GPU's busy share and the fence wait for the opaque and the glass drag against round 98. No port has published what the rotated composition costs.
+- **Expected.** Between nothing and 1 ms a picture. **Decides** whether item 12 is worth building.
+- **Risk.** Low: an odd login screen, touches turned.
+
+## 8. The monitor
+
+- **8a, small.** `BaldurDpDisplay.cpp:598-609` waits for the GPU by asking every 50 us for 2 ms and then every millisecond. Wake it by the fence interrupt and the
+  controller's vertical blank. Measured by `kernel_task` and watts with the 4K monitor attached and nothing moving, then a film.
+- **8b, large.** The monitor's pipe reads WindowServer's surface. For our display controller the source is UniXNU-iceland, `hakios_iceland_dpu.c:2926-2946`
+  (`icedpo_direct=1`, no dock result yet); on other chips it runs: chenyuhao0628 `7cbb759` (1440p60, 1,383 of 1,383 pictures), yzddmr6 `a81cf47` and `7d75086` (4K60). The monitor needs no turn, so it is easier than
+  the panel, and it teaches the SMMU part of item 12. The copy stays for every picture that does not fit.
+- **Expected.** 3 ms of processor a picture and 2 GB/s at 4K60 gone, and with them some of the heat the owner feels with the monitor attached.
+- **Risk.** Medium, for the monitor only: underruns, a picture shown before it is finished.
+
+## 9. More memory
+
+- **Finding.** macOS starts at 0x8c0000000 and gets 12.98 GiB. Two runs of the same bank below it are plain memory to Linux: 759 MiB at 0x880000000 and 133 MiB at 0x8b0000000,
+  **892 MiB** together. Below 4 GB there are more pieces, but our monitor buffers, the video firmware and the splash picture live there.
+- **Change.** The method of UniXNU-iceland (`iceram_more`, `patches/xnu-12377/0014`) and mccding (`ae01ac7`, `55b5bfa`): add the runs behind a word and test every page before macOS gets it. First
+  only read and compare a pattern (one start), then hand over the smaller run, then both.
+- **Measured by.** `hw.memsize`, the page test's line, a night of use without a panic; swap figures with a large document.
+- **Expected.** 7 % more memory. It helps when memory is short and otherwise not at all.
+- **Risk.** High: a page that somebody else owns corrupts data, perhaps files. Never on the owner's daily data before the test has passed several times.
+
+## 10. Less heat made
+
+Each of these gives item 1 more room. Measured by watts and battery temperature over the 20 minutes of item 1.
+
+| | Change | Why |
+|---|---|---|
+| a | `debug.baldur_cpu_floors=1` during drags | While pictures move, the processors are kept at 58 % of their top level, though the busiest core is 12 to 40 % busy in most looks. 30 % may do. At rest it changed nothing (round 75). Watch the late pictures: clocks held high did help small animations (round 67) |
+| b | `baldur-charge-limit=80` with the cable in | Charging warms the battery, the very sensor the rule reads. In the lab the battery is always full, so this is a matter of daily use. The limit has not been seen working yet (`baldur-platform.md:50-51`) |
+| c | The GPU's floor of 902 MHz while pictures move, however little there is to do (`IcelandGpuPower.cpp:1430`) | Opaque drags need 2.6 ms of 6. Try 726 MHz as the floor (a build) |
+| d | What repaints about 16 times a second on an idle desktop (`baldur-idle.md`) | 5.9 against 3.9 W |
+| e | A driver for `quiet-therm`, the sensor on the board that Android goes by | The case's real temperature instead of the battery's (`performance.md`, "What the tablet's own files say") |
+
+## 11. Two rings
+
+- **Hypothesis.** With one ring the desktop waits behind every long job. yzddmr6's animation beside 100 ms compute jobs: 10 pictures a second with one ring, 113 to 120 with two and preemption.
+- **Change.** Their nine commits (`36ccd54` to `73bc7f8`, listed in `community.md`), after UniXNU/Adreno740's corrections of 25 December (`7bc4d61`, `e28e82b`, `f24b2ab`), which our copy of 18 December does not have.
+  Our GPU turn refuses to run with preemption (`BaldurGpuTurn.inc:110`) and would have to move to the desktop's ring.
+- **Measured by.** The drag beside item 3's 3 s kernel. Before building, run it as things are: it shows how bad it is today, and whether the turn falls back to the processors after three late pictures (`PanelTurn.cpp:79, 210-217`).
+- **Risk.** High. After items 1 to 4.
+
+## 12. The panel without a turn
+
+Only if item 7 shows a gain and 8b runs. `icedpu_ubwc=1` in UniXNU-iceland is for our display controller ("0 errors" on their tablet); chenyuhao0628 `b2eb8a9`, `c50b182` and `ddafbe0` show the
+upright desktop on the same panel size. It would save the turn (0.95 to 1.2 ms of GPU), a second buffer, and with compression part of the memory traffic of every picture. Large and risky: a black panel until it is right.
+
+## Small things on the way
+
+- **Fewer shader compiles.** NativeMetal PRs 124 and 126 stop compiling one shader up to 30 times; a414339491-source carries them as separate patches (`8b59b4b`). Shorter first start of a large program.
+- **Services on the small cores.** UniXNU PR 442, `sched-daemon-ecore` in UniXNU-iceland. Try with the 20-minute load.
+- **The clock read without a trap.** yzddmr6 issue 364: 170 → 40 ns. No such patch was found in our tree; measure with a small loop first.
+- **Storage completions on their own thread.** chenyuhao0628 `5f07be9`: random reads +36 %. Ours reads 4 KiB in 55 us and 2,050 MB/s in sequence, so late in the list.
+
+## Not now
+
+TurnipMetal on the A840 (nobody has it; it is the fallback if item 3 fails, see the end of the review); layers in the display controller (froze macOS); a boost of the processors for
+animations (no gain in rounds 72 and 82); the GPU's sleep between pictures (yzddmr6 issue 657, a lock-up on battery) before item 1 is settled; the Hexagon processor as a neural engine (mccding).
+
+## Rules for the rounds
+
+1. One change a round, the control in the same session, and the battery's temperature beside every figure. Cool means under 35 °C (rounds 96 to 98); item 1 is the only one that wants heat.
+2. The figure comes from the drag report or the benchmark, the reason from the kernel log.
+3. New `nm-*` words have to stand on the first line of boot arguments, which is nearly full (`board.toml:400-413`); check that the word was read before believing a result.
+4. The first three to run: **1** (the image is described and nearly ready), **2** (2a and `baldur-llcc=1` in one kernel, then `=2` and `=3`), **3** (the benchmark with image A, then B and C). Items 4, 5 and 7
+   need little and can fill any free round.

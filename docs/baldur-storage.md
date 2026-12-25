@@ -65,6 +65,31 @@ Lists of memory pieces are no longer built on the stack (upstream's fix of 19 De
 Tests: `bash src/UniXNU-baldur/tests/ufs/run.sh` (after `tools/setup-sources.sh`): the driver's real command path against a model of controller, flash
 and caches, in four kinds of coherence, with and without the pinned file.
 
+## The Data volume: 380 GiB
+
+The first images carried a Data volume of 32 GiB in a file of 50 GB, which is why System Settings showed a nearly full disk. On 26 December the
+file was made 462,795,309,056 bytes (431 GiB) and the Data volume 380 GiB, while Android keeps the rest: after its own system about 16 GB,
+of which F2FS needs 2 GB for itself and 8 GiB are left free on purpose so that Android still starts after months. Nothing was reinstalled and
+no partition was changed; the tools are in `work/drivers/deploy/disk` and `tablet` (not published: they carry this tablet's own block lists).
+
+| step | where | what | took |
+|---|---|---|---|
+| W1 | Android, root | the apps and the old lab files in the data partition deleted (34 GB) | 5 min |
+| W2 | Android, root | the pinned file grown in 8 GiB steps by F2FS's own `pin_file` ioctl; after each step the list of its pieces is checked: nothing moved, every piece a whole 2 MiB section | 20 min; 788 pieces became 2448 |
+| pull | USB | the Data volume's pages that are in use (12 GiB of the 32) read from the file, checked against the store's own page list | 11 min at 19 to 37 MB/s (USB 2) |
+| grow | Mac | a copy of the volume made 380 GiB with `diskutil apfs resizeContainer`, `fsck_apfs` before and after; the result compared page by page with the original: 421 pages differ | 3 min |
+| W3 | Android, root | the 12 GiB copied to the new place inside the file (so that the old volume stays as the way back), the 421 changed pages and the new store header written from a 14 MB patch; everything read back and compared | under 3 min |
+| build | Mac | the driver's table of pieces and the Data seed replaced; from now on every image is built with them | 3 min |
+
+The old image still starts and finds the old 32 GiB volume as it was before the pull: that is the way back, and it needs no step. Only a driver
+built with the new table can see the long file, and it refuses writes outside the file's pieces as before.
+
+Checked in log 101 (26 December, 00:47, a five-minute unattended round from RAM): `df` shows the Data volume at 380 GiB with the 10 GiB that were
+in use before, the account logs in by itself, the driver's own log and report windows sit at the new end of the file, no I/O error in the kernel
+log, and the tablet came back to Android by itself. A first round (log 100) had failed harmlessly: a payload-only build keeps the old kernel
+modules, so that image still had the old table and the driver refused the window; the kernel has to be built when the table changes
+(`local/scripts/kernel103.sh`), and `tools/pull-lab.py` and `tools/pull-log.sh` now take the file's size from the tablet instead of a fixed offset.
+
 # The kernel's part
 
 Three patches in `src/UniXNU-baldur/patches/xnu-12377/`, compiled, not yet run here:

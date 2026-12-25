@@ -544,6 +544,87 @@ governor holds the GPU at 826 to 902 MHz. The opaque frame's full-screen passes 
 blends over what is there), so the word moves most of the frame into tiles, and without the hardware's visibility culling every draw
 is replayed in every tile. The fetch's drains in system memory are the cheaper evil. 40 screenshots without the green block.
 
+## The thermal rules (2026-12-25)
+
+What rounds 85 to 95 ran into, written down from the code. The GPU's rule, `src/UniXNU-baldur/package/adreno840/IcelandGpuPower.cpp:1606-1642`,
+looks every 500 ms at the hottest of the GPU's eleven sensors (tsens5), the hottest CPU sensor (tsens1 and 3) and the battery gauge, and takes
+the first line that fits:
+
+| GPU | or CPU | or battery | the highest clock |
+| --- | --- | --- | --- |
+| 96 °C | 98 °C | 44.5 °C | two levels down each look, as far as the lowest allowed (342 MHz), and the memory's bandwidth is no longer held up |
+| 88 °C | | 42.5 °C | one level a look towards 826 MHz |
+| 82 °C | | 40.5 °C | one level a look towards 902 MHz |
+| 78 °C at most | and under 85 °C | and under 39.5 °C | one level up a look, to 1200 MHz |
+| anything between | | | stays; from under 826 MHz it climbs back to that |
+
+The CPU's rule, `package/BaldurPower/BaldurCpuFreq.cpp:51-52` and `355-385`, every 250 ms for each cluster by its own sensors: from 93 °C one
+level down while it still rises, from 100 °C three levels a look (neither below half the top level), from 104 °C the lowest level; under 88 °C one
+level up, under 78 °C four. By the battery, every 2 s: from 42 °C 78 % of the top level, from 44.5 °C 55 % (until under 43.5), all of it again
+under 41. The kernel log's `thermal:` lines come from `package/BaldurPlatform/BaldurThermalLevel.cpp:36`, which only tells macOS: moderate, heavy
+and trapping at 90, 105 and 112 °C of the CPU or 41, 45 and 51 °C of the battery. It changes no clock and does not look at the GPU.
+
+What the tablet's own files say:
+
+- `live.dts`, `thermal-zones`: the GPU's eleven zones trip at 105 °C (`tj_cfg`, one level down every 12 ms, no lower limit) and reset the chip at
+  125 °C. The memory's sensor, the twelfth of the same block, trips at 100 °C. The CPU's zones act at 112 and 114 °C, below that the firmware holds
+  105 °C by itself. There is no battery trip: `batt-pack-therm`, `batt2-pack-therm` and `quiet-therm` hold a 125 °C placeholder without a cooling map.
+- Android's vendor files, as joonhoekim's Linux for this tablet copied them (`baldur-skin-thermal.dtsi`): the GPU steps by a sensor on the board,
+  `quiet-therm`, that is by how hot the case gets: 902 MHz from 44 °C, 646 from 46, 539 from 48, 222 from 50, each left 2 °C lower; in game mode at
+  58 to 62 °C. The battery is not in that rule. We have no driver for this sensor.
+- The ports: UniXNU-iceland (mzakamin-hub) lowers the GPU from 105 °C, one level every 100 ms, the lowest from 120 °C, one level up a second under
+  100; its battery (as the case) acts through macOS's pressure at 41, 45 and 51 °C with 826, 726 and 422 MHz. MiaM1ku reads `quiet-therm` and takes
+  Android's steps. zhangxucheng's is where our present rule comes from, made for another tablet. yzddmr6's governor leaves heat to a part of its own.
+
+**Is a cap from 40.5 °C of battery right? No.** In rounds 84 to 98 it held 53 of the 99 busy live lines at 902 MHz or less (30 by 40.5 °C, 23 by
+42.5 °C) with the GPU at 56 to 82 °C, 23 °C and more below its trip; the GPU's own sensors held three. The hottest GPU in any log is 82.8 °C. The
+glass window pays a tenth of its pictures for it (119 a second against 131). Nor does anything on the tablet name 40.5 °C: Android's first step is
+3.5 °C higher and on another sensor. The CPU's part of the rule is wrong the other way: 98 °C on a CPU core is normal for this chip, and it took the
+GPU to 646 MHz with the battery at 32 °C (round 97). What speaks for a battery limit is the battery: heat ages it, more so when full, and ours stands
+at 100 % in every round. So it stays, as the last guard and higher.
+
+**The new rule, `iceland-gpu-thermal=2`** (`package/adreno840/GpuThermal.h`; without the word everything is as above). A look every 100 ms:
+
+| | from | the highest clock | back |
+| --- | --- | --- | --- |
+| GPU | 95 °C | one level down every 200 ms while it does not fall, to 646 MHz at the least | under 90 °C one level up a second |
+| | 100 °C | two levels a look, to the lowest; the memory's bandwidth down too | |
+| | 105 °C (the trip) | the lowest at once | |
+| Memory | 90, 95, 100 °C (the trip) | the same three steps | under 85 °C |
+| CPU | 104 °C for half a second | one level, to 902 MHz at the least: its own rule and the firmware come first | under 100 °C |
+| | 110 °C | 646 MHz at once | |
+| Battery | 45 °C | 1050 MHz | 44 °C |
+| | 46.5 °C | 902 MHz | 45.5 °C |
+| | 48 °C | 646 MHz, and the memory's bandwidth down too | 47 °C |
+| | 50 °C | the lowest | 49 °C |
+
+Without a GPU reading the CPU's counts for it, without either it goes down to 646 MHz, without a battery reading 902 MHz is the most (the present rule
+takes a missing battery for 25 °C). The battery's four numbers are a judgement, not Android's: 45 °C is where `thermal:` says heavy and the usual limit
+for charging lithium cells, 50 °C comes before trapping. They are the owner's to change (one line, `kBattery`). The CPU's battery rule (42 and 44.5 °C)
+is left alone, so that a round shows one change.
+
+Tests on the Mac: `scripts/run-host-tests.sh gpu_thermal`: each threshold both ways, the temperatures of the rounds that were held down before (now
+1200 MHz), missing sensors, 800,000 random looks against the hard limits, and the loop against a simple model of the chip.
+
+**The round to run, image `meas117-lab`** (round 98's image, `meas116`, with a new kernel and the word), **and its control `meas117c-lab`** (the same
+without the word). Images from before the 380 GiB volume, `meas116` among them, must not be started any more: their table of the file's pieces is the
+old one. `baldur-lab=1750` is not the test: it
+measures the idle desktop's power and gives the GPU nothing to do. The rounds of 900 s back to back are:
+
+1. Warm: `meas117-lab` again and again without a rest, until the live lines show the battery at 40.5 °C or more (the sixth in a row on 25 December),
+   and two more. Then `meas117c-lab` at once, as the control under the same heat, which should fall to 902 or 826 MHz.
+2. Read, in the kernel log: `iceland-gpu: the highest clock follows the chip's temperature` at the start (the word is in force);
+   `[iceland-gpu] live ... cap=L.. g= c= b=` every 30 s of work; behind each of them the new `[iceland-gpu] cap: GPU ... at most, cap L.. at the least,
+   held by ...`, which has the hottest GPU and the lowest cap of the whole time since the line before; and `thermal:`.
+3. Passed when, with the battery at 40.5 to 45 °C, every live line at 45 % busy or more is at 1050 MHz or above (1200 is what the rule allows there),
+   every `cap:` line has L16 or more and a GPU under 95 °C, and the glass window makes about 131 pictures a second rather than 119. From 45 °C 1050 MHz
+   is the rule itself, and from 46.5 °C 902 MHz: that is not a failure, and says `held by battery`.
+4. Stop and let it cool before the next round when the battery ends one at 46 °C or more, or any line has the GPU at 100 °C or more. Failed when a line
+   says `battery not read` or `no sensor` after the first minute.
+
+The old rule let the battery reach 44.5 °C at 826 MHz (round 85). A GPU that is held at 1050 to 1200 MHz gives off more, so expect the battery to get
+to the new guard in a long row of rounds; how fast is what this test tells.
+
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
@@ -567,11 +648,13 @@ is replayed in every tile. The fetch's drains in system memory are the cheaper e
 - Lab rounds back to back heat the tablet (battery 41 °C by the sixth, the GPU held at 826 to 902 MHz) and the figures fall by a
   tenth (rounds 93 to 95); a quarter of an hour of rest in Android before a round restores them (96 to 98). Every comparison from
   now on is between rounds run cool, and the round's battery temperature stands in its table.
-- The GPU governor holds 826 to 902 MHz while the GPU is 66 to 79 % busy (rounds 85, 87, 91) and goes to 1200 only near 99 %. That is
-  its sustain rule (`A830Dcvs.h`): above 734 MHz one level more only after 12 windows in a row at 90 % busy or more; a load that waits
-  for the GPU between its command buffers, as WindowServer did in rounds 86 to 91 and as a program that calls `waitUntilCompleted`
-  does, never shows 90 % and never gets the top levels, however much it is bound by the GPU. A window for the large programs to come:
-  demand from the fence waits or the queue depth, not from busy alone (docs/review-2026-12-25.md, C8).
+- The GPU held at 826 to 902 MHz while 66 to 79 % busy (rounds 85, 87, 91, and 93 to 95) was the driver's thermal cap, not a demand rule
+  that misses a waiting load, as this entry said before. The cap was in force by its battery part, 40.5 °C and 42.5 °C
+  (`src/UniXNU-baldur/package/adreno840/IcelandGpuPower.cpp:1606-1642`, `gpuDcvsThread`); the same thread goes to the highest clock allowed
+  from 60 % busy in one 8 ms window (or 45 % for 16 ms), so a load that waits between its command buffers does get it. In rounds 84 to 98
+  all 99 live lines at 45 % busy or more stand at the cap, 33 of them at 1200 MHz. The sustain rule named here before, `A830Dcvs.h`, is
+  compiled into the iPadOS recipes only and is not in our image. No rule from the fence waits is needed; what is wrong
+  with the cap and its replacement stand above, under "The thermal rules".
 - The program-moved window's 60 ms gap once per run at the path's far end (rounds 84 and 85; a finger has no gap over 11 ms).
 - Rounds 71 to 83 moved the Safari-sized window along a path with no room on this screen, so their rates for that window are the path's,
   not the tablet's (round 83's correction). The GPU, swap and fence figures of those rounds are not affected.

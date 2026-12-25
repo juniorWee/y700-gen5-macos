@@ -177,24 +177,28 @@ collect() {
         ls -la /System/Library/Frameworks/CoreImage.framework/Versions/A/Headers/CIKernelMetalLib.h
         ls /private/var/tmp/NMAdrenoMetal.cache/air-v3 2>/dev/null | wc -l; launchctl list | grep -v "^-.0"'
     report processes.txt 10 'ps axo pid,ppid,uid,%cpu,%mem,rss,state,etime,time,command'
-    report top.txt 20 'top -l 2 -n 30 -s 4 -o cpu -stats pid,command,cpu,time,threads,mem,state'
-    report windowserver-sample.txt 40 'sample WindowServer 3 5 -mayDie -file /dev/stdout'
-    # What the kernel's own threads do with their time: kernel_task took half a core in log 49.
-    report kernel-threads.txt 20 '/private/var/ngpu/bin/baldur-threads 6 0'
-    report ioreg.txt.gz 40 'ioreg -lw0 | gzip -1'
-    console_user && report colours.txt 15 "launchctl asuser $uid sudo -H -u $user /Applications/Y700.app/Contents/MacOS/Y700 --colours"
     report hardware.txt 40 'system_profiler SPDisplaysDataType SPAudioDataType SPUSBDataType SPBluetoothDataType SPPowerDataType SPNetworkDataType'
     report bluetooth.txt 60 '/private/var/ngpu/bin/baldur-bt-status'
     report crashes.tar.gz 20 'boot=$(sysctl -n kern.bootsessionuuid)
         find /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports -name "*.ips" -exec grep -li "$boot" {} + 2>/dev/null |
             head -60 | tar czf - -T - 2>/dev/null'
     [ -e /private/var/tmp/baldur-portrait.txt ] && report portrait.txt 5 'cat /private/var/tmp/baldur-portrait.txt'
+    # Everything from here to the log is a test that costs the processor, the GPU or the video decoder for up to three minutes. Somebody using the
+    # tablet (no baldur-lab=) got all of it every five minutes, with the flashing window of docs/corner-block.md: now only tests nobody watches do.
+    if [ "$lab" -gt 0 ]; then
+    report top.txt 20 'top -l 2 -n 30 -s 4 -o cpu -stats pid,command,cpu,time,threads,mem,state'
+    report windowserver-sample.txt 40 'sample WindowServer 3 5 -mayDie -file /dev/stdout'
+    # What the kernel's own threads do with their time: kernel_task took half a core in log 49.
+    report kernel-threads.txt 20 '/private/var/ngpu/bin/baldur-threads 6 0'
+    report ioreg.txt.gz 40 'ioreg -lw0 | gzip -1'
+    console_user && report colours.txt 15 "launchctl asuser $uid sudo -H -u $user /Applications/Y700.app/Contents/MacOS/Y700 --colours"
     [ -x /private/var/ngpu/bin/baldur-video-test ] && report video.txt 170 '/private/var/ngpu/bin/baldur-video-test --limit 150'
     # Does OpenGL work, and does the GPU do it (baldur-gl=1)? No window; ends by itself within 20 s. The last line is the verdict.
     [ -x /private/var/ngpu/bin/baldur-gl-test ] && console_user &&
         report opengl.txt 30 "launchctl asuser $uid sudo -H -u $user /private/var/ngpu/bin/baldur-gl-test"
-    # The same in windows, as games open them: a small one for about two seconds.
-    [ -x /private/var/ngpu/bin/baldur-gl-window ] && console_user &&
+    # The same in windows, as games open them: a small one for about two seconds, flashing orange and dark green at the bottom left. Only in tests nobody
+    # watches: whoever is at the tablet saw it every five minutes and took it for a fault of the display (docs/corner-block.md).
+    [ "$lab" -gt 0 ] && [ -x /private/var/ngpu/bin/baldur-gl-window ] && console_user &&
         report opengl-window.txt 25 "launchctl asuser $uid sudo -H -u $user /private/var/ngpu/bin/baldur-gl-window --colours"
     # Where the time goes when a program works in small steps with the GPU (settings pages, icons, screenshots); only in tests nobody watches. The first
     # picture's colours are too fine for the video decoder, so the processor decodes it, the second one's are not.
@@ -210,8 +214,12 @@ collect() {
     fi
     # Says whether a place was found and how exactly, never the place. With Location Services off it ends at once.
     [ -x /private/var/ngpu/bin/baldur-location ] && report location.txt 75 '/private/var/ngpu/bin/baldur-location test 60'
+    fi
+    # The log since the start for the one collection of a test; a slice of six minutes when it is made every five (the whole log was 175 MB after
+    # four minutes of day104, and would have been read again and again).
     last=boot
     [ "$lab" -gt 900 ] && last=8m
+    [ "$lab" -eq 0 ] && last=6m
     report log.txt.gz 100 "log show --last $last --info --debug --style compact | gzip -1"
 }
 
