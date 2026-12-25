@@ -111,9 +111,9 @@ really received and put on the panel, not an estimate.
   difference, and it turned out the switch had never been registered (the sysctl entry lacked `oid_version`, which the kernel drops silently).
   Round 72, with the switch corrected and the boost counted in force 1494 times, still lands within the spread of the two "as it is" runs:
   the long gaps are not the clocks, and the boost stays off. Next: what WindowServer draws in full screen's long frame.
-- A Safari-sized window (1400 x 900 points) drops frames while dragged, on the tablet alone (rounds 71 and 72): 87 pictures a second
-  moved by the program, 68 by a finger, 10.7 ms from WindowServer's swap to the panel against 3.2 ms for the small window, with the GPU at
-  its top clock. Rounds 74 to 80 took that frame apart: the frosted glass of the test window costs 5 ms of GPU a picture (the same window
+- A Safari-sized window (1400 x 900 points) drops frames while dragged, on the tablet alone (rounds 71 and 72): 10.7 ms from
+  WindowServer's swap to the panel against 3.2 ms for the small window, with the GPU at its top clock (the rounds' rates, 87 and 68 a
+  second, were the test's own ceiling, see below). Rounds 74 to 80 took that frame apart: the frosted glass of the test window costs 5 ms of GPU a picture (the same window
   opaque: 5.0 ms from the swap to the panel), the Metal plug-in's commit 0.27 ms, the kernel's cache maintenance a few milliseconds a
   second, the GMEM planner override nothing; WindowServer itself runs at 11 % of a processor and waits. Its main thread sat 26 % of
   its time inside our display driver's swap call, where the processors turned the picture for the upright panel; with the GPU turning it
@@ -123,8 +123,10 @@ really received and put on the panel, not an estimate.
   moved a 1400-point window on a 1520-point screen, so it had nowhere to go and the same path with no rendering at all gives 89.2. What
   stands: a forced processor boost changes nothing (round 82), mzakamin-hub's newer plug-in series changes nothing (round 83), the GPU
   takes 8 to 9 ms a picture of frosted glass at 1200 MHz (over one refresh of 6.06 ms) and about 4 ms opaque, with the fence wait off
-  WindowServer's thread. Round 84 repeats the drags with a path that moves; round 85 lets WindowServer's passes use the GPU's tile memory
-  (`nm-force-sysmem=0`), which our plug-in rule had been refusing them.
+  WindowServer's thread. With the test repaired (round 84) the tablet's own numbers are: an opaque Safari-sized window under a finger holds the
+  panel's full 165 a second with no late picture (3.6 ms from the swap to the panel); the frosted-glass one makes 132 to 134 a second,
+  bound by the GPU at 7 ms a picture, 3 to 11 % of its pictures later than a 120 Hz refresh. Letting WindowServer's passes use the GPU's
+  tile memory (round 85, `nm-force-sysmem=0`) loses on every row, so the system-memory rule stays. Next: the glass passes one by one.
   With a 4K monitor attached the small window's finger drag falls from 165 to 139 a second and the large one does not change; on the
   monitor itself the window moves at the monitor's 60 Hz and loses a picture now and then: the copy of a 4K picture takes 3 to 5 ms on
   four threads as on one (bound by the memory path), and a path without any copy is the next piece of work there.

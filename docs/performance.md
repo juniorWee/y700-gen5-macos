@@ -408,6 +408,35 @@ plug-in's own counter says 0.26 to 0.47 ms a commit. Round 84 repeats the drags 
 points off the right edge) and the count of steps that moved the window; round 85 adds `nm-force-sysmem=0`, since every WindowServer pass on the
 A840 is sent to system memory by our plug-in rule, so the newer series' binning and tile rules were never reached in round 83.
 
+## Rounds 84 and 85: the large window with room to move, and WindowServer's passes in tile memory
+
+Round 84 (`meas109-lab`) is round 82's image with the repaired drag test: the Safari-sized window travels 400 points sideways (up to 340
+points off the right edge) and 40 up and down, the pretended finger the same 400 points, and the report counts the steps that moved the
+window beside the pictures (790 of 817 steps in 4 s, 159 a second: the program itself keeps up). Round 85 (`meas109s-lab`) is the same on
+the 0212 plug-in with the boot word `nm-force-sysmem=0`, which lets WindowServer's passes use the GPU's tile memory (our plug-in rule
+sends every A840 WindowServer pass to system memory; round 83's binning and tile rules were never reached).
+
+| Safari-sized window | round 84, system memory: program / finger | later than 1/120 s | swap to panel | fence wait a picture | round 85, tile memory: program / finger | later than 1/120 s | swap to panel | fence wait |
+|---|---|---|---|---|---|---|---|---|
+| frosted glass | 131.7 / 133.9 a second | 11.3 / 3.4 % | 9.7 / 10.6 ms | 7.0 / 7.4 ms | 115.8 / 107.1 | 46 / 100 % | 12.3 / 14.8 ms | 8.2 / 9.2 ms |
+| opaque | 153.0 / **165.0** | 5.9 / 0.0 % | 3.6 / 3.6 ms | 2.5 / 2.6 ms | 143.6 / 148.0 | 5.1 / 0.1 % | 8.3 / 9.4 ms | 6.1 / 6.6 ms |
+| opaque, no shadow | 153.6 / **165.0** | 5.1 / 0.0 % | 2.8 / 3.0 ms | 1.7 / 2.0 ms | 145.3 / 147.6 | 5.2 / 0.0 % | 7.6 / 9.6 ms | 5.5 / 6.7 ms |
+
+So the tablet's own numbers, at last. An opaque Safari-sized window under a finger holds the panel's full 165 a second with not one late
+picture, 3.6 ms from the swap to the panel; moved by the program it makes 153 a second with a 60 ms gap once per run at the path's far
+end (the finger's longest gap is 8.7 ms). The frosted-glass window is bound by the GPU: 7 ms of fence wait a picture, the GPU at 1200 MHz
+and 99 % busy through the program's runs, 132 to 134 pictures a second, 3 to 11 % later than a 120 Hz refresh. What the owner sees when a
+glass window is dragged hard is this: four of five refreshes get a picture, and a blur pass that outlasts a refresh now and then.
+
+Tile memory loses on every row: the glass window falls to 108 to 116 a second with every picture late, the opaque one from 165 to 148,
+swap to panel doubles, and the GPU sits at 90 to 100 % busy at 902 MHz (the governor never asked for 1200). Without the hardware's tile
+visibility culling our tile path replays every draw in every tile, as the rule's own comment says; the 0212 series' binning pass does not
+change that. The rule stays. Both rounds' 40 screenshots are free of the green block.
+
+What is left for the glass window is the cost of its passes on the GPU in system memory: the `nm-fbf-elide` and `nm-gmem-bw` patches of
+mzakamin-hub's `nm-a840-p3` (fewer drains in glass passes; tiles only where the bandwidth says so), deanu's rule of tiles for small or
+compressed passes only, and Apple's way of blurring a small copy rather than the full picture (docs/review-2026-12-25.md, A3 and C).
+
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
@@ -418,15 +447,10 @@ A840 is sent to system memory by our plug-in rule, so the newer series' binning 
 - The monitor without any copy: as Apple does it, WindowServer draws straight into the memory the display controller scans (the monitor needs
   no turn, unlike the panel). Read chenyuhao0628's "DPU zero-copy flip proof" (Gen 4 toolkit 2, docs/community.md) first; the owner finds the
   tablet hot with the monitor attached (2026-12-24), and the copy is a share of that.
-- The large window's composition: the "89 pictures a second" of rounds 71 to 83 was the test's own ceiling (see round 83's correction); the
-  tablet's rate is not known yet. What is known: 8 to 9 ms of GPU a glass picture at the top clock, over one refresh, with the fence wait off
-  WindowServer's thread; about 4 ms opaque. Next: round 84 (a path that moves), round 85 (`nm-force-sysmem=0`: tiles for WindowServer's
-  passes), then the glass passes one by one (the `nm-fbf-elide` and `nm-gmem-bw` patches of `nm-a840-p3`, docs/community.md 2026-12-25).
-- The periodic 18 to 30 ms gaps of the program-moved window, at the same moments in every run: the path's turning points (review of
-  2026-12-25), gone with round 84's path if so.
-
-## Known shortcomings
-
+- The large window's composition, measured at last (rounds 84 and 85): opaque 165 a second under a finger, frosted glass 132 to 134, bound
+  by the GPU (7 ms a picture at 1200 MHz). Tile memory for WindowServer's passes loses (round 85). Next: the glass passes one by one (GPU
+  timestamps around each pass), `nm-fbf-elide` and `nm-gmem-bw` of `nm-a840-p3`, tiles for small or compressed passes only (deanu 5f85b3c).
+- The program-moved window's 60 ms gap once per run at the path's far end (rounds 84 and 85; a finger has no gap over 11 ms).
 - Rounds 71 to 83 moved the Safari-sized window along a path with no room on this screen, so their rates for that window are the path's,
   not the tablet's (round 83's correction). The GPU, swap and fence figures of those rounds are not affected.
 - Pictures are counted where the display driver gets them. A frame WindowServer never drew is not seen as late; it shows only as fewer
