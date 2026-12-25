@@ -394,6 +394,20 @@ and wait 204 to 24 us, GPU cycles a frame 8.2 M to 4.5 M, a web page scrolling a
 to 3.1 W, all on an SM8750); the Gen 4 ports took it the same day; no A840 port has yet (docs/community.md, 2026-12-25). Whether Mesa's
 A840 support is far enough for that route is the question to answer before more work on the plug-in's patches.
 
+**Correction, the same day (docs/review-2026-12-25.md).** The reading above of the opaque rows is wrong, and so is the "89 pictures a second"
+of every large-window round since 71. The test's own path is the ceiling: `baldur-smooth` moves the window sideways by the screen's width less
+the window's less 120 points, which is 0 for the 1400-point window on the 1520-point desktop, so only the 40-point vertical sway was left, and a
+place rounded to the same point draws nothing. The path simulated with no rendering at all gives 89.2 a second, 269 pictures, 24 late and a longest
+gap of 145 ms, the measured figures to the decimal; the small window's 159 is the same path with room to move. The pretended finger had the same
+flaw (80 device pixels up and down in 0.7 s). What stands: swap to panel, the fence waits, the GPU's busy share (recomputed over whole 3 s windows:
+8 to 9 ms of GPU a glass picture, 3.9 to 4.6 opaque, 3.1 to 3.5 without a shadow, of which about 0.95 ms is the turn), round 79's gain and round
+82's null result. The fence wait sits on the plug-in's completion thread in all nine samples, never on WindowServer's thread, so it delays the
+picture's way to the panel and limits the rate only when the GPU needs longer than a refresh, which the glass window does. The 5 ms of thread
+time came from `sample`, which stopped WindowServer for each look (its drags fell to 31 to 38 a second) and was divided by 89: not usable. The
+plug-in's own counter says 0.26 to 0.47 ms a commit. Round 84 repeats the drags with a path of at least 400 points (the window goes up to 340
+points off the right edge) and the count of steps that moved the window; round 85 adds `nm-force-sysmem=0`, since every WindowServer pass on the
+A840 is sent to system memory by our plug-in rule, so the newer series' binning and tile rules were never reached in round 83.
+
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
@@ -404,15 +418,17 @@ A840 support is far enough for that route is the question to answer before more 
 - The monitor without any copy: as Apple does it, WindowServer draws straight into the memory the display controller scans (the monitor needs
   no turn, unlike the panel). Read chenyuhao0628's "DPU zero-copy flip proof" (Gen 4 toolkit 2, docs/community.md) first; the owner finds the
   tablet hot with the monitor attached (2026-12-24), and the copy is a share of that.
-- The large window's composition, 89 pictures a second: not the swap call (round 79), not the processors' clocks (round 82), not
-  the plug-in's commit nor the kernel's cache maintenance (round 76), not the newer plug-in series (round 83). The glass window is
-  bound by the GPU (6.5 ms a picture at the top clock); the opaque window, at 2 to 3 ms of GPU, by the 5 ms of processor time a picture
-  on WindowServer's thread, which the newer series did not change either. Next: what a Metal call costs under QuartzCore's layer render
-  in this plug-in against Apple's, and the Turnip route upstream took (docs/community.md, 2026-12-25).
-- The periodic 18 to 30 ms gaps of the program-moved window, at the same moments in every run.
+- The large window's composition: the "89 pictures a second" of rounds 71 to 83 was the test's own ceiling (see round 83's correction); the
+  tablet's rate is not known yet. What is known: 8 to 9 ms of GPU a glass picture at the top clock, over one refresh, with the fence wait off
+  WindowServer's thread; about 4 ms opaque. Next: round 84 (a path that moves), round 85 (`nm-force-sysmem=0`: tiles for WindowServer's
+  passes), then the glass passes one by one (the `nm-fbf-elide` and `nm-gmem-bw` patches of `nm-a840-p3`, docs/community.md 2026-12-25).
+- The periodic 18 to 30 ms gaps of the program-moved window, at the same moments in every run: the path's turning points (review of
+  2026-12-25), gone with round 84's path if so.
 
 ## Known shortcomings
 
+- Rounds 71 to 83 moved the Safari-sized window along a path with no room on this screen, so their rates for that window are the path's,
+  not the tablet's (round 83's correction). The GPU, swap and fence figures of those rounds are not affected.
 - Pictures are counted where the display driver gets them. A frame WindowServer never drew is not seen as late; it shows only as fewer
   pictures per second.
 - The pretended finger moves in straight lines at constant speed; a real finger does not.

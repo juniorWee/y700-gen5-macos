@@ -87,7 +87,7 @@ static int watch(unsigned seconds)
 }
 
 @interface Smooth : NSObject <NSApplicationDelegate, NSWindowDelegate>
-@property unsigned rounds, full, drag, all, steps, wide;   // wide: 1 a Safari-sized window (1400x900 points), 2 the same on the second screen
+@property unsigned rounds, full, drag, all, steps, places, wide;   // wide: 1 a Safari-sized window (1400x900 points), 2 the same on the second screen; places: steps that moved the window
 @property bool moving;
 @property uint64_t began;
 @property(strong) CADisplayLink *link;
@@ -348,8 +348,13 @@ static CGRect largestWindow(NSString *owner)
 {
     (void)link;
     const NSRect screen = dragScreen().visibleFrame;
-    const double t = (now() - self.began) / 1e6, w = NSWidth(screen) - dragW() - 120;
-    [self.window setFrameOrigin:NSMakePoint(round(NSMinX(screen) + 60 + w * (0.5 - 0.5 * cos(t * 2.4))), round(NSMidY(screen) - dragH() / 2 + 40 * sin(t * 3.1)))];
+    // At least 400 points of travel: the Safari-sized window has none on this screen (1520 - 1400 - 120 = 0, rounds 71 to 83 measured the
+    // path's own ceiling of 89 places a second), so it goes up to 340 points off the right edge, as a dragged window may.
+    const double t = (now() - self.began) / 1e6, w = fmax(NSWidth(screen) - dragW() - 120, 400);
+    const NSPoint to = NSMakePoint(round(NSMinX(screen) + 60 + w * (0.5 - 0.5 * cos(t * 2.4))), round(NSMidY(screen) - dragH() / 2 + 40 * sin(t * 3.1)));
+    const NSPoint at = self.window.frame.origin;
+    if (to.x != at.x || to.y != at.y) ++self.places;
+    [self.window setFrameOrigin:to];
     ++self.steps;
 }
 
@@ -365,7 +370,7 @@ static CGRect largestWindow(NSString *owner)
             snprintf(what, sizeof what, "%s %u", way ? "by a finger" : "by the program", i);
             const NSRect screen = dragScreen().visibleFrame;
             dispatch_sync(dispatch_get_main_queue(), ^{
-                self.began = now(), self.steps = 0;
+                self.began = now(), self.steps = 0, self.places = 0;
                 if (way) [self.window setFrameOrigin:NSMakePoint(NSMinX(screen) + 60, NSMidY(screen) - dragH() / 2)];
                 self.link.paused = way != 0;
             });
@@ -377,7 +382,7 @@ static CGRect largestWindow(NSString *owner)
                     const NSRect all = NSScreen.screens.firstObject.frame, at = self.window.frame;
                     const double scale = NSScreen.screens.firstObject.backingScaleFactor;
                     from = NSMakePoint((NSMidX(at) - NSMinX(all)) * scale, (NSMaxY(all) - NSMaxY(at) + 14) * scale);
-                    wide = (NSWidth(screen) - dragW() - 120) * scale;
+                    wide = fmax(NSWidth(screen) - dragW() - 120, 400) * scale;      // the same 400 points at least: 80 device pixels up in 0.7 s moved the large window 0.35 point a refresh
                 });
                 const int length = snprintf(text, sizeof text, "drag %u %u %u %u 5200\n", (unsigned)from.x, (unsigned)from.y, (unsigned)(from.x + wide), (unsigned)from.y + 80);
                 if (length > 48 || write(gPace, text, (size_t)length) != length) return perror("the drag"), 1;
@@ -395,7 +400,7 @@ static CGRect largestWindow(NSString *owner)
             const PaceSum s = pace_sum(&list, start, end);
             pace_print(what, s);
             if (before.x == after.x && before.y == after.y) puts("    the window did not move");
-            if (!way) printf("    %u steps of the program, %.1f a second\n", self.steps, self.steps * 1e6 / (now() - self.began));
+            if (!way) printf("    %u steps of the program, %u moved the window, %.1f a second\n", self.steps, self.places, self.places * 1e6 / (now() - self.began));
             pace_gaps(&list, start, end, 13000);
             (void)gpu_times("    graphics calls: ", start * 1000, end * 1000, 300);   // the driver's record of the span: who called what, for how long
             if (list.lost) printf("%-22s %llu pictures were not read in time\n", "", list.lost), list.lost = 0;

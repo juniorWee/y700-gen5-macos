@@ -118,13 +118,13 @@ really received and put on the panel, not an estimate.
   second, the GMEM planner override nothing; WindowServer itself runs at 11 % of a processor and waits. Its main thread sat 26 % of
   its time inside our display driver's swap call, where the processors turned the picture for the upright panel; with the GPU turning it
   behind WindowServer's own work (`baldur-gpu-turn=2`, in the everyday image from day104) every picture reaches the panel 1 ms sooner,
-  fewer are late and the kernel's share of a processor while anything moves falls from 37 to 8 %. The large window's rate itself, 89 a
-  second, has not moved yet. A forced processor boost changes nothing (round 82), nor does mzakamin-hub's newer plug-in series with its
-  binning pass and per-draw savings (round 83, identical to the decimal). The frosted-glass window is bound by the GPU (6.5 ms a picture
-  at 1200 MHz, over one refresh of 6.06 ms); the opaque window needs only 2 to 3 ms of GPU and is bound by the 5 ms of processor time a
-  picture on WindowServer's thread (Core Animation's layer render through the plug-in, plus the plug-in's commit), so a finger moves it one
-  picture every two refreshes. Next: what a Metal call costs in this plug-in against Apple's, and the Turnip route upstream took on
-  2026-12-24 (docs/community.md).
+  fewer are late and the kernel's share of a processor while anything moves falls from 37 to 8 %. The large window's "89 a second" of
+  rounds 71 to 83 turned out to be the test's own ceiling, found by a review on 2026-12-25 (docs/review-2026-12-25.md): the measuring tool
+  moved a 1400-point window on a 1520-point screen, so it had nowhere to go and the same path with no rendering at all gives 89.2. What
+  stands: a forced processor boost changes nothing (round 82), mzakamin-hub's newer plug-in series changes nothing (round 83), the GPU
+  takes 8 to 9 ms a picture of frosted glass at 1200 MHz (over one refresh of 6.06 ms) and about 4 ms opaque, with the fence wait off
+  WindowServer's thread. Round 84 repeats the drags with a path that moves; round 85 lets WindowServer's passes use the GPU's tile memory
+  (`nm-force-sysmem=0`), which our plug-in rule had been refusing them.
   With a 4K monitor attached the small window's finger drag falls from 165 to 139 a second and the large one does not change; on the
   monitor itself the window moves at the monitor's 60 Hz and loses a picture now and then: the copy of a 4K picture takes 3 to 5 ms on
   four threads as on one (bound by the memory path), and a path without any copy is the next piece of work there.
