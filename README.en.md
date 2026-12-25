@@ -126,7 +126,17 @@ really received and put on the panel, not an estimate.
   WindowServer's thread. With the test repaired (round 84) the tablet's own numbers are: an opaque Safari-sized window under a finger holds the
   panel's full 165 a second with no late picture (3.6 ms from the swap to the panel); the frosted-glass one makes 132 to 134 a second,
   bound by the GPU at 7 ms a picture, 3 to 11 % of its pictures later than a 120 Hz refresh. Letting WindowServer's passes use the GPU's
-  tile memory (round 85, `nm-force-sysmem=0`) loses on every row, so the system-memory rule stays. Next: the glass passes one by one.
+  tile memory (round 85, `nm-force-sysmem=0`) loses on every row, so the system-memory rule stays. The glass frame pass by pass (round 88,
+  the newer series' pass profiler with GPU timestamps): 6 to 7.6 ms in 45 to 50 passes, and one full-screen framebuffer-fetch pass is 45 %
+  of it (2.7 to 3.6 ms); the opaque frame is 2.5 ms in 37 passes. Only those fetch passes in tile memory (round 91) loses again. On that
+  newer series the glass window made only 82 a second with every picture late and the GPU half idle (rounds 86 to 90): its patch 0142
+  takes every linear `BGRA` write in WindowServer for a screenshot and waits for the GPU at commit, and this panel takes only plain
+  `BGRA` swaps; the 0212 series had already fixed that in its patches 0178 to 0183, which the branch lacks. With the rule off (round
+  92), with a local patch that exempts the swapchain (96) or with the 0212 series' own fix (98), and on the 0212 series as it is (97),
+  every row equals the series in use, provided the tablet is cool: rounds run back to back reach a battery of 41 °C, the GPU is held
+  at 826 to 902 MHz and the glass window falls to 117 to 120 a second (93 to 95). So the newer series gives composition nothing; its
+  worth is the compute and hang-rule patches the large programs need. What is left of the glass window's cost is one full-screen pass
+  (docs/performance.md, rounds 86 to 98).
   With a 4K monitor attached the small window's finger drag falls from 165 to 139 a second and the large one does not change; on the
   monitor itself the window moves at the monitor's 60 Hz and loses a picture now and then: the copy of a 4K picture takes 3 to 5 ms on
   four threads as on one (bound by the memory path), and a path without any copy is the next piece of work there.

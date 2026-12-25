@@ -1,0 +1,47 @@
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -477,9 +477,15 @@
+ pub const NM_V2_ERR_UNSUPPORTED: i32 = -5;
+ pub const NM_V2_ERR_FAULT: i32 = -6;
+ pub const NM_V2_ERR_TIMEOUT: i32 = -10;
++/// baldur: the kernel threw this command buffer's work away in a GPU recovery. Unlike `NM_V2_ERR_FAULT` the
++/// device and every other buffer of this process are still good: only this command buffer failed, which is what
++/// Metal reports after a GPU restart.
++pub const NM_V2_ERR_HANG: i32 = -13;
+ pub const NM_V2_ERR_PANIC: i32 = -99;
+ 
+ const K_IORETURN_TIMEOUT: i32 = -536_870_186;
++/// kIOReturnAborted: NativeAdrenoSubmit::wait on a fence a recovery dropped.
++const K_IORETURN_ABORTED: i32 = 0xe000_02ebu32 as i32;
+ static NEXT_DEVICE_ID: AtomicU64 = AtomicU64::new(1);
+ 
+ #[repr(C)]
+@@ -10239,6 +10245,28 @@
+                             if status == K_IORETURN_TIMEOUT =>
+                         {
+                             return NM_V2_ERR_TIMEOUT;
++                        }
++                        // baldur: this fence's work was thrown away by a GPU recovery. The ring went on, the
++                        // address space is untouched and every other buffer of this process still works, so the
++                        // fence is retired locally, the address-space generation is NOT bumped, and the command
++                        // buffer alone is failed (NativeAdrenoMetalV2.mm turns any non-OK wait into
++                        // MTLCommandBufferStatusError).
++                        Err(backend_xnu_adreno::XnuAdrenoError::IoKitError { status, .. })
++                            if status == K_IORETURN_ABORTED =>
++                        {
++                            if let Ok(mut g) = d.inner.lock() {
++                                let as_gen = g.backend.address_space_generation();
++                                let fence = NmFenceToken::new(
++                                    BackendKind::XnuAdreno as u32,
++                                    d.queue_id,
++                                    as_gen,
++                                    fence_value,
++                                );
++                                g.retire_completed_fences_up_to(fence_value, fence);
++                                g.last_completed_fence = g.last_completed_fence.max(fence_value);
++                                d.retired_fence.store(g.last_completed_fence, Ordering::Release);
++                            }
++                            return NM_V2_ERR_HANG;
+                         }
+                         Err(_) => {
+                             if let Ok(mut g) = d.inner.lock() {

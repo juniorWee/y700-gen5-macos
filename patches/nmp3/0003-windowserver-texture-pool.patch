@@ -1,0 +1,94 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 16:07:44
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 16:08:53
+@@ -2258,15 +2258,27 @@
+ // with 1.5s TTL so active Chrome/Minecraft staging and RT traffic stays warm without per-frame
+ // BoAlloc/BoMap/BoUnmap churn while still draining cleanly to 0 MiB at idle and on PROC_LIMIT_WARN).
+ static constexpr uint64_t kNMV2OwnedTexPoolMaxSingleBytes = 32ULL * 1024ULL * 1024ULL;
++// baldur: WindowServer keeps its idle textures longer. While a glass control grows (a window's three buttons under a finger) it asks for
++// blur and offscreen textures of changing sizes; a new one is a trip into the kernel for the memory and another for its mapping, on the
++// thread that draws the picture: 6 of 34 samples of that thread's drawing. nmv2-pass-emit of a round with taps: 90 new ones and 106
++// from the pool in the 256 command buffers after a pause, 15 and 128 in the ones after quick taps: what the pool had was thrown away after
++// 1.5 s. Memory pressure still empties the pool at once. nm-ws-pool=0 on the boot line or NATIVE_METAL_DISABLE_WS_POOL=1: as before.
++static bool nm_v2_nmx_switch_on(const char *env, const char *offWord);
++static bool nm_v2_ws_pool_enabled(void) {
++    static const bool enabled = nm_v2_is_window_server_proc() && nm_v2_nmx_switch_on("NATIVE_METAL_DISABLE_WS_POOL", "nm-ws-pool=0");
++    return enabled;
++}
+ static inline uint64_t nm_v2_owned_tex_pool_max_bytes(void) {
+-    return 64ULL * 1024ULL * 1024ULL;
++    return (nm_v2_ws_pool_enabled() ? 128ULL : 64ULL) * 1024ULL * 1024ULL;
+ }
+ static inline uint64_t nm_v2_owned_tex_pool_max_single_bytes(void) {
+     const uint64_t maxPool = nm_v2_owned_tex_pool_max_bytes();
+     return (kNMV2OwnedTexPoolMaxSingleBytes < maxPool) ? kNMV2OwnedTexPoolMaxSingleBytes : maxPool;
+ }
+-static constexpr size_t kNMV2OwnedTexPoolMaxCount = 64u;
+-static constexpr uint64_t kNMV2OwnedTexPoolIdleTtlNs = 1500ULL * 1000ULL * 1000ULL;
++static inline size_t nm_v2_owned_tex_pool_max_count(void) { return nm_v2_ws_pool_enabled() ? 256u : 64u; }
++static inline uint64_t nm_v2_owned_tex_pool_idle_ttl_ns(void) {
++    return (nm_v2_ws_pool_enabled() ? 30000ULL : 1500ULL) * 1000ULL * 1000ULL;
++}
+ static constexpr uint64_t kNMV2VolatileIdleTtlNs = 500ULL * 1000ULL * 1000ULL;
+ 
+ struct NMV2PooledOwnedBo {
+@@ -5480,7 +5492,7 @@
+                     continue;
+                 }
+                 while (!_idleOwnedTexBos.empty() &&
+-                       (_idleOwnedTexBos.size() >= kNMV2OwnedTexPoolMaxCount ||
++                       (_idleOwnedTexBos.size() >= nm_v2_owned_tex_pool_max_count() ||
+                         _idleOwnedTexBoBytes + item.allocBytes > nm_v2_owned_tex_pool_max_bytes())) {
+                     const NMV2PooledOwnedBo victim = _idleOwnedTexBos.front();
+                     _idleOwnedTexBos.pop_front();
+@@ -5488,12 +5500,12 @@
+                         ? (_idleOwnedTexBoBytes - victim.allocBytes) : 0ULL;
+                     toDestroy.push_back(victim.res);
+                 }
+-                if (_idleOwnedTexBos.size() < kNMV2OwnedTexPoolMaxCount &&
++                if (_idleOwnedTexBos.size() < nm_v2_owned_tex_pool_max_count() &&
+                     _idleOwnedTexBoBytes + item.allocBytes <= nm_v2_owned_tex_pool_max_bytes()) {
+                     _idleOwnedTexBos.push_back(item);
+                     _idleOwnedTexBoBytes += item.allocBytes;
+-                    scheduleTexDeadlineNs = (nowNs <= UINT64_MAX - kNMV2OwnedTexPoolIdleTtlNs)
+-                        ? (nowNs + kNMV2OwnedTexPoolIdleTtlNs) : UINT64_MAX;
++                    scheduleTexDeadlineNs = (nowNs <= UINT64_MAX - nm_v2_owned_tex_pool_idle_ttl_ns())
++                        ? (nowNs + nm_v2_owned_tex_pool_idle_ttl_ns()) : UINT64_MAX;
+                 } else {
+                     toDestroy.push_back(item.res);
+                 }
+@@ -5567,14 +5579,14 @@
+         for (auto it = _idleOwnedTexBos.begin(); it != _idleOwnedTexBos.end(); ) {
+             const NMV2PooledOwnedBo &e = *it;
+             if (e.epoch != _ownedBoPoolEpoch ||
+-                (nowNs >= e.idleSinceNs && (nowNs - e.idleSinceNs) >= kNMV2OwnedTexPoolIdleTtlNs)) {
++                (nowNs >= e.idleSinceNs && (nowNs - e.idleSinceNs) >= nm_v2_owned_tex_pool_idle_ttl_ns())) {
+                 _idleOwnedTexBoBytes = (_idleOwnedTexBoBytes >= e.allocBytes)
+                     ? (_idleOwnedTexBoBytes - e.allocBytes) : 0ULL;
+                 toDestroy.push_back(e.res);
+                 it = _idleOwnedTexBos.erase(it);
+             } else {
+-                const uint64_t d = (e.idleSinceNs <= UINT64_MAX - kNMV2OwnedTexPoolIdleTtlNs)
+-                    ? (e.idleSinceNs + kNMV2OwnedTexPoolIdleTtlNs) : UINT64_MAX;
++                const uint64_t d = (e.idleSinceNs <= UINT64_MAX - nm_v2_owned_tex_pool_idle_ttl_ns())
++                    ? (e.idleSinceNs + nm_v2_owned_tex_pool_idle_ttl_ns()) : UINT64_MAX;
+                 if (d < earliestDeadline) earliestDeadline = d;
+                 ++it;
+             }
+@@ -5684,7 +5696,7 @@
+             if (reusable != 0u) {
+                 auto &pool = isTex ? _idleOwnedTexBos : _idleOwnedBos;
+                 uint64_t &poolBytes = isTex ? _idleOwnedTexBoBytes : _idleOwnedBoBytes;
+-                const size_t maxCnt = isTex ? kNMV2OwnedTexPoolMaxCount : kNMV2OwnedPoolMaxCount;
++                const size_t maxCnt = isTex ? nm_v2_owned_tex_pool_max_count() : kNMV2OwnedPoolMaxCount;
+                 const uint64_t maxBytes = isTex ? nm_v2_owned_tex_pool_max_bytes() : nm_v2_owned_pool_max_bytes();
+                 while (!pool.empty() &&
+                        (pool.size() >= maxCnt ||
+@@ -5699,7 +5711,7 @@
+                     pool.push_back(stamped);
+                     poolBytes += stamped.allocBytes;
+                     accepted = YES;
+-                    const uint64_t ttlNs = isTex ? kNMV2OwnedTexPoolIdleTtlNs : kNMV2OwnedPoolIdleTtlNs;
++                    const uint64_t ttlNs = isTex ? nm_v2_owned_tex_pool_idle_ttl_ns() : kNMV2OwnedPoolIdleTtlNs;
+                     scheduleTexDeadlineNs = (nowNs <= UINT64_MAX - ttlNs)
+                         ? (nowNs + ttlNs) : UINT64_MAX;
+                 }

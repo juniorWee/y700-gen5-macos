@@ -1,0 +1,63 @@
+From 60807433bb4ad49ed10b2e5e4e19544e3924bf07 Mon Sep 17 00:00:00 2001
+From: baldur <baldur@invalid>
+Date: Fri, 25 Dec 2026 13:16:24 +0800
+Subject: [PATCH] The pass profiler from the boot line: nm-prof=1,
+ nm-prof-every=16|64|256
+
+NATIVE_METAL_PROFILE_PASSES has no boot word; WindowServer gets its environment from the boot line only. The profiler waits for
+the fence of every submit it reports, so NATIVE_METAL_PROFILE_PASSES_EVERY=N arms every Nth submit only and leaves the
+others as they are.
+---
+ objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm | 12 ++++++++++++
+ rust/native-metal-v2-ffi/src/lib.rs             | 12 +++++++++++-
+ 2 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 236151b..88e7bf7 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -4021,6 +4021,18 @@ static bool nm_v2_boot_word_present(const char *word) {
+     if (getenv("NATIVE_METAL_PROFILE_PASSES_EXT") == nullptr && nm_v2_boot_word_present("nm-prof-ext=1"))
+         setenv("NATIVE_METAL_PROFILE_PASSES_EXT", "1", 0);
+ }
++// Baldur: the pass profiler itself from the boot line (RAM boots only). nm-prof=1 -> NATIVE_METAL_PROFILE_PASSES=1; the report
++// of every Nth submit only with nm-prof-every=16|64|256 -> NATIVE_METAL_PROFILE_PASSES_EVERY (the profiler waits for the
++// fence of every submit it reports, so a report of every submit would serialise the frames it measures).
++__attribute__((constructor)) static void nm_v2_prof_bridge(void) {
++    if (getenv("NATIVE_METAL_PROFILE_PASSES") == nullptr && nm_v2_boot_word_present("nm-prof=1"))
++        setenv("NATIVE_METAL_PROFILE_PASSES", "1", 0);
++    if (getenv("NATIVE_METAL_PROFILE_PASSES_EVERY") == nullptr) {
++        if (nm_v2_boot_word_present("nm-prof-every=16")) setenv("NATIVE_METAL_PROFILE_PASSES_EVERY", "16", 0);
++        else if (nm_v2_boot_word_present("nm-prof-every=64")) setenv("NATIVE_METAL_PROFILE_PASSES_EVERY", "64", 0);
++        else if (nm_v2_boot_word_present("nm-prof-every=256")) setenv("NATIVE_METAL_PROFILE_PASSES_EVERY", "256", 0);
++    }
++}
+ // P3-7 nm-memless (the memory half of rank 10; method of the Turnip lazy-allocation rule and of NativeMetal's transient
+ // attachments, adapted): a Memoryless render target is never loaded or stored (Metal's own rule), so its contents between
+ // passes are undefined. A memoryless texture taken back out of the owned BO pool as TILED_6_3 or linear (the depth and the
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index 3a4e1cb..c38fd65 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -9682,7 +9682,17 @@ fn batch_commit_impl(
+                 let has_work = (prepared.telemetry.gmem_pass_count
+                     + prepared.telemetry.sysmem_pass_count)
+                     >= 1;
+-                if prof_on && has_work && native_metal_schema::is_gen8_adreno_chip(d.chip_id) {
++                // Baldur: NATIVE_METAL_PROFILE_PASSES_EVERY=N arms (and so reports, and waits for) every Nth submit only.
++                static PROF_EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++                let prof_every = *PROF_EVERY.get_or_init(|| {
++                    std::env::var("NATIVE_METAL_PROFILE_PASSES_EVERY")
++                        .ok()
++                        .and_then(|v| v.parse::<u64>().ok())
++                        .filter(|v| *v >= 1)
++                        .unwrap_or(1)
++                });
++                let prof_due = g.telemetry.submit_count.saturating_add(1) % prof_every == 0;
++                if prof_on && has_work && prof_due && native_metal_schema::is_gen8_adreno_chip(d.chip_id) {
+                     let need_prof_alloc = match g.profile_ts_bo {
+                         Some((saved_gen, tok, va, ptr)) if saved_gen == as_gen && va != 0 && ptr != 0 => {
+                             prof_va = va;
+-- 
+2.54.0 (Apple Git-157)
+

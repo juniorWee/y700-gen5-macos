@@ -301,7 +301,9 @@ animations() {
     for app in "System Settings" TextEdit Safari; do $as_user open -a "$app"; sleep 6; done
     sleep 15
     report drag-wide.txt 100 "$smooth --drag 2 --wide 1"           # a Safari-sized window, the tablet alone: frosted glass, opaque, opaque without a shadow
+    report prof-glass.txt.gz 20 "dmesg | grep -F 'WindowServer:' | gzip -1"        # the plug-in's pass profiler, when nm-prof=1 (stderr-log=1 mirrors WindowServer's stderr into the kernel log)
     report drag-wide-plain.txt 100 "$smooth --drag 2 --wide 1 --plain 1"
+    report prof-plain.txt.gz 20 "dmesg | grep -F 'WindowServer:' | gzip -1"
     report drag-wide-bare.txt 100 "$smooth --drag 2 --wide 1 --plain 2"
     # The same two with the processors' boost (both clusters at the top level while pictures keep coming): round 81 found WindowServer's main thread
     # busy 5 ms a picture of the large window on the processor, at the clusters' middle levels.

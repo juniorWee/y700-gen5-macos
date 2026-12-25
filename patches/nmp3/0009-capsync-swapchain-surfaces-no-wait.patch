@@ -1,0 +1,66 @@
+Subject: [PATCH] capsync: WindowServer stops waiting for a linear surface once several command buffers have written it (a display swapchain)
+
+This display takes plain 'BGRA' swaps, so every WindowServer frame's final write passes patch 0142's capture test and the
+commit waits for the GPU fence: rounds 86 to 90 on the nm-a840-p3 series ran the glass window at 82 pictures a second with the
+GPU half idle (the old series, without 0142, made 134). A capture surface is written by one command buffer; a swapchain
+surface by a new one every frame. After 3 distinct command buffers a surface is treated as a swapchain and no longer waited
+for in WindowServer (logged once per surface); captures keep the wait, and replayd waits for everything. Off: nm-capsync-swap=0.
+---
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -13190,6 +13190,36 @@
+     }
+     return YES;
+ }
++// Local (baldur): this display takes plain 'BGRA', so WindowServer's swapchain surfaces are linear and pass the test above
++// on every frame; the fence wait at commit then serialises WindowServer with the GPU (rounds 86 to 90: the GPU half idle, the
++// glass window at 82 pictures a second instead of 134). A capture surface (CGDisplayCreateImage, screencapture) is written by
++// one command buffer and handed back; a swapchain surface is written by a new command buffer every frame. Once
++// kCapSyncSwapchainCbs distinct command buffers have written one surface, WindowServer no longer waits for that surface;
++// replayd keeps every wait. Off: boot word nm-capsync-swap=0 or NATIVE_METAL_DISABLE_CAPSYNC_SWAP=1 (every write waits).
++static BOOL nm_v2_capsync_surface_is_swapchain(const NMV2PhysRange &r, const void *cb) {
++    if (nm_v2_is_replayd_proc()) return NO;
++    static const bool sOn = nm_v2_nmx_switch_on("NATIVE_METAL_DISABLE_CAPSYNC_SWAP", "nm-capsync-swap=0");
++    if (!sOn) return NO;
++    enum { kSlots = 16, kCapSyncSwapchainCbs = 3 };
++    struct Slot { uint64_t key; const void *lastCb; uint32_t cbs; bool logged; };
++    static Slot sSlots[kSlots];
++    static uint32_t sNext = 0;
++    static std::mutex sLock;
++    const uint64_t key = r.iosurfaceId != 0u ? (uint64_t)r.iosurfaceId : r.fallbackSurfPtr;
++    if (key == 0ULL) return NO;
++    std::lock_guard<std::mutex> g(sLock);
++    Slot *s = nullptr;
++    for (Slot &c : sSlots) { if (c.key == key) { s = &c; break; } }
++    if (s == nullptr) { s = &sSlots[sNext++ % kSlots]; *s = Slot{key, nullptr, 0u, false}; }
++    if (s->lastCb != cb) { s->lastCb = cb; if (s->cbs < UINT32_MAX) ++s->cbs; }
++    const BOOL swapchain = s->cbs > (uint32_t)kCapSyncSwapchainCbs;
++    if (swapchain && !s->logged) {
++        s->logged = true;
++        os_log(nm_v2_os_log(), "nmv2-capsync surface id=%u written by %u command buffers: a display swapchain, no further waits",
++               (unsigned)r.iosurfaceId, (unsigned)s->cbs);
++    }
++    return swapchain;
++}
+ 
+ static inline void nm_v2_append_texture_accesses(std::vector<NMV2CmdPhysAccess> &out,
+                                                  NMV2Texture *tex,
+@@ -23233,8 +23263,16 @@
+         if (a.syncDirectWrite) anySyncDirect = YES;
+     }
+     if (__builtin_expect(anySyncDirect, 0)) {
+-        NMV2_LOCK(self) {
+-            _hasDirectCaptureWrite = YES;   // S18 F160
++        // Local (baldur): a surface this process has written from several command buffers is a display swapchain, not a
++        // capture; only the other synced writes keep the wait (nm_v2_capsync_surface_is_swapchain).
++        BOOL stillSync = NO;
++        for (const NMV2CmdPhysAccess &a : accesses) {
++            if (a.syncDirectWrite && !nm_v2_capsync_surface_is_swapchain(a.range, (__bridge const void *)self)) stillSync = YES;
++        }
++        if (stillSync) {
++            NMV2_LOCK(self) {
++                _hasDirectCaptureWrite = YES;   // S18 F160
++            }
+         }
+     }
+     // R13/R14-2 fast-path: when no access is a shadow root and the active batch has no shadow syncs,

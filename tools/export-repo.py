@@ -154,6 +154,8 @@ def main():
         path.write_text(''.join(line for line in path.read_text().splitlines(True) if '127.0.0.1:7890' not in line))
     for path in (LAB / 'patches/nm').glob('*.patch'):
         copy(path, out / 'patches/nm' / path.name)
+    for path in (LAB / 'patches/nmp3').glob('*.patch'):   # our patches on the nm-a840-p3 branch (0008 profiler words, 0009 capture wait)
+        copy(path, out / 'patches/nmp3' / path.name)
     # Written, but in no image: for people who want to go on from there.
     drivers = LAB / 'work/drivers'
     copy(drivers / 'platform/0114-baldur-shutdown.patch', out / 'experiments/kernel/baldur-shutdown.patch')

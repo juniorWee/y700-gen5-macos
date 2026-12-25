@@ -437,6 +437,113 @@ What is left for the glass window is the cost of its passes on the GPU in system
 mzakamin-hub's `nm-a840-p3` (fewer drains in glass passes; tiles only where the bandwidth says so), deanu's rule of tiles for small or
 compressed passes only, and Apple's way of blurring a small copy rather than the full picture (docs/review-2026-12-25.md, A3 and C).
 
+## Rounds 86 to 98: the glass frame pass by pass, and a capture rule that made WindowServer wait for the GPU
+
+The `nm-a840-p3` branch of mzakamin-hub's series (patches 0001 to 0175 of the 0212 series plus its own 0176 to 0179) was built as a
+third plug-in bundle (`tools/build-nm-bundle.sh` with `patches/nmp3`, our 0002 to 0007 and a new 0008 that gives the series' pass
+profiler two boot words: `nm-prof=1` arms it, `nm-prof-every=64` reads every 64th submit only, since every armed submit waits for its
+fence). Five images on it, all on the repaired drag test of round 84: round 86 `nm-fbf-elide=1` (0176: fewer cache drains between the
+draws of a framebuffer-fetch pass), 87 `nm-gmem-bw=1 nm-force-sysmem=0` (0178: the bandwidth model picks tiles or system memory),
+88 `nm-prof=1 nm-prof-every=64` with a 1 MiB kernel log, 89 `nm-schedcap=0`, 90 `nm-present-gate=0`.
+
+| Safari-sized window, program / finger | round 84 (series in use) | 86 fbf-elide | 87 gmem-bw | 88 profiler | 89 schedcap off | 90 present gate off | 91 fbf-gmem | 92 capsync off | 93 patch 0009, hot | 94 the 0212 series, hot | 95 branch + 0212 fix, hot | 96 patch 0009, cool | 97 the 0212 series, cool | 98 branch + 0212 fix, cool |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| frosted glass, a second | 131.7 / 133.9 | 80.7 / 82.5 | 80.2 / 80.9 | 80.9 / 82.5 | 80.9 / 82.2 | 80.2 / 82.5 | 80.3 / 81.8 | 131.1 / 132.7 | 119.4 / 120.2 | 117.1 / 117.1 | 119.6 / 120.4 | 131.8 / 131.0 | 130.0 / 131.4 | 131.7 / 132.4 |
+| later than 1/120 s | 11 / 3 % | 100 / 100 % | 100 / 100 % | 100 / 100 % | 100 / 100 % | 100 / 100 % | 100 / 100 % | 12 / 8 % | 36 / 43 % | 43 / 55 % | 36 / 44 % | 11 / 12 % | 15 / 11 % | 10 / 9 % |
+| swap to panel | 9.7 / 10.6 ms | 1.1 / 1.2 ms | 1.2 / 1.2 | 1.1 / 1.2 | 1.2 / 1.2 | 1.2 / 1.2 | 1.2 / 1.2 | 9.7 / 10.6 | 11.4 / 12.2 | 11.9 / 12.8 | 11.5 / 12.3 | 9.6 / 10.7 | 9.8 / 10.8 | 9.6 / 10.5 |
+| fence wait a picture | 7.0 / 7.4 ms | 6.4 / 6.7 ms | 7.3 / 8.3 | 6.3 / 6.5 | 6.7 / 6.4 | 7.1 / 7.3 | 7.4 / 8.5 | 7.1 / 7.4 | 7.9 / 8.2 | 8.1 / 8.4 | 8.0 / 8.2 | 7.0 / 7.5 | 7.1 / 7.5 | 7.0 / 7.4 |
+| GPU in the glass drag | 99 % at 1200 MHz | 61 to 63 % | | | 44 to 60 % | | 66 to 79 % at 826 to 902 MHz | 99 % at 1100 to 1200 | 100 % at 902 | 100 % at 826 | 99 % at 902 | 99 % at 1050 to 1200 | 99 % at 1050 to 1200 | 99 % at 1100 to 1200 |
+| battery | 28.7 °C | 33.5 | | | | | | 30.9 | 41.1 | (CPU 98.1) | 41.1 | 34.5 | 32.5 | 32.5 |
+| opaque, a second | 153.0 / 165.0 | 147.2 / 165.0 | 80.8 / 82.5 | 146.7 / 164.9 | 146.2 / 164.6 | 144.8 / 164.9 | 80.7 / 82.5 | 153.3 / 165.0 | 153.5 / 165.0 | 164.6 / 165.0 | 153.6 / 165.0 | 153.6 / 164.7 | 153.6 / 164.8 | 153.5 / 165.0 |
+| opaque: fence a picture | 2.5 / 2.6 ms | 2.6 / 2.7 | 5.4 / 5.7 | 2.6 / 2.6 | 2.5 / 2.6 | 3.0 / 3.1 | 5.7 / 5.9 | 2.6 / 2.6 | 3.0 / 3.0 | 3.0 / 3.2 | 3.0 / 3.0 | 2.5 / 2.6 | 2.5 / 2.6 | 2.5 / 2.6 |
+| opaque, no shadow, a second | 153.6 / 165.0 | 152.5 / 165.0 | 95.8 / 82.5 | 152.1 / 165.0 | 152.2 / 164.9 | 150.2 / 165.0 | 96.0 / 82.5 | 153.3 / 164.9 | 153.3 / 165.0 | 153.6 / 165.0 | 153.0 / 165.0 | 153.7 / 165.0 | 154.1 / 165.0 | 153.6 / 165.0 |
+
+**The frame, pass by pass (round 88).** The profiler's GPU timestamps around each render pass, read on every 64th submit, give the first
+real anatomy of a WindowServer frame on this tablet. A glass-window drag frame costs 6 to 7.6 ms of GPU time in 45 to 50 passes with
+about 180 draws; an opaque-window frame 2.5 ms in 37 passes with 150 draws. Of the glass frame, **one full-screen pass (3040 x 1904,
+fragment shaders with framebuffer fetch) costs 2.7 to 3.6 ms, 45 % of the frame**: 16 draws when the program moves the window, 6 under
+the finger. A second full-screen pass takes 0.65 to 0.8 ms, and the other forty small passes (the blur pyramid 384 x 256 down to 12 x 8,
+the window's chrome, the shadow) together about 2.5 ms. The idle frames between drags are 1.0 ms. In system memory a framebuffer-fetch
+draw must see the previous draw's pixels, so each is followed by a cache drain; in tile memory the fetch is free. Round 86's elision
+of those drains gained nothing measurable (6.4 against 7.0 ms a picture), and round 87's bandwidth model put the opaque window into
+tiles too and halved it (round 85 again).
+
+**Every picture late, and the GPU half idle.** On every image of the newer series the glass window makes 80 to 82 pictures a second,
+every one later than a refresh, and a picture reaches the panel 1.1 ms after the swap instead of 10 ms: each frame goes to the panel
+only after the GPU has finished it, and the next frame is not begun before. The GPU is 44 to 63 % busy during the drag (99 % on the
+series in use): 6.4 ms of GPU and about 5.7 ms of WindowServer's own work in strict alternation, 12.1 ms a picture. The opaque window,
+whose GPU work fits beside its CPU work inside a refresh, is unchanged. Not the scheduled-present guard (round 89) and not the present
+gate (round 90). The cause is series patch 0142, "screen-capture write sync": a GPU write to a linear, uncompressed IOSurface in
+WindowServer is taken for a screenshot handed back over IPC, so its command buffer waits for the GPU fence before it reports scheduled.
+That is right for the other tablets' swapchains, which are compressed (`&BGA`), and wrong for ours: this panel takes plain `BGRA`
+swaps (the display driver's census: 8,192 swaps, all of them), so every frame's final composite is "a capture", and WindowServer
+waits for every frame. The series in use predates the patch. The 0212 series met the same stall on its own tablet and answered it in
+its patches 0178, 0179 and 0183: a write recorded inside Core Animation's frame update (between `beginExternalUpdate` and
+`finishExternalUpdate` on the main thread) is never waited for, and instead WindowServer holds the use count of every IOSurface the
+GPU reads until the GPU has finished (40 ms at most). The `nm-a840-p3` branch forks the series at 0175 and has none of the three,
+which is why round 85 on the 0212 series showed no such cadence and rounds 86 to 91 on the branch all do.
+
+Two answers, each an image: `nm-capsync=0` turns the rule off (round 92), and local patch `patches/nmp3/0009` keeps it for real
+captures and drops it for the swapchain: a surface written by more than three distinct command buffers is a swapchain, a capture is
+written by one (round 93; replayd, the screen recorder, keeps every wait; off with `nm-capsync-swap=0`). Then the 0212 series'
+own answer, twice: round 94 runs the 0212 series as it is (its first run on the repaired test), round 95 the branch with the 0212
+series' three patches laid on it (`patches/nmp3u` 0010 to 0012, applied unchanged) and without patch 0009.
+
+**Round 92: the rule off.** With `nm-capsync=0` the branch equals the series in use to the decimal: the glass window 131.1 /
+132.7 a second (12 / 8 % late), 9.7 / 10.6 ms from the swap to the panel, 7.1 / 7.4 ms of fence a picture, the GPU 99 % busy at
+1100 to 1200 MHz; the opaque window 153.3 / 165.0, the bare one 153.3 / 164.9. The capture wait was the whole difference; on these
+drags the newer series neither gains nor loses against the one in use. 40 screenshots without the green block.
+
+**Round 93: patch 0009.** The cadence is gone (free-running, 11.4 / 12.2 ms from the swap to the panel, 7.9 / 8.2 ms of fence),
+the opaque rows are round 92's (153.5 / 165.0 and 153.3 / 165.0), but the glass window makes 119.4 / 120.2 a second with 36 / 43 %
+late. Not the patch: this was the sixth round back to back, the battery stood at 40.5 to 41.1 °C (round 92: 29.7 to 30.9, round 84:
+28.7), and the thermal ceiling held the GPU at 902 MHz at 100 % busy where round 92 had 1100 to 1200. Round 96 repeats the image
+after a quarter of an hour of cooling. The swapchain surfaces were never named in the kernel log: the patch's one line per surface
+is an `os_log`, and the lab reads only the kernel log and stderr.
+
+**Round 94: the 0212 series as it is**, the seventh round back to back, the processors at 98 °C: the glass window 117.1 / 117.1 a
+second (43 / 55 % late, 11.9 / 12.8 ms from the swap to the panel, 8.1 / 8.4 ms of fence) with the GPU held at 826 MHz at 100 %
+busy; the opaque window 164.6 / 165.0 (this time the program's run had no 60 ms gap), the bare one 153.6 / 165.0. Free-running like
+round 92, as its own capture fix promises, and capped by heat like round 93.
+
+**Round 95: the branch with the 0212 series' three patches** (no patch 0009), the eighth round, battery 40.1 to 41.1 °C, the GPU at
+902 MHz: the glass window 119.6 / 120.4 a second (36 / 44 % late, 11.5 / 12.3 ms from the swap, 8.0 / 8.2 ms of fence), the opaque
+one 153.6 / 165.0, the bare one 153.0 / 165.0: round 93's numbers to the decimal. Under the same heat the 0212 series' fix and patch
+0009 do the same, as they should: both leave the frame unwaited and let the display wait for the GPU. Rounds 96 to 98 repeat rounds
+93 to 95 on a cool tablet, a quarter of an hour of rest before each; the series question is decided there. All of rounds 93 to 95:
+40 screenshots each without the green block.
+
+**Round 96: patch 0009 on a cool tablet** (battery 33.1 to 34.5 °C, the GPU at 1050 to 1200 MHz): the glass window 131.8 / 131.0 a
+second (11 / 12 % late, 9.6 / 10.7 ms from the swap, 7.0 / 7.5 ms of fence), the opaque one 153.6 / 164.7, the bare one 153.7 /
+165.0: rounds 92 and 84 again. The branch with patch 0009 keeps the capture rule for real screenshots and gives the series-in-use
+numbers on every row; round 93's shortfall was heat alone.
+
+**Round 97: the 0212 series as it is, cool** (battery 32.5 °C, the GPU at 1050 to 1200 MHz): the glass window 130.0 / 131.4 a second
+(15 / 11 % late, 9.8 / 10.8 ms from the swap, 7.1 / 7.5 ms of fence), the opaque one 153.6 / 164.8, the bare one 154.1 / 165.0.
+The same again.
+
+**Round 98: the branch with the 0212 series' three patches, cool** (battery 31.5 to 32.5 °C, the GPU at 1100 to 1200 MHz): the
+glass window 131.7 / 132.4 a second (10 / 9 % late, 9.6 / 10.5 ms from the swap, 7.0 / 7.4 ms of fence), the opaque one 153.5 /
+165.0, the bare one 153.6 / 165.0. The same a fourth time.
+
+So, after thirteen rounds on the newer plug-in: on these drags the series in use (round 84), the 0212 series (97), the `nm-a840-p3`
+branch with the 0212 series' capture fix (98) and the branch with patch 0009 (96) are one and the same tablet, to the decimal, once
+the capture wait is out of the way and the tablet is cool. The newer series' worth lies elsewhere (the compute and hang-rule
+patches the large programs need, docs/review-2026-12-25.md C5 and C6), not in composition; and its 0178 to 0183 are the fix to
+carry, not patch 0009, which stays as the branch's stopgap. The four `nm-a840-p3` patches themselves bought nothing here: the
+drain elision no measurable time, the bandwidth model a loss, the LRZ slots and the compute heap untested (they do not touch
+WindowServer's passes). What is left of the glass window's cost is what round 88 named: one full-screen framebuffer-fetch pass of
+2.7 to 3.6 ms, 45 % of the frame, and forty small passes of 2.5 ms together. Rounds 92 and 96 to 98: 40 screenshots each without
+the green block.
+
+**Round 91: the framebuffer-fetch passes alone in tile memory.** `nm-fbf-gmem=1` (the series' S16 K3 step 2, which round 76 had
+tried on the drag test with no room to move) sends only the passes that fetch the framebuffer into tiles, where the fetch costs
+nothing, and leaves the others in system memory. It loses like rounds 85 and 87: the opaque window's frame grows from 2.6 to 5.7 ms of
+GPU time (80.7 / 82.5 a second, every picture late), the bare one from 1.8 to 4.7, the glass one from 6.4 to 7.4 / 8.5, and the
+governor holds the GPU at 826 to 902 MHz. The opaque frame's full-screen passes fetch the framebuffer too (the desktop composite
+blends over what is there), so the word moves most of the frame into tiles, and without the hardware's visibility culling every draw
+is replayed in every tile. The fetch's drains in system memory are the cheaper evil. 40 screenshots without the green block.
+
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
@@ -448,8 +555,23 @@ compressed passes only, and Apple's way of blurring a small copy rather than the
   no turn, unlike the panel). Read chenyuhao0628's "DPU zero-copy flip proof" (Gen 4 toolkit 2, docs/community.md) first; the owner finds the
   tablet hot with the monitor attached (2026-12-24), and the copy is a share of that.
 - The large window's composition, measured at last (rounds 84 and 85): opaque 165 a second under a finger, frosted glass 132 to 134, bound
-  by the GPU (7 ms a picture at 1200 MHz). Tile memory for WindowServer's passes loses (round 85). Next: the glass passes one by one (GPU
-  timestamps around each pass), `nm-fbf-elide` and `nm-gmem-bw` of `nm-a840-p3`, tiles for small or compressed passes only (deanu 5f85b3c).
+  by the GPU (7 ms a picture at 1200 MHz). Tile memory for WindowServer's passes loses, whole (round 85), by the bandwidth model (87) or
+  for the framebuffer-fetch passes alone (91). The glass frame pass by pass (round 88): one full-screen framebuffer-fetch pass is 45 % of
+  it. Next: what that pass draws (the profiler per draw, or the shader behind `fs=02082005`), and whether the glass window's backdrop can
+  be composited from the blur pyramid's small levels rather than full-screen passes.
+- The newer plug-in series, decided (rounds 92 to 98): cool, the 0212 series, the `nm-a840-p3` branch with the 0212 series' capture
+  fix (its 0178, 0179, 0183) and the series in use are the same on every drag row, so composition gives no reason to move. The
+  `nm-a840-p3` branch must never be taken without that fix (or patch 0009): its screen-capture write sync (series patch 0142) waits
+  for the GPU on every WindowServer frame on this panel. Moving to the 0212 series is a question for the large programs (its
+  compute-correctness and hang-rule patches, review C5 and C6), to be measured on those, not on window drags.
+- Lab rounds back to back heat the tablet (battery 41 °C by the sixth, the GPU held at 826 to 902 MHz) and the figures fall by a
+  tenth (rounds 93 to 95); a quarter of an hour of rest in Android before a round restores them (96 to 98). Every comparison from
+  now on is between rounds run cool, and the round's battery temperature stands in its table.
+- The GPU governor holds 826 to 902 MHz while the GPU is 66 to 79 % busy (rounds 85, 87, 91) and goes to 1200 only near 99 %. That is
+  its sustain rule (`A830Dcvs.h`): above 734 MHz one level more only after 12 windows in a row at 90 % busy or more; a load that waits
+  for the GPU between its command buffers, as WindowServer did in rounds 86 to 91 and as a program that calls `waitUntilCompleted`
+  does, never shows 90 % and never gets the top levels, however much it is bound by the GPU. A window for the large programs to come:
+  demand from the fence waits or the queue depth, not from busy alone (docs/review-2026-12-25.md, C8).
 - The program-moved window's 60 ms gap once per run at the path's far end (rounds 84 and 85; a finger has no gap over 11 ms).
 - Rounds 71 to 83 moved the Safari-sized window along a path with no room on this screen, so their rates for that window are the path's,
   not the tablet's (round 83's correction). The GPU, swap and fence figures of those rounds are not affected.
