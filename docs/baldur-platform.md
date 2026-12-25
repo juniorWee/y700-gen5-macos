@@ -46,6 +46,26 @@ There is no code that sets a property or talks to the USB-PD owners. Charging, i
 stay as the firmware has them. Readings every 20 s and within about a second of a change; macOS sees percent, mAh, mV, mA, temperature, cycles, health
 and the adapter. If the SOCCP falls silent, macOS keeps the last readings.
 
+**Charging a warm battery (2026-12-26).** Two rules exist under Android, and they live in different places.
+
+- *Stopping at a hot battery* is the SOCCP's own. Android's `qti_battery_charger.ko` holds no battery temperature threshold and sends the SOCCP none;
+  its only temperature rule cuts the port when a USB connector is 65 °C or more and 20 to 30 °C over the battery. macOS attaches to the same
+  running firmware and never restarts it, so this rule is the same one under both systems. Its numbers are **not known**: they are in
+  `soccp_dtb.mbn`, which is not in the lab. The boot loader's own charger settings (`xbl_config`) hold three sets: 45 °C less and 55 °C stop (the
+  general one and Qualcomm's test phone), 40 °C less and 45 °C stop (Qualcomm's reference design, `plt-qrd`, and this tablet's device tree calls
+  itself a QRD board). They are for charging before Android starts. Until the firmware's file is read, 45 °C is the figure to be careful with.
+- *Less current when warm* is Android's thermal-engine through the module's cooling device (`qcom,thermal-mitigation`, 12.4 A down to 0.5 A,
+  property 10, message 0x31). **macOS does not do this.** 38 Android starts in `logs/*.kmsg` show it (`python3 -I work/drivers/charge-heat/evidence.py`):
+  8 A from a battery of 29.5 °C, 6 A from 30.9, 4 A from 33.7, 3 A from 34.7 to 38.3; a second, higher set of steps still gave 6 A at 40.7 °C, the
+  warmest seen. The temperatures it goes by (the board's sensor `quiet-therm`) are in `/vendor/etc/thermal-engine*.conf`, not in the lab either.
+
+On the lab's 5 V 3 A supply the difference cannot show, about 3 A is all it can give the battery; on a strong USB-PD charger it can.
+`work/drivers/charge-heat/0001-charge-current-of-a-warm-battery.patch` closes the gap: `baldur-charge-heat=2` lowers the current by the battery's
+temperature to the lower of Android's two sets, and to Android's smallest step (0.5 A) from 41 °C on, where nothing is known; `=1` only reads and logs
+what the SOCCP allows (properties 10 and 11). It never stops charging and never sends more than Android's first step. Host tests pass; it is **not
+applied, not built and not run on the tablet**. Not known until then: whether this firmware takes up charging again by itself after a time at 0.5 A
+(under Linux it does not *start* at 0.1 A).
+
 Not covered: no shut-down of our own at an empty battery (the driver sets `AtCriticalLevel` at 2 %, what macOS makes of it is not known); charging
 follows macOS's own Battery > Charge Limit setting through the SMC key CHLS (`baldur-charge=2`), and `baldur-charge-limit=<percent>` (55..100, or the
 sysctl `debug.baldur_charge_limit`) holds a limit of its own while macOS asks for none; the firmware keeps the thresholds itself (build 87, not yet seen

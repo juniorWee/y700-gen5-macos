@@ -12,6 +12,8 @@
 //   iceland-gpu-dcvs=1        Enable GMU CX busy counter 16 ms DCVS loop.
 //   iceland-gpu-pool=<MiB>    Contiguous write-combine BO pool size (default 1024 MiB).
 //   iceland-gpu-delay=<s>     Optional startup delay in seconds.
+//   iceland-gpu-thermal=2     baldur: the highest clock follows the chip's own temperatures, the battery comes last (GpuThermal.h). Any other
+//                             value, or none: the rule keyed to the battery from 40.5 C, as before.
 //
 // baldur, all off unless the argument says otherwise (see BaldurGpuPower.h and BaldurGpuRecover.h):
 //   baldur-gpupower=<0..4>    0/absent nothing at all; 1 measure only (busy share, idle gaps, time per clock, how
@@ -90,6 +92,7 @@ volatile uint64_t native_adreno_fence_phys = 0;
 #include "NativeAdrenoMemory.h"
 #include "BaldurGpuPower.h"
 #include "BaldurGpuRecover.h"
+#include "GpuThermal.h"
 
 extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdrenoRing *, const NativeAdrenoRingClock *,
     const NativeAdrenoTimer *, const NativeAdrenoAbiDeviceInfo *, uint32_t, uint32_t);
@@ -1348,6 +1351,7 @@ extern "C" void iceland_gpu_activity_notify(uint32_t busyPct) __attribute__((wea
 extern "C" bool baldur_load_follows(void) __attribute__((weak_import));   // BaldurPower: false in the other half of baldur-cpu-ab's comparison
 extern "C" int32_t iceland_soc_max_temp_deci(void) __attribute__((weak_import));
 extern "C" int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
+extern "C" int32_t baldur_platform_battery_temp_deci(void) __attribute__((weak_import));   // the same reading, but -1000 for "not known", not 25.0 C
 extern "C" volatile uint32_t iceland_pm_lpm __attribute__((weak_import));
 // baldur: the policy below names frequencies, not table rows (this tablet's table is not OPD2513's): the row of the highest
 // level at or below mhz, never above top.
@@ -1467,10 +1471,10 @@ static void gpuDcvsThread(void *, wait_result_t) {
     // verified from live.dts lines 16237-16650 & 27007-27015; Qualcomm tj_cfg = 105.0 C).
     Window gpuTsensWin = {0x0c22e000ULL, 0x1000ULL, nullptr, 0};
     (void)mapOne(gpuTsensWin, kIOMapInhibitCache);
-    auto readGpuTempDeci = [&]() -> int32_t {
+    auto readTsensDeci = [&](uint32_t first, uint32_t end) -> int32_t {
         if (!gpuTsensWin.va) return -1000;
         int32_t hottest = -1000;
-        for (uint32_t i = 0; i < 11u; ++i) {
+        for (uint32_t i = first; i < end; ++i) {
             uint32_t v = *reinterpret_cast<volatile uint32_t *>(gpuTsensWin.va + 0xa0u + 4u * i);
             if (!(v & (1u << 21))) continue;
             int32_t deci = (int32_t)((v & 0xfffu) << 20) >> 20;
@@ -1478,6 +1482,18 @@ static void gpuDcvsThread(void *, wait_result_t) {
         }
         return hottest;
     };
+    auto readGpuTempDeci = [&]() -> int32_t { return readTsensDeci(0u, 11u); };
+    // baldur: iceland-gpu-thermal=2, see GpuThermal.h. The memory's sensor is the twelfth of the same block (live.dts, thermal zone "ddr").
+    uint32_t thermalRule = 0;
+    if (!PE_parse_boot_argn("iceland-gpu-thermal", &thermalRule, sizeof thermalRule)) thermalRule = 0;
+    const bool byChip = thermalRule == 2;
+    baldur_thermal::Cap chipCap;
+    const baldur_thermal::Rows capRows = {topMax, floorRow(1050u), floorRow(902u), floorRow(646u), minLevel};
+    int32_t mostGpuT = baldur_thermal::kNone;                // for the log: since the last line, the hottest GPU and the lowest cap
+    uint32_t leastCap = topMax;
+    const char *leastWhy = "nothing";
+    IOLog("iceland-gpu: the highest clock follows %s\n", byChip ? "the chip's temperature, 95 C, and the battery from 45 C (iceland-gpu-thermal=2)"
+                                                                : "the GPU from 82 C and the battery from 40.5 C");
     int32_t lastGpuT = 0;
     int32_t lastSocT = 0;
     int32_t lastBattT = 250;
@@ -1611,7 +1627,25 @@ static void gpuDcvsThread(void *, wait_result_t) {
         {
             uint64_t thNs = 0;
             absolutetime_to_nanoseconds(t - lastThermalT, &thNs);
-            if (thNs >= 500ull * NSEC_PER_MSEC) {
+            if (byChip) {
+                if (thNs >= baldur_thermal::kLookMs * NSEC_PER_MSEC) {
+                    lastThermalT = t;
+                    uint64_t nowNs = 0;
+                    absolutetime_to_nanoseconds(t, &nowNs);
+                    const int32_t cpuT = (&iceland_soc_max_temp_deci) ? iceland_soc_max_temp_deci() : 0;    // 0 and below: not known
+                    const int32_t battT = (&baldur_platform_battery_temp_deci) ? baldur_platform_battery_temp_deci() : baldur_thermal::kNone;
+                    const int32_t gpuT = readGpuTempDeci();
+                    const baldur_thermal::Seen seen = {nowNs / NSEC_PER_MSEC, gpuT, readTsensDeci(11u, 12u),
+                                                       cpuT > 0 ? cpuT : baldur_thermal::kNone, battT};
+                    thermalTop = chipCap.look(seen, capRows);
+                    lastSocT = cpuT;
+                    lastBattT = battT;
+                    lastGpuT = gpuT > -1000 ? gpuT : cpuT;
+                    if (lastGpuT > -1000) __atomic_store_n(&gGpuLiveTempDeci, lastGpuT, __ATOMIC_RELEASE);
+                    if (gpuT > mostGpuT) mostGpuT = gpuT;
+                    if (thermalTop < leastCap) leastCap = thermalTop, leastWhy = chipCap.why;
+                }
+            } else if (thNs >= 500ull * NSEC_PER_MSEC) {
                 lastThermalT = t;
                 const int32_t cpuT = (&iceland_soc_max_temp_deci) ? iceland_soc_max_temp_deci() : 0;
                 const int32_t battT = (&iceland_battery_temp_deci) ? iceland_battery_temp_deci() : 250;
@@ -1676,7 +1710,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
         if (want > top) want = top;
         const bool bootBwExpired = !bootBwDone && (t >= __atomic_load_n(&gDcvsBootEndTicks, __ATOMIC_ACQUIRE));
         uint32_t minBw = 3u;
-        if (lastGpuT < 960 && lastBattT < 445) {
+        if (byChip ? !chipCap.saveMemory : lastGpuT < 960 && lastBattT < 445) {
             if (!lpmOn && (uiActive || smoothBusy >= 30u || cur >= uiDragFloorLvl)) minBw = 11u; // 20.8 GB/s full LPDDR5X for 120Hz Liquid Glass SYSMEM drag & 3D
             else if (uiActive || (lpmOn && smoothBusy >= 35u)) minBw = 9u; // 16.5 GB/s LPM cap
         }
@@ -1709,6 +1743,11 @@ static void gpuDcvsThread(void *, wait_result_t) {
                       lastBattT / 10, (lastBattT < 0 ? -lastBattT : lastBattT) % 10,
                       uint32_t(heldMHzMs * 1000000u / (heldNs ? heldNs : 1u)), uint32_t(heldHighNs * 100u / (heldNs ? heldNs : 1u)));
                 heldNs = heldMHzMs = heldHighNs = 0;
+                if (byChip) {
+                    IOLog("[iceland-gpu] cap: GPU %d.%dC at most, cap L%u(%uMHz) at the least, held by %s; now by %s\n",
+                          mostGpuT / 10, (mostGpuT < 0 ? -mostGpuT : mostGpuT) % 10, leastCap, ihf_gpu_levels[leastCap].khz / 1000, leastWhy, chipCap.why);
+                    mostGpuT = baldur_thermal::kNone, leastCap = thermalTop, leastWhy = chipCap.why;
+                }
             }
         }
         if (__atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE))

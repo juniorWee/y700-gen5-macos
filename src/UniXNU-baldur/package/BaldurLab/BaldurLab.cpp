@@ -3,6 +3,7 @@
 // below the log window; tools/pull-lab.sh reads it from Android), and a restart after a set time, which brings Android back.
 // Boot arguments: baldur-shots=<s>: seconds between pictures (0: none), baldur-shots-until=<s>: the last one then (0: no end). baldur-lab=<s>: restart macOS that long after its start (0: never).
 // baldur-lab-apps=0: do not open the test programs (someone is there to do it).
+// baldur-next=android: any restart of this macOS brings Android, as after a test; baldur-next=menu: not even a test's (NextStart.h).
 // /dev/baldurlab: the first read returns "mode <lab seconds>", every later one waits for the next collection ("collect <second>").
 // /dev/baldurlab.report: what is written between open and close is one report, its first line the name (package/BaldurDesktop/lab.sh).
 // debug.baldur_film: 1 records every picture macOS draws for the panel, small (a pixel of every 32nd in both directions), for about 50 s of movement;
@@ -21,6 +22,7 @@
 #include <sys/fcntl.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
+#include "NextStart.h"
 
 extern "C" {
 void baldur_lab_start(void);
@@ -62,7 +64,7 @@ IOLock *gLock, *gWriteLock;   // readers and events; the head and the region
 Head *gHead;
 uint8_t *gStage;
 uint32_t gLab, gCollect = 125, gApps = 1, gShotEvery = 10, gShotsUntil = 0, gRegion, gNextBlock = kFirstReport, gStageUsed, gWritten;
-bool gReportOpen, gReportBad, gModeSent;
+bool gReportOpen, gReportBad, gModeSent, gAndroidNext;
 uint32_t gAsked, gServed;
 char gText[48];
 uint32_t gTextLength, gTextAt;
@@ -204,6 +206,18 @@ void collect()
     IOLockUnlock(gLock);
 }
 
+// Once when macOS starts, so that a panic or a hang brings Android as well, and once more right before the test's own restart.
+void askForAndroid()
+{
+    if (!gAndroidNext) return;
+    IODeviceMemory *memory = IODeviceMemory::withRange(baldur_next::kPage, baldur_next::kPageBytes);
+    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    OSSafeReleaseNULL(memory);
+    const bool asked = map && baldur_next::ask(reinterpret_cast<volatile uint64_t *>(map->getVirtualAddress() + baldur_next::kInPage));
+    OSSafeReleaseNULL(map);
+    IOLog("BALDUR Lab: next start: %s\n", asked ? "Android" : "Android wanted, but the word cannot be written");
+}
+
 void orderlyRestart(void *, wait_result_t)
 {
     char why[] = "baldur-lab";
@@ -224,6 +238,7 @@ void timeThread(void *, wait_result_t)
     collect();
     while (seconds() < gLab) IOSleep(1000);
     IOLog("BALDUR Lab: %u seconds are over, restarting\n", gLab);
+    askForAndroid();
     if (&boot_log_flush_now) boot_log_flush_now();
     thread_t thread = nullptr;
     if (kernel_thread_start(orderlyRestart, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
@@ -434,6 +449,7 @@ void storageCounters()
 
 void startThread(void *, wait_result_t)
 {
+    askForAndroid();
     if (!waitForRegion()) {
         IOLog("BALDUR Lab: no export region (%u blocks)\n", gRegion);
         gRegion = 0;
@@ -486,6 +502,9 @@ void baldur_lab_start(void)
     (void)PE_parse_boot_argn("baldur-shots", &gShotEvery, sizeof gShotEvery);
     (void)PE_parse_boot_argn("baldur-shots-until", &gShotsUntil, sizeof gShotsUntil);
     if (gLab && gLab < 120) gLab = 120;
+    char next[16] = "";
+    (void)PE_parse_boot_arg_str("baldur-next", next, sizeof next);
+    gAndroidNext = baldur_next::wanted(gLab, next);
     gLock = IOLockAlloc();
     gWriteLock = IOLockAlloc();
     gHead = static_cast<Head *>(IOMallocAligned(kHeadBlocks * kBlock, kBlock));

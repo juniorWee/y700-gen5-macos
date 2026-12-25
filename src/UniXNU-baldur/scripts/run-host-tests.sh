@@ -43,6 +43,7 @@ for t in panel_color panel_night panel_timing quiet_bar panel_pace panel_tiles p
 one BaldurGopDisplay/panel_turn_ways "$cpp -I$panel/tests/stub $panel/tests/panel_turn_ways.cpp"
 one BaldurGopDisplay/panel_hold "$cpp -DBALDUR_HOLD_API -I$panel/tests/stub_hold $panel/tests/panel_hold.cpp"
 one BaldurIdle/idle_policy "$cpp -Ipackage/BaldurIdle package/BaldurIdle/tests/idle_policy.cpp"
+one BaldurLab/next_start "$cpp -Ipackage/BaldurLab package/BaldurLab/tests/next_start.cpp"
 one BaldurPlatform/power_key "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/power_key.cpp"
 one BaldurPlatform/goodbye "$c -std=gnu11 -Ipackage/BaldurQcom package/BaldurPlatform/tests/goodbye.c package/BaldurQcom/QcomGlink.c"
 for t in load_policy memory_policy; do one BaldurPower/$t "$cpp -Ipackage/BaldurPower package/BaldurPower/tests/$t.cpp"; done
@@ -54,6 +55,7 @@ if [ -n "$firmware" ]; then
 else skip BaldurTouch/touch_host "needs local/touch-fw"; fi
 one BaldurUsb/usb_model "$cpp -DBALDUR_USB_MODEL -Ipackage/BaldurUsb package/BaldurUsb/tests/usb_model.cpp"
 one adreno840/gpu_turn_packets "$cpp package/adreno840/tests/gpu_turn_packets.cpp"
+one adreno840/gpu_thermal "$cpp package/adreno840/tests/gpu_thermal.cpp"
 skip adreno840/gpu_turn_driver "built on UniXNU's own test, see its first lines"
 
 for t in osk_focus osk_keys osk_room; do one BaldurDesktop/$t "$c -I$desk/osk $desk/tests/$t.c"; done

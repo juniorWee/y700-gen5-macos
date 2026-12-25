@@ -603,6 +603,10 @@ takes a missing battery for 25 °C). The battery's four numbers are a judgement,
 for charging lithium cells, 50 °C comes before trapping. They are the owner's to change (one line, `kBattery`). The CPU's battery rule (42 and 44.5 °C)
 is left alone, so that a round shows one change.
 
+Against the temperature at which the tablet stops charging (`docs/baldur-platform.md`, "Charging a warm battery"; the firmware's own number is not
+known): if it is 45 °C, as in the boot loader's set for the reference design, 46.5, 48 and 50 °C lie above it and 45 °C is on it; if it is 55 °C, as in
+the general set, none does. The rule lets the GPU work above 45 °C either way, only slower; whether that is wanted is the owner's question.
+
 Tests on the Mac: `scripts/run-host-tests.sh gpu_thermal`: each threshold both ways, the temperatures of the rounds that were held down before (now
 1200 MHz), missing sensors, 800,000 random looks against the hard limits, and the loop against a simple model of the chip.
 
@@ -619,7 +623,8 @@ measures the idle desktop's power and gives the GPU nothing to do. The rounds of
 3. Passed when, with the battery at 40.5 to 45 °C, every live line at 45 % busy or more is at 1050 MHz or above (1200 is what the rule allows there),
    every `cap:` line has L16 or more and a GPU under 95 °C, and the glass window makes about 131 pictures a second rather than 119. From 45 °C 1050 MHz
    is the rule itself, and from 46.5 °C 902 MHz: that is not a failure, and says `held by battery`.
-4. Stop and let it cool before the next round when the battery ends one at 46 °C or more, or any line has the GPU at 100 °C or more. Failed when a line
+4. Stop and let it cool before the next round when the battery ends one at 45 °C or more (46 °C here until 26 December; 45 °C may be where the
+   firmware stops charging), or any line has the GPU at 100 °C or more. Failed when a line
    says `battery not read` or `no sensor` after the first minute.
 
 The old rule let the battery reach 44.5 °C at 826 MHz (round 85). A GPU that is held at 1050 to 1200 MHz gives off more, so expect the battery to get
