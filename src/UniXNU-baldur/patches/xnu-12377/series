@@ -61,3 +61,5 @@
 0131-shared-auth-cache.patch
 0132-16-bit-asids.patch
 0133-compressor-reserve-4k.patch
+# Video: the add-on's VideoToolbox plug-in for programs in a sandbox, shown among the system's own (boot argument baldur-video-plugin, on).
+0134-baldur-video-plugin-view.patch

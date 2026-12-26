@@ -582,6 +582,17 @@ static void goodDay()
         CHECK(x.e->scan.halves == (k.w == 3840 ? 2 : 1));
         x.e->scan.show(0xc0000000);
         CHECK(x.e->scan.shown());
+        {                                                           // baldur-dp-wait=2: how far the frame is, from the line counter
+            uint64_t since = 0, left = 0;
+            const uint32_t lines = x.e->scan.lines;
+            CHECK(lines >= (k.w == 3840 ? 2160u : 1080u) && lines < 2400 && x.e->scan.period > 16600000 && x.e->scan.period < 16700000);
+            x.m.r[kMdp + Scan::kLineCount] = 0xabcd0000u | lines / 4;    // only the lower half is the line
+            CHECK(x.e->scan.place(&since, &left) && since + left == x.e->scan.period && since > 4100000 && since < 4200000);
+            x.m.r[kMdp + Scan::kLineCount] = lines;
+            CHECK(!x.e->scan.place(&since, &left));
+            x.m.r[kMdp + Scan::kLineCount] = 0;
+            CHECK(x.e->scan.place(&since, &left) && !since);
+        }
         CHECK(x.m.r[kMdp + x.e->scan.dmaAt(x.e->scan.dma[0]) + 0x104c] == 0xc0000000);
         if (k.w == 3840) {                                          // the right pipe stands right of the left one, and both mixers know both pipes
             const Scan &s = x.e->scan;

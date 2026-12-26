@@ -1,0 +1,49 @@
+Subject: [PATCH] bsd: show the addon's VideoToolbox plug-in among the system's own
+
+A program in a sandbox may not open the video decoder; macOS asks VTDecoderXPCService then, which takes ours only through a plug-in
+(package/BaldurVideo/userland/service), and VideoToolbox loads one without Apple's signature from /System/Library/Video/Plug-Ins only.
+Read-only union, as for /usr/lib and /usr/sbin; only if this boot's addon has a file in video/; baldur-video-plugin=0 leaves it out.
+
+After olivezane/UniXNU-caihong 0953c30 (opd2404-video-plugin-view.patch); the way itself is yzddmr6/onepluspad-2pro-macos'.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8850,6 +8850,9 @@ native_gpu_bundle_protect(const char *path)
+ 	int error = native_gpu_bundle_protect_one(part);
+ 	return first ? first : error;
+ }
++/* This boot's addon carries a VideoToolbox plug-in (video/): only then /private/var/ngpu/video is shown among the system's own. Files
++ * of the addon stay on the Data volume, and one that an older image left there must not come back with an image that has none. */
++static bool baldur_addon_video = false;
+ extern int unlink1(vfs_context_t, vnode_t, user_addr_t, enum uio_seg, int);
+ static int
+ native_gpu_bundle_clear_restricted(const char *path, vfs_context_t ctx)
+@@ -8985,6 +8988,9 @@ native_gpu_addon_install(proc_t p, user_addr_t scratch
+ 			}
+ 		}
+ #if XNU_TARGET_OS_OSX
++		if (error <= 0 && !strncmp(name, "video/", sizeof("video/") - 1)) {
++			baldur_addon_video = true;
++		}
+ 		if (bundle_file && error <= 0) {
+ 			int protect_error = native_gpu_bundle_protect(path);
+ 			if (protect_error) {
+@@ -9824,9 +9830,17 @@ native_owner_macos_addon_sbin(proc_t p, user_addr_t sc
+ static void
+ native_owner_macos_addon_sbin(proc_t p, user_addr_t scratch)
+ {
+-	static const char *const binds[][2] = {{"/private/var/ngpu/lib", "/usr/lib"}, {"/private/var/ngpu/sbin", "/usr/sbin"}};
++	/* VideoToolbox takes a plug-in without Apple's signature from the system's own directory only: baldur-video-plugin=0 leaves it out. */
++	static const char video_source[] = "/private/var/ngpu/video";
++	static const char *const binds[][2] = {{"/private/var/ngpu/lib", "/usr/lib"}, {"/private/var/ngpu/sbin", "/usr/sbin"},
++		{video_source, "/System/Library/Video/Plug-Ins"}};
++	uint32_t video = 1;
++	(void)PE_parse_boot_argn("baldur-video-plugin", &video, sizeof(video));
+ 	int status = 0;
+ 	for (size_t i = 0; i < sizeof(binds) / sizeof(binds[0]); ++i) {
++		if (binds[i][0] == video_source && (!video || !baldur_addon_video)) {
++			continue;
++		}
+ 		vnode_t directory = NULLVP;
+ 		int error = vnode_lookup(binds[i][0], 0, &directory, vfs_context_current());
+ 		if (error == ENOENT) {

@@ -72,11 +72,13 @@ def build_boot_shims(work, *args, **kwargs):
     camera = work / 'baldur-camera'
     subprocess.run([sys.executable, str(DEVICE / 'scripts/build-baldur-camera.py'), str(camera), 'arm64e-apple-macos27.0'], check=True)
     shutil.copy(camera / 'jobs/org.baldur.camera.extension.plist', work / 'baldur-desktop-jobs')
+    video = work / 'baldur-video-service'       # hardware decoding for programs in a sandbox; the kernel shows it (patches/xnu-12377/0134)
+    subprocess.run([sys.executable, str(DEVICE / 'package/BaldurVideo/userland/build-service.py'), '--out', str(video)], check=True)
     candidate = work / 'softmetal-addon.bin'
     runtime.script('addon-add-dir.py', addon, candidate, 'GPUBundles', bundles, 'Library/Managed Preferences', prefs,
                    'Library/Application Support/UniXNU/Desktop', work / 'baldur-desktop', 'Library/LaunchDaemons', work / 'baldur-desktop-jobs',
                    'Library/Audio/Plug-Ins/HAL/ShengAudio.driver', audio / 'ShengAudio.driver',
-                   'Library/Application Support/UniXNU/Camera', camera / 'files',
+                   'Library/Application Support/UniXNU/Camera', camera / 'files', 'video', video,
                    *(word for name in ('bin', 'Library', 'Applications') for word in (name, tools / name)))
     account = os.environ.get('BALDUR_AUTOLOGIN', '')
     if not account:

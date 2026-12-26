@@ -6,7 +6,8 @@ this core with the same firmware file on the same tablet model (MiaM1ku, two pic
 says "debugging"). Package `package/BaldurVideo`, archive `libBaldurVideo.a`, build `scripts/build-baldur-video.py`. `baldur-video` is 0 unless a boot
 argument says otherwise.
 
-The code is for H.264, HEVC, VP9 and AV1, up to 16 sessions; what works is said above. Encoding is in the package and switched off.
+The code is for H.264, HEVC, VP9 and AV1, up to 16 sessions; what works is said above. Encoding is in the package and switched off; it was corrected on
+27 December and has never run (last section).
 
 ## Where it comes from, and the licence
 
@@ -25,6 +26,8 @@ BSD-2-Clause-Patent, the TrustZone client MIT, and **`VideoGeometry.h` is GPL-2.
 | `baldur-video-vt=0` | ready but not given to VideoToolbox; `sysctl kern.baldur_video_vt=1` does it later |
 | `baldur-video-idle-ms=1500` | sleep this long after the last picture |
 | `baldur-video-enc=1` | offers the encoders too (untested here) |
+| `baldur-video-plugin=0` | leaves out the plug-in for programs in a sandbox (kernel 121; shown when absent) |
+| `baldur-lab-video=1` | with `baldur-lab=900`: the test round for all of this, `video_round` in `lab.sh` |
 | `baldur-video-delay=<s>`, `-cycles`, `-hold-ms`, `-resumes`, `-stop`, `-mmcx-floor`, `-cc`, `-smmu`, `-carveout`, `-repeat`, `-samples` | upstream's; also as `sm8750-video-...` |
 
 ## Firmware
@@ -41,11 +44,11 @@ The driver provides that class. What this needs:
 - `kern.hv_vmm_present` = 1, for sandboxed programs: Apple's sandbox rules open this class only on a virtual Mac. The kernel says 1 here.
   VideoToolbox itself does not read it. `vmm-hide` hides it only from the daemons it lists, and does not touch the sandbox's own check.
 - `com.apple.iokit.IOSurface` as prelink root: in `board.toml` already. No other Apple kext, no patch.
-- Nothing in user space.
+- Nothing in user space, except for programs in a sandbox (last point here).
 - **A program asks once.** One that asked before the driver started keeps decoding in software until it is started again. As the last of the late
   drivers it starts about 110 s after macOS (`baldur-drivers-late=50` and the pauses of the others); once proven it should start early.
 - Programs with a sandbox of their own that does not allow this class (yzddmr6 names Chrome, Firefox and App Store programs) need a plug-in in
-  `/System/Library/Video/Plug-Ins` (yzddmr6 `userland/video-service`). Not taken over.
+  `/System/Library/Video/Plug-Ins`. Kernel 121 has it, not run yet: last section.
 
 ## Power
 
@@ -111,3 +114,66 @@ full screen, sleep.
 - 4K at 60 pictures a second without a DDR vote. VP9 and AV1 on this core. More than two sessions. Sandboxed programs, Safari and QuickTime Player.
 - System sleep with an open decoder: the core is off by then if nothing played for 1.5 s; nothing handles a sleep in the middle of a film.
 - Protected films (FairPlay) are refused.
+
+## Video for sandboxed programs and the encoder
+
+Status 2026-12-27: **built and tested on the Mac, never run on the tablet.** Item 6, steps b, c and d, of `plan-performance.md`. Kernel 121 and
+`images/baldur-m3-video121-lab.img`; what the round must show is in `performance.md`, "The video round".
+
+### Programs in a sandbox
+
+App Store programs and the media processes of Chrome and Firefox may not open the driver. VideoToolbox then asks Apple's `VTDecoderXPCService`. That service may
+open the driver, but skips every decoder it calls paravirtualized, ours included, unless one is asked for by name. So there is a small plug-in:
+
+1. `BaldurVideoService.bundle` (`userland/service`, built by `userland/build-service.py`) is listed as an ordinary hardware decoder for the four codecs. Its rating is
+   300, below the driver's own 400: a program that may open the driver keeps doing so itself.
+2. When the service picks it, it asks for `paravirtualized:org.baldur.sm8750video.decoder.<codec>` and hands that decoder over. If the driver is not there, it says "not found".
+3. VideoToolbox takes a plug-in without Apple's signature from `/System/Library/Video/Plug-Ins` only. The boot files put it into `/private/var/ngpu/video`, and the kernel
+   shows that directory there, read-only and in addition to Apple's (`patches/xnu-12377/0134`). Only when this start's boot files carry it: a copy that an older image left on
+   the Data volume is not shown.
+
+Its list of codecs, profiles and levels is made from the driver's own code at every build, and the build stops if the names differ. The way is yzddmr6's
+(`userland/video-service`); olivezane (`0953c30`, `7cc1b91`) has it running on an OPPO Pad with all four codecs and Firefox. There, H.264 went from 35 to 23 % of a core, HEVC from 52
+to 23, VP9 from 34 to 24, AV1 from 36 to 24. **Olivezane's first start with it ended in a restart after about 40 s that nobody explained** and that did not come back.
+
+A program that asked for a decoder before the driver was there (about 110 s after macOS) stays with software until it is started again, also through the service.
+
+### HDR films
+
+macOS reads an HDR film's picture through one Metal texture of a private format, 540 (8 bit) or 543 (10 bit). Our Metal plug-in did not know them, gave no texture, and the film stayed
+black. `patches/nmhdr/0008` adds both, after olivezane `ef9ea1e`. The order of the channels (red Cr, green Y, blue Cb) was measured on this Mac's Apple GPU, for
+8 and 10 bit. The plug-in is `work/nmhdr`: the series in use with this one patch; its shader cache stays valid.
+
+Olivezane found two faults in the driver's handling of picture buffers at the same time: every buffer kept until the session ends, and one refused buffer making all later ones
+fail. **Ours has neither**: a buffer is held from the reply that names it until its picture is out, and a refusal ends that session with a line in the log
+(`vt: surface N refused to pid ..`).
+
+### The encoder
+
+Read against the Linux driver and against ht94911's `UniXNU-nezha`, a port to a phone with this chip, whose README reports HEVC encoding as tried on the device (it says nothing of H.264).
+**As it was, it would hardly have started** (concluded, not seen): the firmware works out how large each buffer must be and refuses to start when one is smaller.
+
+| Fault | Before | Now |
+|---|---|---|
+| BIN buffer halved, which Linux does only for more than two pipes. We have two | 10.7 MB at 1080p, 42.9 at 4K | 20.8 and 83.1 MB |
+| BIN, and COMV for HEVC, worked out from the picture instead of the size rounded up to whole blocks | 1080 lines | 1088 |
+| COMV, NON_COMV and LINE below the vendor's values for this chip, as nezha has them | HEVC at 4K: 1.8, 0.46 and 2.13 MB | 8.4, 6.5 and 2.14 MB |
+| Bit rate, peak rate and distance of key pictures sent to the output's port | the firmware may ignore them | to the input's port, as Linux does |
+| Everything sent at once, then one wait for both starts. Nezha found that this chip's firmware drops a bit rate that comes before the input has started | bit rate possibly lost | input's settings, start, answer, then the output's |
+
+No fault found in: the layout of the buffer message (16 words), the property numbers and types, the stopping order, the levels. B pictures must stay at 0, or this firmware stops.
+The host test `tests/enc_host.cpp` now holds the sizes against figures that do not come from this code (Linux's own helpers, and nezha's), checks that everything up to 4096 x 2160 in
+10 bit fits the 256 MiB of a session (it does, with nothing to spare), and compares all 38 commands of a start with a list written from Linux: number, port, type, value, order.
+
+Open: the first full-range picture sends new colour information after the start, which the firmware may refuse. Nezha also sends limits for the quantiser; we do not. The 10-bit
+sizes have no second source.
+
+Without this encoder macOS has only a very slow one for HEVC: `hevc.vcp` made 4 to 5 pictures a second at 1080p on this Mac.
+
+### The test programs
+
+`baldur-video-test --sandbox` is the comparison above from inside a sandbox that forbids the driver. It enters the sandbox first: a program that has asked VideoToolbox once
+keeps the answer, and the result would mean nothing. `baldur-film-test` makes a long film from a short clip (`--long`), encodes with one kind of encoder and no other
+(`--encode`), reads two films back with the software decoder and compares every picture (`--compare`), measures watts while a command runs (`--meter`), and tests the HDR formats and
+a movie layer (`--layers`). **`avconvert` copies a film that already has the wanted codec and size**, so an HEVC source would pass without any encoder; the
+round therefore starts from H.264 and from 4K, and `--compare` calls a copied film a failure. On this Mac all of it passes with Apple's hardware.

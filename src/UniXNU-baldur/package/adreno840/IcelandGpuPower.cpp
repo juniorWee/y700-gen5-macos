@@ -93,6 +93,7 @@ volatile uint64_t native_adreno_fence_phys = 0;
 #include "NativeAdrenoMemory.h"
 #include "BaldurGpuPower.h"
 #include "BaldurGpuRecover.h"
+#include "GpuFloor.h"
 #include "GpuThermal.h"
 
 extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdrenoRing *, const NativeAdrenoRingClock *,
@@ -1012,6 +1013,15 @@ void gpuIrq(void *) {
     thread_wakeup(event_t(&gIrqCount));
 }
 
+}  // namespace
+// For a thread that waits for a fence (package/BaldurDp, baldur-dp-wait=2): first this, then a look at the fence, then thread_block(), or clear_wait() if
+// the look says that it is done. An interrupt after this call ends the wait, so none is lost in between. false: the GPU has no interrupt, nothing waits.
+extern "C" bool baldur_gpu_interrupt_expect(uint64_t deadline) {
+    if (!gIrqAttached) return false;
+    return assert_wait_deadline_with_leeway(event_t(&gIrqCount), THREAD_UNINT, TIMEOUT_URGENCY_SYS_CRITICAL, deadline, 0) == THREAD_WAITING;
+}
+namespace {
+
 bool ringFence(const uint32_t *words, size_t count, int &result, uint32_t *seen) {
     uint32_t fence = 0;
     if (gRing.submit(words, count, &fence)) return false;
@@ -1444,7 +1454,14 @@ static void gpuDcvsThread(void *, wait_result_t) {
     __atomic_store_n(&gDcvsBootEndTicks, mach_absolute_time() + bootBwTicks, __ATOMIC_RELEASE);
     const uint32_t standbyLvl = gpuRowAtMost(342u, topMax);     // gentle wake standby
     const uint32_t uiFloorLvl = gpuRowAtMost(646u, topMax);     // LPM UI cap
-    const uint32_t uiDragFloorLvl = gpuRowAtMost(902u, topMax); // smooth 120Hz Liquid Glass SYSMEM floor
+    // baldur: iceland-gpu-floor=<MHz>, a clock of the table (GpuFloor.h); absent: 902 MHz as before. The memory's full speed stays tied to 902.
+    arg = 0;
+    const bool floorGiven = PE_parse_boot_argn("iceland-gpu-floor", &arg, sizeof arg);
+    const baldur_floor::Floor floorAsked = baldur_floor::choose(floorGiven, arg, ihf_gpu_levels, gTableTop);
+    const uint32_t uiDragFloorLvl = gpuRowAtMost(floorAsked.mhz, topMax); // smooth 120Hz Liquid Glass SYSMEM floor
+    const uint32_t fastMemoryLvl = gpuRowAtMost(902u, topMax);
+    if (floorAsked.refused) IOLog("iceland-gpu: iceland-gpu-floor=%u is no clock of the table and not taken\n", arg);
+    if (floorGiven) IOLog("iceland-gpu: while pictures move the clock stays at %u MHz or more\n", ihf_gpu_levels[uiDragFloorLvl].khz / 1000);
     const uint32_t start = standbyLvl;
     uint32_t cur = minLevel > start ? minLevel : start;
     gDcvsLevel = cur;
@@ -1691,7 +1708,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
         const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
         const bool uiActive = inputActive || uiBurstActive;
         uint32_t floor = minLevel;
-        const uint32_t activeUiLvl = lpmOn ? uiFloorLvl : uiDragFloorLvl;
+        const uint32_t activeUiLvl = lpmOn && uiFloorLvl < uiDragFloorLvl ? uiFloorLvl : uiDragFloorLvl;
         if (uiActive && activeUiLvl > floor) floor = activeUiLvl;
         else if (t < wakeUntil && standbyLvl > floor) floor = standbyLvl;
         if (floor > top) floor = top;
@@ -1724,7 +1741,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
         const bool bootBwExpired = !bootBwDone && (t >= __atomic_load_n(&gDcvsBootEndTicks, __ATOMIC_ACQUIRE));
         uint32_t minBw = 3u;
         if (byChip ? !chipCap.saveMemory : lastGpuT < 960 && lastBattT < 445) {
-            if (!lpmOn && (uiActive || smoothBusy >= 30u || cur >= uiDragFloorLvl)) minBw = 11u; // 20.8 GB/s full LPDDR5X for 120Hz Liquid Glass SYSMEM drag & 3D
+            if (!lpmOn && (uiActive || smoothBusy >= 30u || cur >= fastMemoryLvl)) minBw = 11u; // 20.8 GB/s full LPDDR5X for 120Hz Liquid Glass SYSMEM drag & 3D
             else if (uiActive || (lpmOn && smoothBusy >= 35u)) minBw = 9u; // 16.5 GB/s LPM cap
         }
         if (want != cur || bootBwExpired || minBw != prevMinBw) {

@@ -58,6 +58,7 @@ else skip BaldurTouch/touch_host "needs local/touch-fw"; fi
 one BaldurUsb/usb_model "$cpp -DBALDUR_USB_MODEL -Ipackage/BaldurUsb package/BaldurUsb/tests/usb_model.cpp"
 one adreno840/gpu_turn_packets "$cpp package/adreno840/tests/gpu_turn_packets.cpp"
 one adreno840/gpu_thermal "$cpp package/adreno840/tests/gpu_thermal.cpp"
+one adreno840/gpu_floor "$cpp package/adreno840/tests/gpu_floor.cpp"
 skip adreno840/gpu_turn_driver "built on UniXNU's own test, see its first lines"
 
 for t in osk_focus osk_keys osk_room; do one BaldurDesktop/$t "$c -I$desk/osk $desk/tests/$t.c"; done

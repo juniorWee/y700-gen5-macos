@@ -61,8 +61,10 @@ struct EncGeometry {
     const uint64_t bsBytes = align(bs, 4096);
 
     // BIN scratch buffer (Linux iris_vpu_buffer.c hfi_buffer_bin_enc).
+    // BALDUR: Linux sizes the internal buffers from the coded picture (its destination format, rounded up to the codec's block), and the
+    // firmware refuses START when a buffer is smaller than its own sum ("insufficient memory: calculated ..., assigned ...").
     const uint64_t mbs = (align(align(h, 32), 16) * align(align(w, 32), 16)) / 256;
-    uint64_t bs0 = uint64_t(w) * uint64_t(h) * 3;
+    uint64_t bs0 = wc * hc * 3;
     if (mbs < 3680) bs0 <<= 1;
     else if (mbs <= 36864) bs0 >>= 2;
     else bs0 >>= 3;
@@ -70,25 +72,35 @@ struct EncGeometry {
     bs0 = align((bs0 * 5) / 4, 4096);
     const uint64_t totalStages = lowLatencyStage1 ? 1 : 3;
     const uint64_t binBase = lowLatencyStage1 ? align(wc * hc * 3, 256) : align((bs0 * 17) / 10, 256);
-    const uint64_t perPipe = align(binBase / 2, 256) + 64 * (((uint64_t(w) + 32) * (uint64_t(h) + 32)) >> 10) + 384;
+    // BALDUR: only a core of more than two pipes halves the area (hfi_buffer_bin_enc: num_vpp_pipes > 2); each of VPU 4.0's two takes it whole.
+    const uint64_t binPipe = numPipes > 2 ? binBase / 2 : binBase;
+    const uint64_t perPipe = align(binPipe, 256) + 64 * (((wc + 32) * (hc + 32)) >> 10) + 384;
     const uint64_t binBytes = align(align(perPipe, 256) * numPipes, 256) * totalStages + 512;
 
     // COMV scratch buffer (Linux iris_vpu_buffer.c hfi_buffer_comv_enc, B-frames = 0).
     const uint64_t nl = ceil(w, lcu) * ceil(h, lcu);
-    const uint64_t mbw = ceil(w, 16), mbh = ceil(h, 16);
-    const uint64_t mvBytes = isHevc ? align(16 * (nl * 4 + 32), 256) * kNumRecon
-                                    : align(48 * (nl + 32), 256) * kNumRecon;
+    const uint64_t mbw = ceil(wc, 16), mbh = ceil(hc, 16);
+    // BALDUR: on VPU 4.0 as many motion vector areas as HFI_PROP_COMV_BUFFER_COUNT announces, the count ht94911's SM8850 port runs with
+    // (UniXNU-nezha package/iris_vpu4, BSD-2-Clause-Patent); Linux counts one reference and the picture itself.
+    const uint64_t recon = vpu4 ? kOutputSlots : kNumRecon;
+    const uint64_t mvBytes = (isHevc ? align(16 * (nl * 4 + 32), 256) : align(48 * (nl + 32), 256)) * recon;
     const uint64_t rcComv = align(((mbw + 7) >> 3) * 32 * mbh, 256) * 6;
-    const uint64_t comvBytes = mvBytes + rcComv;
+    const uint64_t comv4 = align(nl * (isHevc ? 256 : 64), 256) * recon + 512;   // the floor of the same port, which its encoder runs with
+    const uint64_t comvBytes = vpu4 ? max64(mvBytes + rcComv, comv4) : mvBytes + rcComv;
 
     // NON_COMV scratch buffer (Linux iris_vpu_buffer.c hfi_buffer_non_comv_enc + HDR10 LUT for Main10).
     const uint64_t nmb = (hc / lcu) * ((wc + 8 * lcu) / lcu);
     const uint64_t rcUnit = 11 * (256 + 16 * (14 + (((hc >> (isHevc ? 5 : 4)) + 7) >> 3)));
     const uint64_t rcNon = align(align(rcUnit, 256) * numPipes, 512) * 6;
-    const uint64_t nonComvBytes = align(256 + 16 * nl, 256) + 20480 + 6144 + rcNon +
+    const uint64_t nonComvLinux = align(256 + 16 * nl, 256) + 20480 + 6144 + rcNon +
       align(256 + 4 * nl, 256) + align(256 + (nl >> 3), 256) + 98304 + 2816 +
       2 * align(16 * ((nmb + 7) >> 3), 256) + align((((nl << 1) + 7) & ~7ull) * 3, 256) +
       (isHevc ? 256 : 0) + (isHevc && depth == 10 ? kHdr10LutBytes : 0);
+    // BALDUR: the SM8850 vendor formula, as ht94911's port bounds it: the frame rate control area grows with the picture there.
+    const uint64_t frc4 = align(isHevc ? wc * hc * 3 / 8 : wc * hc / 2, 256) * numPipes;
+    const uint64_t nonComv4 = align(98304 + 20480 + 6144 + 2816 + align((wc >> 4) * (hc >> 4) * 2, 256) + frc4 + 4096, 256) +
+      (depth == 10 ? kHdr10LutBytes : 0);
+    const uint64_t nonComvBytes = vpu4 ? max64(nonComvLinux, nonComv4) : nonComvLinux;
 
     // LINE scratch buffer: VPU 4.0 (hfi_vpu4x_buffer_line_enc + TB-323FU patch 0091 VPSS order) vs VPU 3.5.
     const uint64_t maxDim = wc > hc ? wc : hc;
@@ -96,7 +108,10 @@ struct EncGeometry {
     const uint64_t v4l = (((8192 + 3) >> 2) << 5) + 64;
     const uint64_t v2t = (((maxDim + 3) >> 2) << 4) + 256;
     const uint64_t v2l = (((2 * maxDim + 3) >> 2) << 5) + 64;
-    const uint64_t vpssLine = align((v4l + v2l) * 2 * numPipes + (v4t + v2t) * 2 + ((wc + 1) << 3) + (hc << 3) * numPipes, 256);
+    const uint64_t vpssLine = align((v4l + v2l) * 2 * numPipes + (v4t + v2t) * 2 +
+      // BALDUR: which side is the top differs between Linux before and after patch 0091; on VPU 4.0 the larger of both.
+      (vpu4 ? max64(((wc + 1) << 3) + (hc << 3) * numPipes, ((hc + 1) << 3) + (wc << 3) * numPipes)
+            : ((wc + 1) << 3) + (hc << 3) * numPipes), 256);
     uint64_t lineBytes = 0;
     if (vpu4) {
       const bool tenBit = (depth == 10u);

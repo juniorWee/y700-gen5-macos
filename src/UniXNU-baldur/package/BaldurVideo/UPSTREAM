@@ -10,7 +10,11 @@ yzddmr6's shared support files (BSD-2-Clause-Patent): support/LogLine.h; support
 Adreno830, NativeAdreno contributors (MIT, notice in LICENSE): support/Sm8750Scm.h, support/Sm8750Scm.c; symbols renamed to BaldurVideoScm*
 Qualcomm, Linux drivers/media/platform/qcom/iris (GPL-2.0-only by its header): VideoGeometry.h, the decoder's buffer sizes. A kernel with this
     archive in it is therefore a combined work with GPL-2.0-only code; that matters when somebody passes binaries on, not for the owner's own use.
-New here: userland/, tests/clip_host.mm, support/BaldurVideo*.h, scripts/build-baldur-video.py
+ht94911/UniXNU-nezha, NezhaIrisVpu4EncHfi.c (BSD-2-Clause-Patent; SM8850, encodes there): the encoder's buffer sizes for VPU 4 with two pipes
+    (VideoEncGeometry.h) and the order of its start (VideoEncSession.h); every such place says BALDUR.
+yzddmr6/onepluspad-2pro-macos userland/video-service and olivezane/UniXNU-caihong 0953c30, ef9ea1e (BSD-2-Clause-Patent): userland/service with
+    build-service.py and tests/service_host.py; the movie layer's test in userland/baldur-film-test.m
+New here: the rest of userland/, tests/clip_host.mm, support/BaldurVideo*.h, scripts/build-baldur-video.py
 
 Changed for this board and kernel (the frame around the hardware sequences; the sequences themselves are the two sources'):
   - a static archive in the kernel instead of a kext; started once by baldur_video_start() when baldur-video says so; levels 1 and 2, and
@@ -22,7 +26,8 @@ Changed for this board and kernel (the frame around the hardware sequences; the 
   - the interrupt through the framework's armcpu_spi_attach/armcpu_spi_mask
   - the core sleeps with sessions open (1.5 s after the last picture) and wakes for the next one; a failure that ended with everything off may be
     tried again up to three times a boot; a core out of service answers "not available now", so VideoToolbox decodes in software
-  - the encoders are there and not offered (baldur-video-enc=1)
+  - the encoders are there and not offered (baldur-video-enc=1); on VPU 4 rates go to the RAW port and both starts are waited for one by one
+  - tests/enc_host.cpp: the encoder's sizes and commands against lists that do not come from this code
   - log lines "BALDUR Video:", held to 1100 lines and then one a second; each stage of the first bring-ups is written to flash before it starts
   - tests: this tablet's RSC, a busy and a silent slot, the four-stream SMMU routes, the owner's firmware file
 

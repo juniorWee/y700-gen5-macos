@@ -23,7 +23,8 @@ struct Scan {
     Window mdp, smmu, bank;
     Journal<140> found;
     unsigned ctl, dma[2], lm, halves;
-    uint32_t width, underruns, taking;
+    uint32_t width, underruns, taking, lines;                       // lines: of a whole frame
+    uint64_t period;                                                // ns, of a frame
     bool running;
 
     bool open() {return mdp.open(kMdp, kMdpBytes);}
@@ -164,6 +165,8 @@ struct Scan {
         const uint32_t c = ctlAt(ctl), part = m.w / halves, danger = mdp.get(kVig0 + 0x1000 + 0x78);
         const Timing t = timing(m);
         width = m.w;
+        lines = t.frame / (t.hsync >> 16);
+        period = 1000000000000ull / m.millihertz;
         underruns = 0;
         running = true;
         const uint32_t both = (halves == 2 ? dma[1] : 0xc0u) << 8 | dma[0];
@@ -224,6 +227,16 @@ struct Scan {
         mdp.put(ctlAt(ctl) + 0x18, bits);
     }
     bool shown() const {return !running || !(mdp.get(ctlAt(ctl) + 0x18) & taking);}
+
+    // How far the frame under way is, ns: from the last refresh and to the next one. The line counter, as PanelScan.cpp has it for the panel.
+    bool place(uint64_t *since, uint64_t *left) const
+    {
+        const uint32_t line = running ? mdp.get(kLineCount) & 0xffff : 0;
+        if (!running || !lines || line >= lines) return false;
+        *since = period * line / lines;
+        *left = period - *since;
+        return true;
+    }
 
     // Frames the controller was too slow for, since start(); the marks are cleared.
     uint32_t late()

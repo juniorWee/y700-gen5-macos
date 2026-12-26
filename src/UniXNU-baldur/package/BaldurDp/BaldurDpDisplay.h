@@ -21,4 +21,5 @@ bool baldur_dp_mode_waits(void);                                    // one is as
 uint8_t *baldur_dp_frame(unsigned which);                           // two of them, write-combined, kFrameBytes each
 bool baldur_dp_show(unsigned which);                                // from the next refresh on; false: there is no picture now
 bool baldur_dp_shown(void);                                         // the last baldur_dp_show() has happened
+bool baldur_dp_refresh(uint64_t *since, uint64_t *left);            // ns from the last refresh and to the next; false: not known
 }

@@ -8,6 +8,7 @@
 // HBR, HBR2, HBR3. baldur-dp-test=<s>: the DisplayPort block's own test picture for so long before the display controller's.
 // baldur-dp-pretend=<s>: a monitor that is not there (BaldurDpPretend.h); baldur-dp-pretend-cycle=<s>: that monitor pulled every so many seconds
 // and plugged in again as long after (at most 600).
+// baldur-dp-wait=2: the thread that copies the pictures sleeps while it waits for the GPU and for the refresh (BaldurDpWait.h); absent or 1: it asks.
 // baldur-dp-audio=1 looks what sound the monitor takes, 2 plays (BaldurDpSound.h).
 #include "BaldurDpDisplay.h"
 #include "BaldurDpEngine.h"
@@ -312,6 +313,14 @@ extern "C" bool baldur_dp_shown(void)
     const bool shown = !gLive || gPretend || gEngine.scan.shown();
     IOLockUnlock(gShow);
     return shown;
+}
+// For baldur-dp-wait=2: ns since the monitor's last refresh and until the next one; false: not known.
+extern "C" bool baldur_dp_refresh(uint64_t *since, uint64_t *left)
+{
+    IOLockLock(gShow);
+    const bool known = gLive && !gPretend && gEngine.scan.place(since, left);
+    IOLockUnlock(gShow);
+    return known;
 }
 // The pretended monitor's picture, for package/BaldurLab.
 extern "C" bool baldur_dp_picture(const void **frame, uint32_t *width, uint32_t *height)

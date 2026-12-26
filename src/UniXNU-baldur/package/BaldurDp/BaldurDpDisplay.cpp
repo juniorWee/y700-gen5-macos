@@ -15,6 +15,7 @@
 #include "NativeHalfCodes.h"
 #include "BaldurDpDisplay.h"
 #include "BaldurDpModes.h"
+#include "BaldurDpWait.h"
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -24,6 +25,7 @@
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMpowerState.h>
 #include <kern/clock.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSArray.h>
@@ -58,6 +60,8 @@ extern "C" OSObject *native_legacy_ioav_color(uint32_t, uint32_t depth, uint32_t
                                               const OSDictionary *, const OSSet *);
 extern "C" __attribute__((visibility("hidden"))) volatile uint32_t baldur_gpu_draws;
 extern "C" bool native_adreno_both_rings_fences(uint32_t *sent0, uint32_t *done0, uint32_t *sent1, uint32_t *done1) __attribute__((weak_import));
+// package/adreno840/IcelandGpuPower.cpp
+extern "C" bool baldur_gpu_interrupt_expect(uint64_t deadline) __attribute__((weak_import));
 IOReturn sendAsync(io_user_reference_t *reference, IOReturn result, io_user_reference_t *values, UInt32 count, IOOptionBits options)
     __asm("__ZN12IOUserClient28sendAsyncResult64WithOptionsEPyiS0_jj");
 
@@ -202,8 +206,11 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
     uint32_t fitted;
     uint64_t madeTicks, madeMax, copyTicks;                         // copy thread only: the time from a job to the picture shown, since the last line; copyTicks: the copy alone
     uint32_t madeCount, madeOver;                                   // pictures counted, and those that took longer than a refresh
+    uint64_t ranTicks;                                              // copy thread only: how long it had a processor for them, asking for the GPU and the refresh included
     uint32_t stuck, resized, lastW, lastH;                          // for the log
     bool fresh;
+    bool sleeps;                                                    // baldur-dp-wait=2
+    baldur_dp_wait::Counts waits;                                   // copy thread only
 
     // ---- the family's calls ------------------------------------------------------------------------------------------------------------
 public:
@@ -212,6 +219,9 @@ public:
         lock = IOLockAlloc();
         remap = 6;
         interval = ticksOf(1000000000ull / 60);
+        uint32_t wait = 0;
+        sleeps = PE_parse_boot_argn("baldur-dp-wait", &wait, sizeof wait) && wait == 2;
+        if (sleeps) say("the copy thread sleeps until the GPU's interrupt%s and the refresh (baldur-dp-wait=2)", &baldur_gpu_interrupt_expect ? "" : " (there is none)");
         thread_t thread = nullptr;
         if (!lock || kernel_thread_start(copyThread, this, &thread) != KERN_SUCCESS) return false;
         thread_deallocate(thread);
@@ -595,10 +605,42 @@ public:
         *bytes = map->getLength();
         return reinterpret_cast<const uint8_t *>(map->getVirtualAddress());
     }
+    // What BaldurDpWait.h asks for.
+    struct Waiting {
+        const Job *job;
+        static uint64_t now()
+        {
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+            return ns;
+        }
+        bool done() const
+        {
+            uint32_t sent0, done0, sent1, done1;
+            return !native_adreno_both_rings_fences(&sent0, &done0, &sent1, &done1) || (int32_t(done0 - job->sent[0]) >= 0 && int32_t(done1 - job->sent[1]) >= 0);
+        }
+        static bool expect(uint64_t until) {return &baldur_gpu_interrupt_expect && baldur_gpu_interrupt_expect(ticksOf(until));}
+        static void cancel() {(void)clear_wait(current_thread(), THREAD_AWAKENED);}
+        static bool sleep() {return thread_block(THREAD_CONTINUE_NULL) == THREAD_AWAKENED;}
+        static bool shown() {return baldur_dp_shown();}
+        static bool place(uint64_t *since, uint64_t *left) {return baldur_dp_refresh(since, left);}
+        static void nap(uint64_t until)                             // without the leeway the kernel gives its own sleeps, an eighth of them
+        {
+            static int event;
+            if (assert_wait_deadline_with_leeway(event_t(&event), THREAD_UNINT, TIMEOUT_URGENCY_SYS_CRITICAL, ticksOf(until), 0) == THREAD_WAITING)
+                (void)thread_block(THREAD_CONTINUE_NULL);
+        }
+    };
     void waitForGpu(const Job &j)                                   // macOS hands a picture over before the GPU has finished it
     {
         if (!j.fence) return;
-        for (unsigned i = 0; i < 400; ++i) {
+        baldur_dp_wait::Gpu how = baldur_dp_wait::kNoInterrupts;
+        if (sleeps) {
+            Waiting io = {&j};
+            how = baldur_dp_wait::forGpu(io, waits);
+            if (how == baldur_dp_wait::kDone) return;
+        }
+        for (unsigned i = 0; i < 400 && how == baldur_dp_wait::kNoInterrupts; ++i) {
             uint32_t sent0, done0, sent1, done1;
             if (!native_adreno_both_rings_fences(&sent0, &done0, &sent1, &done1)) return;
             if (int32_t(done0 - j.sent[0]) >= 0 && int32_t(done1 - j.sent[1]) >= 0) return;
@@ -629,18 +671,26 @@ public:
     void madeLine()                                                 // copy thread only
     {
         if (!madeCount) return;
-        uint64_t sum = 0, most = 0, refresh = 0, copy = 0;
+        uint64_t sum = 0, most = 0, refresh = 0, copy = 0, ran = 0;
         absolutetime_to_nanoseconds(madeTicks, &sum);
         absolutetime_to_nanoseconds(copyTicks, &copy);
+        absolutetime_to_nanoseconds(ranTicks, &ran);
         absolutetime_to_nanoseconds(madeMax, &most);
         absolutetime_to_nanoseconds(interval, &refresh);
-        say("%u pictures: made in %llu us on average (the copy itself %llu), the longest %llu us, %u longer than a refresh of %llu us", madeCount, sum / 1000 / madeCount,
-            copy / 1000 / madeCount, most / 1000, madeOver, refresh / 1000);
-        madeTicks = madeMax = copyTicks = 0, madeCount = madeOver = 0;
+        say("%u pictures: made in %llu us on average (the copy itself %llu), the longest %llu us, %u longer than a refresh of %llu us; a processor busy for %llu us each", madeCount,
+            sum / 1000 / madeCount, copy / 1000 / madeCount, most / 1000, madeOver, refresh / 1000, ran / 1000 / madeCount);
+        madeTicks = madeMax = copyTicks = ranTicks = 0, madeCount = madeOver = 0;
+        if (!sleeps) return;
+        say("asleep: %u times for the GPU (%u times the clock found a finished picture, not an interrupt), %u for the refresh; awake %llu us after it on average, %u at most; "
+            "%u of %u pictures not at the first one%s", waits.gpuSleeps, waits.gpuMissed, waits.naps, waits.lateSum / (waits.pictures ? waits.pictures : 1), waits.lateMost,
+            waits.second, waits.pictures, waits.counterStands ? "; the line counter STANDS STILL" : "");
+        const bool stands = waits.counterStands;
+        waits = {};
+        waits.counterStands = stands;
     }
     uint64_t present(const Job &j, const char *&why)                        // when it was shown; 0: it was not, for this reason
     {
-        const uint64_t began = mach_absolute_time();
+        const uint64_t began = mach_absolute_time(), ran = thread_get_runtime_self();
         uint8_t *frame = baldur_dp_frame(drawInto);
         const uint64_t stride = uint64_t(j.width) * 4, bytes = stride * j.height;
         if (bytes > kFrameBytes) {
@@ -679,13 +729,18 @@ public:
             return 0;
         }
         const uint64_t drawn = mach_absolute_time();
-        for (unsigned i = 0; i < 100 && !baldur_dp_shown(); ++i) IODelay(i < 20 ? 100 : 500);
+        if (sleeps) {
+            Waiting io = {&j};
+            (void)baldur_dp_wait::forRefresh(io, waits);
+        } else
+            for (unsigned i = 0; i < 100 && !baldur_dp_shown(); ++i) IODelay(i < 20 ? 100 : 500);
         if (!baldur_dp_shown() && stuck++ < 6) say("the display controller does not take a picture up in time");
         drawInto ^= 1;
         ++frames;
         {
             const uint64_t made = drawn - began;
             madeTicks += made;
+            ranTicks += thread_get_runtime_self() - ran;
             if (made > madeMax) madeMax = made;
             if (made > interval) ++madeOver;
             if (++madeCount == 300) madeLine();

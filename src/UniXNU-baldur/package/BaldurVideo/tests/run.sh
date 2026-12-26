@@ -12,7 +12,7 @@ flags="-O1 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-unused-
 inc="-I$here -I$here/vt -I$here/support -I$here/../BaldurQcom -I$here/tests"
 xcrun clang -std=c11 $flags -I"$here/../BaldurQcom" -c "$here/../BaldurQcom/QcomMdt.c" -o "$out/QcomMdt.o" || exit 1
 all="bringup_host direct_host enc_host geometry_host hevc_host hevc_random_access_host irq_host load_host session_host stream_host video_host
- vt_contract_host vt_enc_host vt_enc_host_session vt_host vt_surface_host vt_sync_host clip_host"
+ vt_contract_host vt_enc_host vt_enc_host_session vt_host vt_surface_host vt_sync_host clip_host service_host"
 export BALDUR_VIDEO_FW=${BALDUR_VIDEO_FW:-$here/../../../../local/video-fw/vpu40_2v.mbn}
 bad=0
 for t in ${@:-$all}; do
@@ -22,6 +22,10 @@ for t in ${@:-$all}; do
     if xcrun clang++ -std=c++20 -fobjc-arc $flags $inc "$here/tests/clip_host.mm" -framework Foundation -framework AVFoundation -framework CoreMedia \
         -o "$out/$t" 2> "$out/$t.build" && "$out/$t" "$clips"/*.mov $(ls "$clips"/*.clip 2>/dev/null) > "$out/$t.log" 2>&1; then echo "ok    $t: $(tail -1 "$out/$t.log")"
     else echo "FAIL  $t (see $out/$t.build and $out/$t.log)"; bad=1; fi
+    continue
+  fi
+  if [ "$t" = service_host ]; then  # the plug-in for programs in a sandbox
+    if python3 "$here/tests/$t.py" > "$out/$t.log" 2>&1; then echo "ok    $t: $(tail -1 "$out/$t.log" | cut -c1-120)"; else echo "FAIL  $t (see $out/$t.log)"; bad=1; fi
     continue
   fi
   [ -f "$here/tests/$t.cpp" ] || continue

@@ -863,6 +863,214 @@ One round each is a first look: a difference of a few per cent needs a second ro
 word out. If B fails, C and D are not run. Photoshop and Resolve by the owner come after D has passed, with the kernel log read for
 `hang` afterwards.
 
+## The monitor's waiting and the GPU's floor (27 December, not run)
+
+Items 8a and 10c of `plan-performance.md`, one word each, both off when absent. Everything here comes from the sources, from host tests and from two small
+models; **no round has been run.** Kernel 120 has both, and `images/baldur-m3-dp120-lab.img` has both words on.
+
+### `baldur-dp-wait=2`: the monitor's thread sleeps
+
+The thread that copies WindowServer's picture to the monitor waits twice for each picture. Absent or `=1` it asks, as before; `=2` sleeps
+(`package/BaldurDp/BaldurDpWait.h`, host test `tests/wait.cpp`).
+
+| Wait | `=1` | `=2` |
+|---|---|---|
+| For the GPU to finish the picture | asks every 50 us for 2 ms, then every millisecond | sleeps until the GPU's interrupt. Every job's fence raises one. A clock looks after 2 ms at the latest, in case an interrupt is lost; after 400 ms the picture is given up, as before |
+| For the controller to take the picture up | asks every 100 to 500 us, up to a whole refresh | sleeps until 100 us after the refresh, then looks every 250 us |
+
+**The second wait does not use a vertical blank interrupt, because there is none.** Nothing in this port connects the display controller's interrupt, neither
+for the panel nor for the monitor. `PanelScan.cpp` knows the panel's refresh from the line counter, and `=2` does the same with the monitor's counter and an exact timer. A new interrupt line,
+shared with the panel, would put the everyday desktop at risk for the same gain.
+
+The second wait is the larger one, and the plan did not name it. In the model a film of 60 pictures a second keeps a processor busy with asking for 68 % of the time with
+`=1` and 0.1 % with `=2`. With nothing moving there are no pictures and so no waits: **expect hardly any difference there.**
+
+**The monitor round** needs a person, and the 4K monitor at the bottom connector (long edge). `baldur-m3-dp120-lab.img` restarts at 900 s and starts nothing by itself:
+
+1. Plug the monitor in after the login. Two minutes with nothing moving.
+2. A film for three minutes, full screen on the monitor.
+3. Pull the cable, plug it in again, move a window for a minute.
+
+| Where | What to read | Good | Otherwise |
+|---|---|---|---|
+| Kernel log, once | `BALDUR Dp: display: the copy thread sleeps until the GPU's interrupt and the refresh` | there | not there: the word did not arrive. `(there is none)`: the GPU's part is missing, and the first wait asks as before |
+| Every 300 pictures | `300 pictures: made in .. us ..; a processor busy for .. us each` | "busy" close to "the copy itself" | far above it: something still asks |
+| | `asleep: .. times for the GPU (.. times the clock found a finished picture, not an interrupt)` | the second number a few in a hundred of the first | nearly equal: the interrupts do not arrive, and pictures come up to 2 ms late |
+| | `.. for the refresh; awake .. us after it on average, .. at most` | some 100 to 400 on average | thousands: the timer or the line counter is wrong |
+| | `.. of .. pictures not at the first one` | a few | many: late pictures |
+| | `the line counter STANDS STILL` | not there | there: looks every 250 us instead; the monitor works, the gain is smaller |
+| Terminal | `top -l 2 -s 10 -n 5 -stats pid,command,cpu`, with nothing moving and during the film | `kernel_task` clearly lower than `=1` during the film | the same: the word brings nothing |
+| Every 60 s | `BALDUR Load: ..`, "the tablet takes .. mW" | lower than `=1` during the film | |
+
+The reports alone do not show `kernel_task`: `processes.txt` leaves process 0 out, and `top.txt` is made only when the test programs run. The new "busy for" figure is in the log
+with `=1` too, so it compares the two without anybody typing. "The tablet takes" is the whole tablet with what hangs on it, with or without a charger; an adapter fed by the tablet counts too, so compare rounds with the same cables.
+
+**Stop rule:** late pictures, a monitor that does not light, or a second start that shows it again: back to `=1` (or no word), and keep the log.
+
+### `iceland-gpu-floor=<MHz>`: the clock while pictures move
+
+902 MHz without the word. Only a clock of the table is taken (160, 191, 222, 282, 342, 382, 422, 461, 500, 578, 646, 726, 826, 902, 1000, 1050, 1100, 1200);
+anything else is refused with a line in the log, and 902 stays (`package/adreno840/GpuFloor.h`, host test `tests/gpu_floor.cpp`). The memory still goes to full speed at
+902 MHz and not at the new floor. The heat rule stands above the floor, as before.
+
+**Do not expect an opaque drag to take fewer watts.** The floor holds only while the GPU has little to do. From about 30 % of load on the demand rule sets the clock,
+and it goes to the top:
+
+- In the logs of all rounds, of 129 looks at a GPU busy for 30 % of the time or more, 127 were at the highest clock the heat rule allowed. Of 106 looks at 10 to 29 %, 44 stood at 902 and 28 at the top. (Only looks with more than 902 allowed.)
+- The governor's rule in a model (`work/drivers/gpu-floor/governor-model.py`; no heat, and all work follows the clock):
+
+| Pictures | GPU time each at 902 MHz | Clock, floor 902 | Clock, floor 726 | Slowest picture, 902 / 726 |
+|---|---|---|---|---|
+| 165 a second, finger | 0.6 ms (small window, pointer) | 902 | 726 | 0.6 / 0.7 ms |
+| | 1.3 ms | 903 | 729 | 1.3 / 1.6 ms |
+| | 1.8 ms | 959 | 952 | 1.8 / 2.0 ms |
+| | 2.6 ms (opaque Safari-sized window) | 1200 | 1200 | the same |
+| 60 a second, no finger | 3.0 ms | 874 | 818 | the same |
+| | 4.5 to 6 ms | 1186 to 1198 | 1186 to 1198 | the same |
+
+So 726 can save something with small windows, the pointer, light animations and perhaps films. For the opaque drag itself the thresholds of the demand rule
+(60 % of one window, or 45 % for 16 ms) would have to move, which is another change.
+
+**The floor round.** In `dp120-lab` the log says `iceland-gpu: while pictures move the clock stays at 726 MHz or more`, and the lines `[iceland-gpu] live` show the clocks. That image
+**cannot measure a drag**: it has no `baldur-pace=1` and starts no test programs. The measured round is `meas117c`'s words on kernel 120 with `iceland-gpu-floor=726`
+(1003 characters, it fits) against the same image without the word. Neither is built.
+
+| | Good | Otherwise |
+|---|---|---|
+| Opaque drag, `drag-wide-plain.txt` and `drag-wide-bare.txt` | 165 a second as in the control, no more late pictures than it has | fewer: back to 902 |
+| Small window, `drag.txt` | 165 a second as well | fewer: back to 902 |
+| `[iceland-gpu] live`, average since the last line, during the small drags | clearly under 902 | 902 and more: the floor is not what holds the clock |
+| "the tablet takes" in `BALDUR Load:`, the same minutes of both rounds, the same cables | lower | the same: the word is not worth keeping |
+
+### Reading `dp120-lab`
+
+Its words are `grow-check`'s with `baldur-dp-wait=2 iceland-gpu-floor=726 baldur-lab=900 baldur-lab-collect=100`, 1014 characters. To stay under 1023 it leaves out
+`iceland-gpu-dcvs-max=18`, which is the default, and `baldur-torch=2`: no torch in this image. Kernel 120 also has everything of kernels 118 and 119.
+**Both changes are on at once**, so watts from this image cannot be given to one of them. For a comparison `local/scripts/dp120-lab.sh` makes the others, with `local/build.lock` held:
+
+    WAIT= FLOOR= TAG=dp120c local/scripts/dp120-lab.sh      # the control: the same kernel, neither word
+    FLOOR= TAG=dp120w local/scripts/dp120-lab.sh            # only the monitor's word
+
+## The video round (27 December, not run)
+
+Steps b, c and d of item 6 in `plan-performance.md`: hardware decoding for programs in a sandbox, HDR films, and the encoder. What was built and why is in `baldur-video.md`, "Video for
+sandboxed programs and the encoder". Tested on the Mac only; **no round has been run.**
+
+Image: `images/baldur-m3-video121-lab.img`, kernel 121, Metal plug-in `work/nmhdr` (the series in use + formats 540 and 543). Words: `grow-check.sh`'s with `baldur-video-enc=1
+baldur-lab-video=1 baldur-lab=900 baldur-lab-collect=100`, without `iceland-gpu-dcvs-max=18` (its default) and the monitor's sound, which keeps the line at 1013 characters. Nobody has to touch
+the tablet. The test starts when the decoder is there (about 120 s) and the tablet restarts at 900 s. Encoding comes last, because it may stop the video processor.
+
+| Report | Passes when | Otherwise |
+|---|---|---|
+| `video-state.txt` | `addon /private/var/ngpu/video over /System/Library/Video/Plug-Ins: 0`, and `BaldurVideoService.bundle` listed there | Not there: the kernel did not show the plug-in, and `video-sandbox` cannot pass |
+| `video-safari.txt` | At least 1550 pictures in 56 s (30 a second), at most 10 dropped, error 0; `video-safari-kernel.txt` has a session that closes with `status 0` | No session line: Safari decodes in software |
+| `video-desktop.txt` beside it | The film's watts less the desktop's are the price of playing: note it, no limit yet | |
+| `video-sandbox.txt` | `video test: all ok`, six clips, each `hardware 1`; the kernel's `vt: owner pid .. name ..` names `VTDecoderXPCService` | Another name there: the sandbox did not hold, the result means nothing. Error -12906: the service did not find the plug-in |
+| `video-layers.txt` | `layers: all ok` | `format 543: FAILED: no texture`: the wrong Metal plug-in. Wrong colours only: the order of the channels |
+| `video-encode.txt`, `-10bit` | `org.baldur.sm8750video.encoder.hevc, hardware 1`, 60 in and 60 out; `compare: ok`, no picture below 30 dB | See below |
+| `video-export.txt`, `-4k` | Status 0; `compare: ok` with 600 pictures; 20 s of film in less than 20 s | Slower than the film: the clocks, not the commands |
+| `video-after.txt` | `video test: all ok` | The encoder took the decoder with it: it stays off |
+
+For comparison, Apple's encoder on this Mac with the same films: 54.0 dB on average and 52.5 at the worst (8 bit), 58.2 and 56.6 (10 bit), 53.7 and 48.8 for the export from H.264. Between 30 and
+40 dB the encoder works but gives away quality. `video-encode-software.txt` has the same two seconds from macOS's own HEVC encoder on the processors.
+
+**What follows.**
+
+- Plug-in: passes with `video-state` and `video-sandbox`. Then it goes into the day image, where it needs no word. Then Chrome, Firefox and an App Store player by hand.
+- HDR formats: pass with `video-layers`. Then `patches/nmhdr/0008` joins `patches/nm`, and a real HDR10 film is watched.
+- Encoder: 8 bit, 10 bit, both exports and `video-after` all have to pass. Then `baldur-video-enc=1` goes into the day image. If only 10 bit fails, it stays off all the same: programs choose it by themselves.
+- If the encoder does not start, the kernel's report says why: `insufficient memory: calculated .., assigned ..` names the buffer that is still too small, `V11 enc first-error` the command.
+- **A restart in the first minutes, before any test:** olivezane saw one once with this kind of plug-in. Start the same image again. If it comes back,
+  `PLUGIN=0 local/scripts/video121-lab.sh` builds the same image without the plug-in.
+
+## The 45 % pass, draw by draw
+
+Item 4 of [plan-performance.md](plan-performance.md). Round 88 left one full-screen pass of the glass window at 2.7 to 3.6 ms, 2.9 in the middle: 6 draws
+under the finger, 16 when the program moves the window. One time for the whole pass cannot say why. These images time every draw. Built, not run.
+
+| Image | First boot line, beside the daily words | Question |
+| --- | --- | --- |
+| `baldur-m3-pass45-lab.img` | `nm-prof=1 nm-prof-every=64 nm-prof-pass=1` | where in the pass the time goes |
+| `baldur-m3-pass45g-lab.img` | the same and `nm-fbf-gmem=1` | what the same pass costs in tile memory (a) |
+| `baldur-m3-pass45d-lab.img` | the same and `nm-fbfetch-drain=0` | what the drains cost (b). Trails and stale blocks are allowed in this one |
+| `baldur-m3-pass45s-lab.img` | the same and `nm-fbf-spm=1` | what the overlap mode costs (c) |
+
+All four have the plug-in `work/nmp3v` (`patches/nmp3v`: `nmp3u` and patches 0013 and 0014) and `msgbuf=1048576`, come from
+`local/scripts/pass45-lab.sh - g s d` and run kernel 120, built 27 December. `pass45` and `pass45g` come first; `d` and `s` are for the case that the table below
+points to them. `baldur-lab=480` in `lab.sh` is the glass window and nothing else: program and finger, twice, because the first drag also
+compiles shaders. **Read `prof-glass-2.txt.gz`**, with `drag-wide-2.txt` and `gpu-clock-2.txt` beside it. Restart after 480 s. A quarter of an hour in Android
+between two images: a GPU held at 902 MHz by heat makes the pass a third longer (round 93), and only times at the same clock compare.
+
+The plug-in reads these words itself, in every process. `nm-prof-pass=1` and `nm-fbf-spm=1` are new (patches 0013, 0014); the drain's word was there before.
+`plug-in.txt` shows what WindowServer runs with: `nmv2-fbfetch-drain mode=1 .. spm=0`; mode 0 in the `d` image, `spm=1` in the `s` image.
+
+### The lines
+
+```
+[NM-PROF shader 1a2b3c00] fs=<function> vs=<function> reads=1
+  #07 SYSMEM   3040x1904 mrt=1 tiles=0  draws=6    c0=f80 ds=f0 bar=12 fs=02082005 ->  .... us c0=linear,load,store overlap barrier
+  #07 draw 00 gap=.. draw=.. us at 0,0 3040x1904 shader=1a2b3c00 fs=02082005 v=4x1 bar=2 mask=f reads drained blends
+  #07 sums: 6 draws gaps=.. draws=.. end=.. us, area=.. of the target
+```
+
+- After the pass's time: how target 0 lies in memory (`ubwc` is compressed, `tiled`, `linear`), whether it is loaded and stored, the depth target if there is one,
+  `overlap` (the pass runs in the mode of question c), `barrier` (one inside the pass).
+- `gap`: from the end of the draw before to this one: barriers, the drain, what the draw before left in the colour cache. `draw`: the draw alone, until the GPU is idle.
+- `at x,y WxH`: the scissor. It is the most the draw can cover, not what it covered. `area` adds these up, in targets.
+- `reads`: the shader reads the picture. `drained`: a drain went before it. `blends`: the fixed blending reads the picture. `v`: vertices x instances.
+- `shader`: a number that holds while WindowServer lives; the `shader` line gives the function's name, once, when the pipeline is made.
+- A pass in tiles has `tile 00 gap=.. load=.. draws=.. store=..` instead, one a tile: its draws are recorded once and replayed, so they have no times of their own.
+
+Only passes of more than two million pixels and at least 0.5 ms are taken apart. Each timestamp waits for the GPU to be idle, so the pass is somewhat longer than in
+round 88. Up to 3.3 ms is fine. Far above that, the waits themselves are being measured: use the shares, not the times.
+
+### Which explanation
+
+Reading and writing one pixel is 8 bytes: at 85 GB/s 0.094 ns, 0.54 ms for the whole target and 0.47 ms for the window of 2800 x 1800.
+
+| In `pass45` | Explanation | Proven by |
+| --- | --- | --- |
+| `draws=` is most of the pass, and the large draws take about 0.1 ns a pixel whether or not they say `reads` | **a**, memory. `linear` makes it worse: nothing is compressed | `g`: the same pass is clearly shorter |
+| `gaps=` is a third of the pass or more, and the long gaps are those of `drained` draws | **b**, the drains | `d`: the pass is shorter by about those gaps |
+| Draws with `reads` take clearly longer a pixel than draws that only say `blends`, well above 0.1 ns | **c**, the overlap mode | `s`: these draws are shorter, the gaps as before |
+| One draw takes most of the time, far above 0.1 ns a pixel, and neither `s` nor `g` changes it | none of the three: its shader | its name in the `shader` line, then item 5 of the plan |
+
+`bar` counts the barriers the encoder itself put before a draw. On this chip each of them drains too (patch 0039 of the series), and `nm-fbfetch-drain=0` does not take them
+away. A reading draw with `bar=1` or more therefore keeps most of its gap in the `d` image, and that is no argument against b: the gap in `pass45` is the price either way.
+
+A pass can have two causes; then the shares say which comes first. A gain counts when it is more than 10 % of the pass in both halves (program and finger) at the same
+GPU clock. `s` and `d` only count when the photographs of the round are right (`s`) or when nobody means to keep it (`d`).
+
+### System memory against tiles
+
+Compare this one pass and nothing else: **2.9 ms in system memory** (and the time in `pass45`, which has the waits in it) against the pass's own time in `pass45g`.
+Pictures a second say nothing here, since the word moves every pass that reads its target and lost for that reason in round 91.
+
+The line must say `GMEM` and `tiles=2` (up to 4 is fine). `SYSMEM` in the `g` image means the pass never went to tiles and the image answers nothing: with `barrier`
+at the end of the line, a general barrier inside the pass kept it out (planner); without it, the emitter's guard did (1 to 3 draws over 3 tiles or more, 4 or more
+draws over more than 4).
+
+By the bytes alone tiles cost one load and one store of the target, 0.54 ms, and each draw nearly nothing. So 1 to 1.5 ms is a win worth building, 2.6 ms or
+more is not.
+
+### If tiles win: the rule for the batch builder
+
+Tiles only above so many covered pixels a pixel of the target. From the two logs, for the same pass:
+
+- `s` = (`gaps` + `draws`) / `area` in `pass45`: what one target's worth of drawing costs in system memory;
+- `t` = `draws` / `area` in `pass45g`: the same in tiles;
+- `f` = `gaps` + `load` + `store` in `pass45g`: what tiles cost before anything is drawn;
+- **R = f / (s - t)**. Tiles win when the draws cover more than R targets. Use 1.25 x R, and never less than 2.
+
+The second full-screen pass of the frame (0.65 to 0.8 ms) is the check: both logs have its lines too. If it is slower in tiles, its `area` must lie below R; if it does
+not, area alone is no rule, and this one would repeat round 91.
+
+In `rust/metal-plan/src/batch_builder.rs`: the loop that counts the draws of each pass (`pass_draw_counts`) also adds up the scissors, clipped to the target, of the
+draws that read or blend; `fbf_gmem_eligible` then asks for that sum as well. `gmem_bw_costs` (`nm-gmem-bw=1`) is no substitute: it takes every draw for a full-screen
+one, which is why round 87 sent the opaque window to tiles. A value of its own for the word (`nm-fbf-gmem=2`), off by default. The barriers need a look: the encoder
+writes them before the planner knows the pass, so with the word on a pass that stays in system memory has the light barrier and depends on the drain before each reading
+draw. Round 91 ran like that; its 40 photographs were free of the green block. The rule passes when the glass window gains and the opaque one keeps 2.5 / 2.6 ms and 165 a second.
+
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer

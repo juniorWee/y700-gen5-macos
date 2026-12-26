@@ -99,6 +99,7 @@ second from the busiest core of each cluster, with the idle times this package c
 | `baldur-cpu-boost=1`, sysctl `debug.baldur_cpu_boost` | while a finger is on the glass (last second) or pictures keep coming (from the first picture after a pause of 100 ms, `baldur_cpu_moved` from the display driver), both clusters take the highest level the temperature allows and the memory its top rung. `sysctl debug.baldur_cpu_boost` changes it. An experiment after round 67 (docs/performance.md): the clocks held high all the time took the small late pictures away; this does the same only while something moves |
 | `baldur-cpu-floors=<n>`, sysctl `debug.baldur_cpu_floors` | the clock levels kept however little there is to do, in percent of the top: 0 (default) dark 20, a finger 78, pictures coming 58, still 30; 1: 20 / 50 / 30 / 15, and the memory's rungs 2 and 1 instead of 4 and 3; 2: hardly any (level 1, no memory floor): the clocks follow the work alone. Build 95; measured by lab mode 1750 (the idle desktop's power) |
 | `iceland-gpu-burst-busy=<percent>` | the GPU does the same: moving pictures raise its clock only when it is that busy, or after a finger |
+| `iceland-gpu-floor=<MHz>` | the clock the GPU does not go below while pictures move, one of its table's; absent: 902 (kernel 120, not run yet; `performance.md`) |
 
 Not measured on the tablet yet.
 

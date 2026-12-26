@@ -394,6 +394,27 @@ memory_path() {
     for app in "System Settings" TextEdit Safari; do pkill -x "$app"; done
 }
 
+# baldur-lab=480: the Safari-sized window of frosted glass, moved by the program and by a finger, and nothing else (docs/performance.md, "The 45 % pass,
+# draw by draw"). Twice, because the shaders are compiled during the first. The plug-in's profiler lines are in the kernel's message buffer (stderr-log=1),
+# saved after each drag before newer ones push them out. The third report has the plug-in's own counters: which overlap mode and drain it runs with.
+glass_pass() {
+    desktop_there && console_user || return
+    as_user="launchctl asuser $uid sudo -H -u $user"
+    [ -c /dev/baldurpace ] || return
+    for app in "System Settings" TextEdit Safari; do $as_user open -a "$app"; sleep 6; done      # behind the window, as in the other drag tests
+    sleep 15
+    for pass in 1 2; do
+        report "drag-wide-$pass.txt" 100 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid --drag 2 --wide 1"
+        report "prof-glass-$pass.txt.gz" 20 "dmesg | grep -F 'WindowServer:' | gzip -1"
+        report "gpu-clock-$pass.txt" 20 "dmesg | grep -a 'iceland-gpu\] live L\|GpuRecover: \|GpuHang: ' | tail -60 | cut -c1-400"
+        sleep 10
+    done
+    report plug-in.txt 40 "log show --last 6m --info --style compact --predicate 'subsystem == \"org.unixnu.nativemetal\" && process == \"WindowServer\"' | \
+        grep -a 'nmv2-fbfetch-drain\|nmv2-force-sysmem\|nmv2-pass-emit\|nmv2-rb-drain\|nmv2-commit' | tail -40 | cut -c1-400"
+    report dmesg.txt.gz 20 "dmesg | gzip -1"
+    for app in "System Settings" TextEdit Safari; do pkill -x "$app"; done
+}
+
 # baldur-lab=1750: the idle desktop's power, 300 s each: as it is, lower clock floors, hardly any, lower floors at 60 Hz, as it is at 60 Hz. The
 # kernel's Load and Idle lines (every 60 s) carry the battery's power; with baldur-cpuidle-ab=150 the retention state changes inside each stretch.
 heat() {
@@ -447,6 +468,103 @@ workbench() {
     rm -f "$out" "$out.plug-in" "$seen"
 }
 
+# baldur-lab-video=1: the video hardware (docs/baldur-video.md, "Video for sandboxed programs and the encoder") and nothing else of a test: a film in
+# Safari, decoding from inside a sandbox, Metal's formats for HDR films, and last, because it may stop the video processor, encoding (baldur-video-enc=1).
+# With baldur-lab-apps=0 the kernel says "mode 0", so the second of the restart comes from the boot line, too.
+line_words=$({ sysctl -n kern.bootargs; ioreg -p IODeviceTree -n chosen -r -d 1 -w 0; } 2>/dev/null)
+video=$(echo "$line_words" | sed -n 's/.*baldur-lab-video=\([0-9][0-9]*\).*/\1/p' | head -1)
+video=${video:-0}
+restart=$(echo "$line_words" | sed -n 's/.*baldur-lab=\([0-9][0-9]*\).*/\1/p' | head -1)
+restart=${restart:-900}
+
+driver_lines() {   # name: what the driver has said since the last time (the lines of its sessions)
+    report "$1" 15 "dmesg | grep -a 'BALDUR Video' | tail -n +$((said + 1)) | tail -300 | cut -c1-500"
+    said=$(dmesg | grep -ac 'BALDUR Video')
+}
+step() {   # name, seconds, shell command: only while enough of the test is left
+    up=$(($(date +%s) - $(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\),.*/\1/')))
+    if [ $((up + $2)) -gt $((restart - 40)) ]; then
+        report "$1" 5 "echo not tried: no time left"
+    else
+        report "$1" "$2" "$3"
+    fi
+}
+
+video_round() {
+    film=/private/var/ngpu/bin/baldur-film-test
+    clips='/Library/Application Support/BaldurVideo'
+    desktop_there && console_user && [ -x "$film" ] || return
+    me="launchctl asuser $uid sudo -H -u $user"
+    caffeinate -d -i -t 900 3<&- &
+    # The decoder comes about 110 s after macOS; a program that asks for it earlier stays with the processors.
+    n=0
+    while ! ioreg -r -d 1 -w 0 -c AppleVideoToolboxParavirtualizationDriver 2>/dev/null | grep -q class; do
+        n=$((n + 1))
+        [ "$n" -gt 100 ] && break
+        sleep 2
+    done
+    sleep 5
+    said=0
+    d=/Users/Shared/baldur-video
+    rm -rf "$d"
+    mkdir -p "$d"
+    chmod 777 "$d"
+    report video-state.txt 40 "dmesg | grep -a 'addon /private/var/ngpu'; ls -ld /System/Library/Video/Plug-Ins/*Baldur* /private/var/ngpu/video; pgrep -lx VTDecoderXPCService
+        ioreg -r -d 1 -w 0 -c AppleVideoToolboxParavirtualizationDriver | grep -c class
+        $me $film --long $d/film.mov 70 '$clips/2-hevc-1080p.mov'; $me $film --long $d/avc.mov 20 '$clips/1-h264-720p.mov'
+        $me $film --long $d/4k.mov 20 '$clips/4-hevc-4k-10bit.mov'"
+    driver_lines video-state-kernel.txt
+
+    # A film in Safari for 60 s. The page itself says how many pictures were shown and dropped; the desktop's watts beside it.
+    cat >"$d/film.html" <<'PAGE'
+<!doctype html><title>film</title><body style="margin:0;background:#222;color:#fff;font:20px sans-serif">
+<video id=v preload=auto src="film.mov" autoplay muted loop playsinline style="width:100%"></video><div id=t></div>
+<script>
+const v = document.getElementById('v'), t = document.getElementById('t'), from = Date.now(); let told = false;
+v.play().catch(() => {});
+setInterval(() => {
+  const q = v.getVideoPlaybackQuality(), s = Math.round((Date.now() - from) / 1000);
+  t.textContent = `${s} s, at ${v.currentTime.toFixed(1)} s, ${v.videoWidth}x${v.videoHeight}, ${q.totalVideoFrames} pictures, ${q.droppedVideoFrames} dropped, error ${v.error ? v.error.code : 0}`;
+  if (s >= 56 && !told) { told = true; new Image().src = 'http://127.0.0.1:8099/film?' + encodeURIComponent(t.textContent); }
+}, 1000);
+</script>
+PAGE
+    chmod 644 "$d/film.html"
+    : >"$d/told.txt"
+    step video-desktop.txt 40 "$me $film --meter sleep 20"
+    limited 100 /bin/sh -c "nc -l 127.0.0.1 8099 >$d/told.txt" &
+    $me open -a Safari "$d/film.html"
+    sleep 5
+    step video-safari.txt 90 "$me $film --meter sleep 55; head -1 $d/told.txt | sed 's/%20/ /g; s/%2C/,/g'"
+    pkill -x Safari
+    pkill -x nc
+    sleep 4
+    driver_lines video-safari-kernel.txt
+
+    # From inside a sandbox. The line "vt: owner pid N name ..." must name VTDecoderXPCService.
+    step video-sandbox.txt 160 "$me /private/var/ngpu/bin/baldur-video-test --sandbox --limit 150"
+    driver_lines video-sandbox-kernel.txt
+    step video-layers.txt 40 "$me $film --layers"
+
+    # Encoding. First two seconds with nothing around it, then macOS's own export: from H.264, because avconvert copies a film that is HEVC already.
+    step video-encode.txt 60 "$me $film --encode hardware '$clips/2-hevc-1080p.mov' $d/new.mov 12 && $me $film --compare '$clips/2-hevc-1080p.mov' $d/new.mov"
+    driver_lines video-encode-kernel.txt
+    step video-export.txt 120 "$me $film --meter avconvert -s $d/avc.mov -p PresetHEVC1920x1080 -o $d/export.mov --replace; $me $film --compare $d/avc.mov $d/export.mov"
+    driver_lines video-export-kernel.txt
+    step video-encode-10bit.txt 60 "$me $film --encode hardware '$clips/3-hevc-1080p-10bit.mov' $d/new10.mov 12 && $me $film --compare '$clips/3-hevc-1080p-10bit.mov' $d/new10.mov"
+    driver_lines video-encode-10bit-kernel.txt
+    step video-export-4k.txt 120 "$me $film --meter avconvert -s $d/4k.mov -p PresetHEVC1920x1080 -o $d/export4k.mov --replace; $me $film --compare $d/4k.mov $d/export4k.mov 0"
+    driver_lines video-export-4k-kernel.txt
+    # The same two seconds by the processors, for the difference, and whether the decoder still works after all that.
+    step video-encode-software.txt 90 "$me $film --encode software '$clips/2-hevc-1080p.mov' $d/slow.mov 12"
+    step video-after.txt 60 "$me /private/var/ngpu/bin/baldur-video-test --limit 50 --only 2-hevc"
+    driver_lines video-after-kernel.txt
+    step video-crashes.tar.gz 20 'boot=$(sysctl -n kern.bootsessionuuid)
+        find /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports -name "*.ips" -exec grep -li "$boot" {} + 2>/dev/null | head -40 | tar czf - -T - 2>/dev/null'
+    step video-log.txt.gz 60 "log show --last 14m --info --style compact --predicate 'process == \"VTDecoderXPCService\" || process == \"avconvert\" || process == \"baldur-film-test\"' | tail -c 3000000 | gzip -1"
+    rm -rf "$d"
+}
+
 lab=0
 started=0
 bench=
@@ -458,6 +576,9 @@ while read -r word value <&3; do
         if [ "$work" -gt 0 ]; then
             workbench 3<&- &
             bench=$!
+        elif [ "$video" -gt 0 ]; then
+            video_round 3<&- &
+            bench=$!
         elif [ "$value" -eq 340 ]; then         # an earlier session's log and the keyboard on the lock screen, nothing else: under six minutes
             :
         elif [ "$value" -eq 430 ] || [ "$value" -eq 620 ]; then      # 620: with a film of the animations (baldur-pace=1)
@@ -466,6 +587,8 @@ while read -r word value <&3; do
             animations 3<&- &
         elif [ "$value" -eq 880 ]; then
             memory_path 3<&- &
+        elif [ "$value" -eq 480 ]; then
+            glass_pass 3<&- &
         elif [ "$value" -eq 1750 ]; then
             heat 3<&- &
         elif [ "$value" -gt 900 ]; then

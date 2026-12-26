@@ -3,6 +3,8 @@
 // decoder: H.264 and HEVC define each sample exactly, so one wrong sample is an error. For a test nobody watches; prints one line per check.
 // VP9 and AV1 are exact as well; those clips (.clip, made by userland/make-clips) bring the check sums of another decoder with them.
 //   baldur-video-test [--limit S] [--only NAME] [--software] [clip ...]   default: every clip in /Library/Application Support/BaldurVideo
+//   baldur-video-test --sandbox [...]                    the same from inside a sandbox that forbids opening the decoder, as App Store programs' and
+//                                                        Chrome's do: VideoToolbox then asks VTDecoderXPCService, which needs userland/service
 //   baldur-video-test --make DIR                         (on a Mac) encodes the clips from a pattern drawn here
 // Checks per clip: "plain" (all pictures, compared), "speed" (no comparing), "pause" (3 s of nothing in the middle with the session open:
 // the core sleeps and must resume), "two" (two sessions at once), "again" (a new session from the second key picture, if there is one).
@@ -16,6 +18,8 @@
 #include <unistd.h>
 
 static NSString *const kClips = @"/Library/Application Support/BaldurVideo";
+extern int sandbox_init(const char *profile, uint64_t flags, char **error);
+static bool gSandbox;
 static bool gSoftware;   // --software: the "hardware" side is software too (to try this program on any Mac)
 
 // ---------------------------------------------------------------------------------------------------------------- one decoding
@@ -402,9 +406,19 @@ int main(int argc, char **argv)
             else if ([word isEqual:@"--limit"] && i + 1 < argc) limit = (unsigned)atoi(argv[++i]);
             else if ([word isEqual:@"--only"] && i + 1 < argc) only = @(argv[++i]);
             else if ([word isEqual:@"--software"]) gSoftware = true;
+            else if ([word isEqual:@"--sandbox"]) gSandbox = true;
             else [clips addObject:word];
         }
         setvbuf(stdout, NULL, _IOLBF, 0);
+        // Before anything else: a program that asked VideoToolbox once keeps what it found then, and the result would be worth nothing. The second
+        // class is this Mac's own decoder, so that the way through the service can be tried here, too.
+        char *refused = NULL;
+        if (gSandbox && sandbox_init("(version 1)(allow default)(deny iokit-open* (iokit-user-client-class \"AppleVideoToolboxParavirtualizationUserClient\")"
+                                     "(iokit-user-client-class \"AppleAVDUserClient\"))", 0, &refused)) {
+            printf("video test: FAILED: no sandbox: %s\n", refused ? refused : "");
+            return 2;
+        }
+        if (gSandbox) printf("in a sandbox that forbids opening the decoder\n");
         VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9);     // macOS offers these two only to programs that ask
         VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_AV1);
         signal(SIGALRM, tooLong);

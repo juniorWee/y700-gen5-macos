@@ -8,6 +8,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 #include "VideoArena.h"
 #include "VideoEncGeometry.h"
@@ -1004,6 +1005,152 @@ void testVpu4EncGeometryAndSession()
   std::printf("enc_host: SM8850 Iris VPU 4.0 (2-pipe, HEVC10, watchdog 0x020b000c) PASS\n");
 }
 
+// BALDUR: the buffer sizes against numbers that do not come from this header. Four pipes: Linux's own helpers (iris_vpu_buffer.c) compiled and
+// run by lenzhang (UniXNU-xiaomipad8pro docs/drivers/video-encode-e2-analysis.md). Two pipes: ht94911's SM8850 port (UniXNU-nezha), whose
+// encoder runs on this chip with the same firmware; a buffer may be larger than theirs, never smaller, since START is refused then.
+void testEncSizesAgainstLinux()
+{
+  const struct { uint32_t w, h, bin, comv, nonComv, line, dpb; } linux4[] = {
+    {640, 480, 23787008, 147456, 313856, 700928, 1921024},
+    {1280, 720, 9563648, 436224, 392448, 834048, 5804032},
+    {1920, 1080, 21661184, 983040, 542720, 984576, 12636160},
+  };
+  for (const auto &c : linux4) {
+    EncGeometry g;
+    assert(g.configure(c.w, c.h));
+    assert(g.bin == c.bin && g.comv == c.comv && g.nonComv == c.nonComv && g.line == c.line && g.dpb == c.dpb);
+  }
+  const struct { bool hevc, stage1; uint32_t w, h, bin, comv, nonComv, line, dpb, bitstream; } vpu4[] = {
+    {false, false, 640, 480, 23654912, 307712, 441600, 669952, 1921024, 921600},
+    {false, false, 1280, 720, 9190400, 922112, 1060864, 952832, 5804032, 708608},
+    {false, false, 1920, 1080, 20836352, 2089472, 2237184, 1297152, 12636160, 1568768},
+    {false, true, 1920, 1080, 12808704, 2089472, 2237184, 1297152, 12636160, 1568768},
+    {false, false, 3840, 2160, 82525184, 8294912, 8491264, 2317056, 50434048, 6266880},
+    {true, false, 1280, 720, 9406976, 942592, 845824, 900352, 5804032, 708608},
+    {true, false, 1920, 1080, 20836352, 2089472, 1714944, 1207552, 12636160, 1568768},
+    {true, false, 1080, 1920, 20836352, 2089472, 1714944, 1458688, 13406208, 1568768},
+    {true, false, 3840, 2160, 83133440, 8356352, 6464000, 2144768, 50434048, 6266880},
+    {true, true, 3840, 2160, 51205120, 8356352, 6464000, 2144768, 50434048, 6266880},
+  };
+  for (const auto &c : vpu4) {
+    EncGeometry g;
+    assert(g.configure(c.w, c.h, c.stage1, false, c.hevc, 8, true));
+    assert(g.bin >= c.bin && g.comv >= c.comv && g.nonComv >= c.nonComv && g.line >= c.line && g.dpb >= c.dpb && g.bitstream >= c.bitstream);
+    assert(g.bin <= c.bin + c.bin / 50 && g.nonComv <= c.nonComv + 65536 && g.line <= c.line + 65536);
+  }
+  // Everything VideoToolbox can ask for fits the session's arena: constant quality takes one stage above 1080p (EncSettings::toHfiParams).
+  uint32_t most = 0;
+  for (unsigned hevc = 0; hevc < 2; ++hevc)
+    for (unsigned depth = 8; depth <= (hevc ? 10u : 8u); depth += 2)
+      for (unsigned mode = 0; mode < 3; ++mode)
+        for (const auto &d : {std::pair<uint32_t, uint32_t>{1920, 1080}, {1080, 1920}, {2560, 1440}, {3840, 2160}, {4096, 2160}}) {
+          EncGeometry g;
+          Layout l;
+          const bool big = uint64_t(d.first) * d.second > 1920ull * 1080ull;
+          assert(g.configure(d.first, d.second, mode == 1 || (mode == 2 && big), mode == 2, hevc, depth, true));
+          assert(populateEncLayout(l, g) && l.arenaBytes() <= kAvcArenaBytes);
+          if (l.arenaBytes() > most) most = l.arenaBytes();
+        }
+  std::printf("enc_host: buffer sizes against Linux (4 pipes) and SM8850 (2 pipes) PASS, largest arena %u MiB\n", most >> 20);
+}
+
+// BALDUR: every command of a start on VPU 4.0, in order, against a list written from the Linux driver (iris_venc.c streamon_input and
+// streamon_output, iris_hfi_gen2_command.c, the encoder's capability table) and not from this code's constants.
+void testVpu4CommandList()
+{
+  MockOwnerSm8850 owner;
+  Layout layout;
+  owner.arenaBuf.assign(96u << 20, 0);
+  owner.dma.arena = owner.arenaBuf.data();
+  layout.cpu = owner.dma.arena;
+  EncSession<MockOwnerSm8850> enc(owner, layout);
+  EncParams p;
+  p.hevc = true;
+  p.width = 1920;
+  p.height = 1080;
+  p.fps = 30;
+  p.bitrate = 12000000;
+  p.peakBitrate = 0;
+  p.profile = 0;
+  p.level = 5;
+  p.gopFrames = 59;
+  constexpr uint32_t sid = 0x56360121u;
+  assert(enc.start(sid, p) == 0);
+
+  constexpr uint32_t none = 0, bits = 1, raw = 2;                     // HFI_PORT_*
+  constexpr uint32_t u32 = 1, structure = 5, q16 = 8, u32enum = 9, packed32 = 10, packed64 = 13;   // HFI_PAYLOAD_*
+  constexpr uint32_t open = 0x01000003, start = 0x01000005, buffer = 0x01000009;
+  struct Want { uint32_t type, port, info; std::vector<uint32_t> words; };
+  const std::vector<Want> want = {
+    {0x0300000a, none, u32enum, {0}},                                   // DEBUG_CONFIG (upstream's, before OPEN)
+    {0x0300000b, none, u32enum, {0xb}},                                 // DEBUG_LOG_LEVEL
+    {open, none, u32, {sid}},
+    {0x03000100, none, u32enum, {4}},                                   // CODEC: HFI_CODEC_ENCODE_HEVC
+    {0x03000101, raw, u32enum, {1}},                                    // COLOR_FORMAT: NV12
+    {0x03000178, raw, packed32, {1920u << 16 | 1080}},                  // RAW_RESOLUTION: the picture
+    {0x03000105, raw, packed64, {0, 0}},                                // CROP_OFFSETS
+    {0x03000104, raw, packed64, {1920u << 16 | 1088, 1920u << 16 | 544}},   // LINEAR_STRIDE_SCANLINE
+    {0x03000155, raw, packed32, {0x14000003}},                          // SIGNAL_COLOR_INFO
+    {0x03000123, raw, u32, {64}},                                       // BUFFER_HOST_MAX_COUNT
+    {0x0300010a, none, u32, {2}},                                       // STAGE
+    {0x0300010b, none, u32, {2}},                                       // PIPE
+    {buffer, none, structure, {9}},                                     // ARP
+    {start, raw, 0, {}},
+    {0x03000103, bits, packed32, {1920u << 16 | 1088}},                 // BITSTREAM_RESOLUTION: rounded up to 32
+    {0x03000105, bits, packed64, {0, 0u << 16 | 8}},                    // CROP_OFFSETS: right 0, bottom 8
+    {0x0300010c, bits, q16, {30u << 16}},                               // FRAME_RATE
+    {0x03000107, bits, u32enum, {0}},                                   // PROFILE: Main
+    {0x03000108, bits, u32enum, {5}},                                   // LEVEL: 4
+    {0x03000109, bits, u32enum, {0}},                                   // TIER: Main
+    {0x03000149, bits, u32enum, {4}},                                   // SEQ_HEADER_MODE: PREFIX_WITH_SYNC_FRAME
+    {0x0300012a, bits, u32enum, {0}},                                   // RATE_CONTROL: VBR_CFR
+    {0x0300012b, bits, u32, {0}},                                       // TIME_DELTA_BASED_RATE_CONTROL
+    {0x0300013b, raw, u32, {12000000}},                                 // TOTAL_BITRATE: the input's port
+    {0x03000146, raw, u32, {59}},                                       // MAX_GOP_FRAMES: the input's port
+    {0x03000147, bits, u32, {0}},                                       // MAX_B_FRAMES: 0, or this chip's firmware stops
+    {0x03000123, bits, u32, {64}},                                      // BUFFER_HOST_MAX_COUNT
+    {buffer, bits, structure, {7}},                                     // BIN
+    {0x03000193, bits, u32, {4}},                                       // COMV_BUFFER_COUNT, before the buffer
+    {buffer, bits, structure, {10}},                                    // COMV
+    {buffer, bits, structure, {11}},                                    // NON_COMV
+    {buffer, bits, structure, {8}},                                     // LINE
+    {buffer, bits, structure, {6}},                                     // DPB
+    {start, bits, 0, {}},
+    {buffer, bits, structure, {1, 0}}, {buffer, bits, structure, {1, 1}}, {buffer, bits, structure, {1, 2}}, {buffer, bits, structure, {1, 3}},
+  };
+  if (owner.seen.size() != want.size()) std::printf("enc_host: %zu commands, %zu expected\n", owner.seen.size(), want.size());
+  for (size_t i = 0; i < want.size() && i < owner.seen.size(); ++i) {
+    const RecordedPkt &g = owner.seen[i];
+    const Want &w = want[i];
+    bool same = g.type == w.type && g.port == w.port && g.payloadInfo == w.info && g.session == (i < 3 ? 0u : sid);
+    if (w.info == structure) {
+      // struct hfi_buffer: type, index, base_address (64), addr_offset, buffer_size, data_offset, data_size, timestamp (64), flags, reserved
+      same = same && g.words.size() == 16 && g.words[0] == w.words[0] && (w.words.size() < 2 || g.words[1] == w.words[1]) &&
+             g.words[2] != 0 && g.words[3] == 0 && g.words[4] == 0 && g.words[5] != 0 && g.words[6] == 0 && g.words[7] == 0 && g.words[10] == 0x200;
+    } else same = same && g.words == w.words;
+    const uint32_t flags = w.type == start || w.type == open ? 3u : w.type == buffer ? 1u : 0u;   // response required, interrupt required
+    if (!same || g.flags != flags) {
+      std::printf("enc_host: command %zu is %08x port %u info %u flags %u (%zu words, first %08x), expected %08x port %u\n",
+                  i, g.type, g.port, g.payloadInfo, g.flags, g.words.size(), g.words.empty() ? 0u : g.words[0], w.type, w.port);
+      assert(false);
+    }
+  }
+  assert(owner.seen.size() == want.size());
+
+  // A picture: the raw buffer whole, its time stamp the token; a key frame asked for and new rates all on the RAW port, before the picture.
+  owner.seen.clear();
+  uint32_t idx = 0, cap = 0;
+  uint8_t *dst = nullptr;
+  assert(enc.acquireInput(idx, dst, cap) == 0);
+  assert(enc.submitInput(idx, 0x1122334455ull, true, 8000000, 29) == 0);
+  const uint32_t types[] = {0x0300013b, 0x03000146, 0x03000145, buffer};
+  assert(owner.seen.size() == 4);
+  for (unsigned i = 0; i < 4; ++i) assert(owner.seen[i].type == types[i] && owner.seen[i].port == raw);
+  const auto &w = owner.seen[3].words;
+  assert(owner.seen[2].words[0] == 2 && w[0] == 2 && w[7] == 1920u * (1088 + 544) / 1u + 0u && w[8] == 0x22334455u && w[9] == 0x11u && w[10] == 0x200);
+  std::printf("enc_host: the %zu commands of an SM8850 start match the Linux driver's list PASS\n", want.size());
+}
+
 } // namespace
 
 int main()
@@ -1020,6 +1167,8 @@ int main()
   testBackpressureAndErrorPaths();
   testV11DecodeToEncodeDynamicArenaLifecycle();
   testVpu4EncGeometryAndSession();
+  testEncSizesAgainstLinux();
+  testVpu4CommandList();
   std::printf("enc_host: ALL PASS\n");
   return 0;
 }

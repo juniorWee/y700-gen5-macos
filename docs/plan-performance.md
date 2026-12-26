@@ -149,6 +149,8 @@ few draws to save on. The screen is 23.2 MB and the tile memory 18 MiB, so two t
 each. Run `nm-fbf-gmem=1` with the profiler and compare this one pass: 2.9 ms in system memory against its time in tiles. If it wins there, the rule is "tiles only above so many
 covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`.
 
+- **Built 27 December, not run:** four images that time every draw of the pass, one for each test above and one with the profiler alone; how to read them and the rule if tiles win:
+  [performance.md](performance.md), "The 45 % pass, draw by draw". The boot word for (c) is `nm-fbf-spm=1`; (b) needed none.
 - **Change.** `native-metal-v2-ffi/src/lib.rs:10761-10840`: print the flags. `emitter.cpp:81`: a timestamp behind each draw of a pass over 2 million pixels, with scissor and shader number.
 - **Expected.** If (a) and tiles hold, the pass falls to 1 ms or less and glass to about 5 ms a picture, near 165 a second (estimate). If none holds, item 5 is the answer.
 - **Risk.** Low; RAM boots with the profiler, never daily use. Each armed submit waits for the GPU.
@@ -192,6 +194,8 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
 
 - **8a, small.** `BaldurDpDisplay.cpp:598-609` waits for the GPU by asking every 50 us for 2 ms and then every millisecond. Wake it by the fence interrupt and the
   controller's vertical blank. Measured by `kernel_task` and watts with the 4K monitor attached and nothing moving, then a film.
+  Written 2026-12-27, not run yet: `baldur-dp-wait=2`, in `images/baldur-m3-dp120-lab.img` (`performance.md`, "The monitor's waiting and the GPU's floor"). The controller has no
+  interrupt in this port, so the refresh comes from its line counter. The wait for the refresh, not the one for the GPU, was the larger.
 - **8b, large.** The monitor's pipe reads WindowServer's surface. For our display controller the source is UniXNU-iceland, `hakios_iceland_dpu.c:2926-2946`
   (`icedpo_direct=1`, no dock result yet); on other chips it runs: chenyuhao0628 `7cbb759` (1440p60, 1,383 of 1,383 pictures), yzddmr6 `a81cf47` and `7d75086` (4K60). The monitor needs no turn, so it is easier than
   the panel, and it teaches the SMMU part of item 12. The copy stays for every picture that does not fit.
@@ -216,7 +220,7 @@ Each of these gives item 1 more room. Measured by watts and battery temperature 
 |---|---|---|
 | a | `debug.baldur_cpu_floors=1` during drags | While pictures move, the processors are kept at 58 % of their top level, though the busiest core is 12 to 40 % busy in most looks. 30 % may do. At rest it changed nothing (round 75). Watch the late pictures: clocks held high did help small animations (round 67) |
 | b | `baldur-charge-limit=80` with the cable in | Charging warms the battery, the very sensor the rule reads. In the lab the battery is always full, so this is a matter of daily use. The limit has not been seen working yet (`baldur-platform.md:50-51`) |
-| c | The GPU's floor of 902 MHz while pictures move, however little there is to do (`IcelandGpuPower.cpp:1430`) | Opaque drags need 2.6 ms of 6. Try 726 MHz as the floor (a build) |
+| c | The GPU's floor of 902 MHz while pictures move, however little there is to do (`IcelandGpuPower.cpp:1430`) | Opaque drags need 2.6 ms of 6. Try 726 MHz as the floor (a build). Written 2026-12-27, not run yet: `iceland-gpu-floor=726`. By the logs and a model it lowers the clock of light pictures only; an opaque drag is at the top by the demand rule |
 | d | What repaints about 16 times a second on an idle desktop (`baldur-idle.md`) | 5.9 against 3.9 W |
 | e | A driver for `quiet-therm`, the sensor on the board that Android goes by | The case's real temperature instead of the battery's (`performance.md`, "What the tablet's own files say") |
 

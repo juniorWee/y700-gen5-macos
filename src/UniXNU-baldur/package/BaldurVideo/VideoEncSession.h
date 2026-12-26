@@ -277,6 +277,20 @@ public:
     }
   }
 
+  // BALDUR: Linux (iris_get_port_info) sends a property that both ports carry to the input's port: the bit rates and the GOP length go
+  // to RAW, before and after START. Upstream sends them to BITSTREAM, which its VPU 3.5 firmware takes.
+  uint32_t ratePort() const { return ownerSocProfile(o) == SocProfile::Sm8850 ? enc_hfi::kPortRaw : enc_hfi::kPortBitstream; }
+
+  int waitStarted(const bool &ack, uint32_t port, uint64_t end)
+  {
+    for (;;) {
+      if (int rc = pump()) return rc;
+      if (ack) return 0;
+      if (o.hw.nowUs() >= end) return fail(kErrHfiTimeout, enc_hfi::kCmdStart, 0, port);
+      o.hw.sleepMs(enc_hfi::kPollSleepMs);
+    }
+  }
+
   int start(uint32_t sid, const EncParams &p)
   {
     const bool isVpu4 = ownerSocProfile(o) == SocProfile::Sm8850;
@@ -316,6 +330,23 @@ public:
     if (int rc = prop1(enc_hfi::kPropSignalColorInfo, enc_hfi::kPortRaw, enc_hfi::kPayload32Packed, p.colorInfo)) return rc;
     if (int rc = prop1(enc_hfi::kPropBufHostMaxCount, enc_hfi::kPortRaw, enc_hfi::kPayloadU32, 64)) return rc;
 
+    auto queueInternal = [&](uint32_t type) -> int {
+      const Buffer *b = layout.find(type, 0);
+      return b ? queueBuf(*b, enc_hfi::kBufFlagHostHold, 0, 0, 0) : fail(kErrHfi);
+    };
+    auto sessionProps = [&]() -> int {
+      if (int rc = prop1(enc_hfi::kPropStage, enc_hfi::kPortNone, enc_hfi::kPayloadU32, p.stage1 ? 1u : 2u)) return rc;
+      return prop1(enc_hfi::kPropPipe, enc_hfi::kPortNone, enc_hfi::kPayloadU32, geom.pipes);
+    };
+    // BALDUR: Linux's order (iris_venc_streamon_input, then _streamon_output): the input port is configured, given ARP and started before
+    // the output port is touched. ht94911's SM8850 port found that this chip's firmware drops a bit rate that comes before RAW has started.
+    if (isVpu4) {
+      if (int rc = sessionProps()) return rc;
+      if (int rc = queueInternal(Arp)) return rc;
+      if (int rc = txPkt(enc_hfi::kCmdStart, kHfiHostIntr | kHfiHostResponse, enc_hfi::kPortRaw, enc_hfi::kPayloadNone)) return rc;
+      if (int rc = waitStarted(stats.startRawAck, enc_hfi::kPortRaw, o.hw.nowUs() + enc_hfi::kCmdWaitMs * 1000ull)) return rc;
+    }
+
     // Output port (Port 1, BITSTREAM) & session (Port 0) properties.
     if (int rc = prop1(enc_hfi::kPropBitstreamRes, enc_hfi::kPortBitstream, enc_hfi::kPayload32Packed, bsRes)) return rc;
     if (int rc = prop2(enc_hfi::kPropCropOffsets, enc_hfi::kPortBitstream, enc_hfi::kPayload64Packed, 0, bsCropRightBottom)) return rc;
@@ -328,18 +359,18 @@ public:
       // (Qualcomm msm_vidc_pineapple.c BIT_DEPTH has DEC only). 10-bit HEVC encoding is selected
       // solely via Port 2 HFI_COLOR_FMT_P010 (3) + Port 1 HFI_H265_PROFILE_MAIN_10 (2).
     }
-    if (int rc = prop1(enc_hfi::kPropStage, enc_hfi::kPortNone, enc_hfi::kPayloadU32, p.stage1 ? 1u : 2u)) return rc;
-    if (int rc = prop1(enc_hfi::kPropPipe, enc_hfi::kPortNone, enc_hfi::kPayloadU32, geom.pipes)) return rc;
+    if (!isVpu4)
+      if (int rc = sessionProps()) return rc;
     if (int rc = prop1(enc_hfi::kPropSeqHeaderMode, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32Enum,
                        enc_hfi::kSeqHeaderPrefixWithSyncFrame)) return rc;
     if (int rc = prop1(enc_hfi::kPropRateControl, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32Enum, p.rateControl)) return rc;
     if (int rc = prop1(enc_hfi::kPropTimeDeltaRc, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, 0)) return rc;
-    if (int rc = prop1(enc_hfi::kPropTotalBitrate, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, p.bitrate)) return rc;
+    if (int rc = prop1(enc_hfi::kPropTotalBitrate, ratePort(), enc_hfi::kPayloadU32, p.bitrate)) return rc;
     if (p.rateControl == 1 || p.peakBitrate >= p.bitrate) {
       const uint32_t peak = p.peakBitrate >= p.bitrate ? p.peakBitrate : p.bitrate;
-      if (int rc = prop1(enc_hfi::kPropTotalPeakBitrate, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, peak)) return rc;
+      if (int rc = prop1(enc_hfi::kPropTotalPeakBitrate, ratePort(), enc_hfi::kPayloadU32, peak)) return rc;
     }
-    if (int rc = prop1(enc_hfi::kPropMaxGopFrames, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, p.gopFrames)) return rc;
+    if (int rc = prop1(enc_hfi::kPropMaxGopFrames, ratePort(), enc_hfi::kPayloadU32, p.gopFrames)) return rc;
     if (int rc = prop1(enc_hfi::kPropMaxBFrames, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, 0)) return rc;
     if (!p.hevc) {
       if (int rc = prop1(enc_hfi::kPropCabacSession, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, p.cabac)) return rc;
@@ -357,11 +388,8 @@ public:
     }
 
     // Stage C: Queue ARP (Port 0) + internal scratch buffers (Port 1).
-    auto queueInternal = [&](uint32_t type) -> int {
-      const Buffer *b = layout.find(type, 0);
-      return b ? queueBuf(*b, enc_hfi::kBufFlagHostHold, 0, 0, 0) : fail(kErrHfi);
-    };
-    if (int rc = queueInternal(Arp)) return rc;
+    if (!isVpu4)
+      if (int rc = queueInternal(Arp)) return rc;
     if (int rc = queueInternal(Bin)) return rc;
     if (int rc = prop1(enc_hfi::kPropComvBufCount, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32,
                        EncGeometry::kOutputSlots)) return rc;
@@ -371,17 +399,12 @@ public:
     if (int rc = queueInternal(Dpb)) return rc;
 
     // Start both ports (no PSC / SETTINGS_CHANGE phase for encoders; matches VideoSession.h:813).
-    if (int rc = txPkt(enc_hfi::kCmdStart, kHfiHostIntr | kHfiHostResponse, enc_hfi::kPortRaw, enc_hfi::kPayloadNone)) return rc;
+    if (!isVpu4)
+      if (int rc = txPkt(enc_hfi::kCmdStart, kHfiHostIntr | kHfiHostResponse, enc_hfi::kPortRaw, enc_hfi::kPayloadNone)) return rc;
     if (int rc = txPkt(enc_hfi::kCmdStart, kHfiHostIntr | kHfiHostResponse, enc_hfi::kPortBitstream, enc_hfi::kPayloadNone)) return rc;
     const uint64_t end = o.hw.nowUs() + enc_hfi::kCmdWaitMs * 1000ull;
-    for (;;) {
-      if (int rc = pump()) return rc;
-      if (stats.startRawAck && stats.startBsAck) break;
-      if (o.hw.nowUs() >= end)
-        return fail(kErrHfiTimeout, enc_hfi::kCmdStart, 0,
-                    stats.startRawAck ? enc_hfi::kPortBitstream : enc_hfi::kPortRaw);
-      o.hw.sleepMs(enc_hfi::kPollSleepMs);
-    }
+    if (int rc = waitStarted(stats.startRawAck, enc_hfi::kPortRaw, end)) return rc;
+    if (int rc = waitStarted(stats.startBsAck, enc_hfi::kPortBitstream, end)) return rc;
     stats.started = true;
 
     // Pre-queue all 4 BITSTREAM output buffers on Port 1.
@@ -439,16 +462,16 @@ public:
     // Coherent WB-RWA / SH_IS SMMU arena: barrier orders CPU RAW writes before HFI doorbell (VideoSession.h).
     o.hw.barrier();
     if (dynamicBitrate && dynamicBitrate != params.bitrate) {
-      if (int rc = prop1(enc_hfi::kPropTotalBitrate, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, dynamicBitrate))
+      if (int rc = prop1(enc_hfi::kPropTotalBitrate, ratePort(), enc_hfi::kPayloadU32, dynamicBitrate))
         return rc;
       if (params.rateControl == 1) {
-        if (int rc = prop1(enc_hfi::kPropTotalPeakBitrate, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, dynamicBitrate))
+        if (int rc = prop1(enc_hfi::kPropTotalPeakBitrate, ratePort(), enc_hfi::kPayloadU32, dynamicBitrate))
           return rc;
       }
       params.bitrate = dynamicBitrate;
     }
     if (dynamicGop >= 0 && uint32_t(dynamicGop) != params.gopFrames) {
-      if (int rc = prop1(enc_hfi::kPropMaxGopFrames, enc_hfi::kPortBitstream, enc_hfi::kPayloadU32, uint32_t(dynamicGop)))
+      if (int rc = prop1(enc_hfi::kPropMaxGopFrames, ratePort(), enc_hfi::kPayloadU32, uint32_t(dynamicGop)))
         return rc;
       params.gopFrames = uint32_t(dynamicGop);
     }
