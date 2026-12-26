@@ -131,7 +131,8 @@ watchdog resets the tablet within 30 s. Without the argument the restart stays a
 
 **Read the power chip's log in macOS** (`0001-tell-how-the-last-resets-went.patch`). At each start macOS logs how the restart before it went: what started the tablet, the newest
 reset type, how often the supply was lost since, and the entries in short. It only reads, through a channel that cannot write. That turns a rare event into a number,
-also for the restarts that recover by themselves.
+also for the restarts that recover by themselves. It has no boot argument of its own, but it is part of the power-off function: `baldur-poweroff` (or `baldur-platform`) must be 1 or 2.
+The standard arguments in `board.toml` have `baldur-poweroff=2`. An image without either logs nothing.
 
 **For unattended nights: switch charging mode off in the boot loader.** This helps whatever the cause is, because a cold start with a cable then starts the system in boot_a.
 In fastboot, look first:
@@ -153,7 +154,9 @@ used on this tablet. It does not stop the power losses, only their bad end.
 
 ## The patches
 
-`work/drivers/restart/`: `a/` as in `src/` on 26 December, `b/` changed, `patches/`. In `src/UniXNU-baldur`, 0001 before 0002:
+Both are in `src/` since 26 December, 12:15, for the next kernel build (118). `baldur-reset` stays out of every image until somebody is beside the tablet.
+
+`work/drivers/restart/`: `a/` as in `src/` before that, `b/` changed, `patches/`. They were applied in `src/UniXNU-baldur`, 0001 before 0002 (0002 alone does not apply):
 
 ```bash
 patch -p1 < ../../work/drivers/restart/patches/0001-tell-how-the-last-resets-went.patch
@@ -164,8 +167,9 @@ patch -p1 < ../../work/drivers/restart/patches/0002-warm-reset.patch
 ```
 
 They change `package/BaldurPlatform` only (BaldurPowerOff.cpp, new PonLog.h, a test, UPSTREAM) and do not touch the files of `work/drivers/deploy/kernel/0001-next-start-android.patch`.
-Checked: both apply to today's source, the file compiles with the kernel's settings after each, the host test of PonLog.h passes. Not checked: no kernel was linked with them, and
-neither ran on the tablet.
+The test `pon_log` is also in the list of `scripts/run-host-tests.sh`. Checked: the file compiles with the kernel's settings after each. Host tests with both applied: 45 passed, 1 failed,
+2 left out. The failure is `BaldurDesktop/pace_rehearsal` ("the window has to move by the program only"); it failed in the same way in the run before the patches (44 passed, 1 failed).
+Not checked: no kernel was linked with them, and neither ran on the tablet.
 
 ## Open
 

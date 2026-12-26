@@ -47,6 +47,12 @@ desktop_there() {
     sleep 15
 }
 
+memory_modes() {   # name of the report
+    [ -x /private/var/ngpu/bin/baldur-membench ] && report "$1" 80 'b=/private/var/ngpu/bin/baldur-membench
+        was=$(sysctl -n debug.baldur_mem 2>/dev/null) || { $b; exit; }
+        for m in 1 2 3; do echo "baldur_mem=$m"; sysctl debug.baldur_mem=$m >/dev/null; sleep 1; $b; done; sysctl debug.baldur_mem=$was'
+}
+
 exercise() {
     desktop_there || return
     console_user || return
@@ -76,9 +82,7 @@ exercise() {
     done
     # How fast the processors reach the memory. The same program runs under Android for comparison.
     # With baldur-mem=1 to 3 once without requests for the memory's clock, once following the work and once at the highest.
-    [ -x /private/var/ngpu/bin/baldur-membench ] && report memory.txt 80 'b=/private/var/ngpu/bin/baldur-membench
-        was=$(sysctl -n debug.baldur_mem 2>/dev/null) || { $b; exit; }
-        for m in 1 2 3; do echo "baldur_mem=$m"; sysctl debug.baldur_mem=$m >/dev/null; sleep 1; $b; done; sysctl debug.baldur_mem=$was'
+    memory_modes memory.txt
     # How fast the disk is, whether what was written comes back, and what the storage driver counted (coh=1: without cache maintenance).
     [ -x /private/var/ngpu/bin/baldur-diskbench ] && report disk.txt 90 'sysctl -n debug.baldur_ufs; /private/var/ngpu/bin/baldur-diskbench; sysctl -n debug.baldur_ufs'
     launchctl asuser "$uid" sudo -H -u "$user" afplay -v 0.3 /System/Library/Sounds/Glass.aiff     # the log then has the speakers' figures
@@ -171,7 +175,7 @@ soak() {   # seconds of the whole test
 }
 
 collect() {
-    [ "$lab" -gt 900 ] && report soak.txt 5 "cat $note"
+    [ "$lab" -gt 900 ] && [ "$work" -eq 0 ] && report soak.txt 5 "cat $note"
     report system.txt 20 'uptime; sw_vers; sysctl kern.bootsessionuuid hw.memsize vm.swapusage vm.loadavg kern.boottime; date; vm_stat; df -h; mount
         pmset -g; pmset -g batt; ifconfig -a; ls -la /Library/GPUBundles /private/var/tmp/NMAdrenoMetal.cache | head -40
         ls -la /System/Library/Frameworks/CoreImage.framework/Versions/A/Headers/CIKernelMetalLib.h
@@ -185,7 +189,7 @@ collect() {
     [ -e /private/var/tmp/baldur-portrait.txt ] && report portrait.txt 5 'cat /private/var/tmp/baldur-portrait.txt'
     # Everything from here to the log is a test that costs the processor, the GPU or the video decoder for up to three minutes. Somebody using the
     # tablet (no baldur-lab=) got all of it every five minutes, with the flashing window of docs/corner-block.md: now only tests nobody watches do.
-    if [ "$lab" -gt 0 ]; then
+    if [ "$lab" -gt 0 ] && [ "$work" -eq 0 ]; then
     report top.txt 20 'top -l 2 -n 30 -s 4 -o cpu -stats pid,command,cpu,time,threads,mem,state'
     report windowserver-sample.txt 40 'sample WindowServer 3 5 -mayDie -file /dev/stdout'
     # What the kernel's own threads do with their time: kernel_task took half a core in log 49.
@@ -373,6 +377,23 @@ animations() {
     report screens-log.txt 40 "log show --last 4m --info --style compact --predicate 'process == \"WindowServer\" && eventMessage CONTAINS \"Display:\"' | grep -i 'mode\|config\|refresh' | tail -40"
 }
 
+# baldur-lab=880: the memory path and nothing else (docs/performance.md, "The memory path"): what the processors reach with the memory's clock not asked
+# for, following the work and at the highest, then the Safari-sized window of frosted glass, moved by the program and by a finger. All of it twice.
+memory_path() {
+    desktop_there && console_user || return
+    as_user="launchctl asuser $uid sudo -H -u $user"
+    for app in "System Settings" TextEdit Safari; do $as_user open -a "$app"; sleep 6; done      # behind the window, as in the other drag tests
+    sleep 15
+    for pass in 1 2; do
+        memory_modes "memory-$pass.txt"
+        sleep 10
+        [ -c /dev/baldurpace ] && report "drag-wide-$pass.txt" 100 "launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid --drag 2 --wide 1"
+        sleep 10
+    done
+    report dmesg.txt.gz 20 "dmesg | gzip -1"
+    for app in "System Settings" TextEdit Safari; do pkill -x "$app"; done
+}
+
 # baldur-lab=1750: the idle desktop's power, 300 s each: as it is, lower clock floors, hardly any, lower floors at 60 Hz, as it is at 60 Hz. The
 # kernel's Load and Idle lines (every 60 s) carry the battery's power; with baldur-cpuidle-ab=150 the retention state changes inside each stretch.
 heat() {
@@ -391,19 +412,60 @@ heat() {
     $as_user /private/var/ngpu/bin/baldur-screens --rate 165 >/dev/null 2>&1
 }
 
+# baldur-lab-work=<minutes>: the benchmark for work (baldur-workbench, docs/performance.md) for so long and nothing else of a test, also with
+# baldur-lab-apps=0. The word stands on the boot line that only the kernel's drivers read, so it comes from the device tree, as in tune.sh.
+work=$({ sysctl -n kern.bootargs; ioreg -p IODeviceTree -n chosen -r -d 1 -w 0; } 2>/dev/null | sed -n 's/.*baldur-lab-work=\([0-9][0-9]*\).*/\1/p' | head -1)
+work=${work:-0}
+
+workbench() {
+    tool=/private/var/ngpu/bin/baldur-workbench
+    desktop_there && console_user && [ -x "$tool" ] || return
+    # The video decoder comes about 110 s after macOS; a program that asks for it earlier stays with the processors.
+    while [ $(($(date +%s) - started)) -lt 120 ]; do sleep 2; done
+    caffeinate -d -i -t $((work * 60 + 120)) 3<&- &
+    out=/private/var/tmp/baldur-work.txt
+    seen=/private/var/tmp/baldur-work-kernel.txt
+    rm -f "$out" "$seen"
+    : >"$seen"
+    limited $((work * 60 + 45)) launchctl asuser "$uid" sudo -H -u "$user" "$tool" --steady "$work" --kernel-log "$seen" >"$out" 2>"$out.plug-in" &
+    job=$!
+    n=0
+    while kill -0 "$job" 2>/dev/null; do
+        # The GPU's clock and temperatures and its restarts are in the kernel's log only, which the tool, run by the user, may not read.
+        lines=$(dmesg | grep -a 'iceland-gpu\] live L\|GpuRecover: ')
+        for one in 'live L' 'GpuRecover: hang #' 'the device is lost'; do echo "$lines" | grep -a "$one" | tail -1; done >"$seen.new"
+        chmod 644 "$seen.new"
+        mv "$seen.new" "$seen"
+        sleep 10
+        n=$((n + 1))
+        [ $((n % 30)) -eq 0 ] && report "work-so-far-$((n / 6)).txt" 5 "cat $out"      # should macOS end before the test does
+    done
+    wait "$job"
+    report work.txt 10 "cat $out"
+    report work-kernel.txt 20 "dmesg | grep -a 'iceland-gpu\] live L\|iceland-gpu\] cap\|GpuRecover: \|GpuHang: \|thermal: \|BALDUR Load' | cut -c1-600"
+    report work-plug-in.txt.gz 20 "{ head -c 200000 $out.plug-in; echo; echo ...; tail -c 1000000 $out.plug-in; } | gzip -1"
+    rm -f "$out" "$out.plug-in" "$seen"
+}
+
 lab=0
 started=0
+bench=
 while read -r word value <&3; do
     case $word in
     mode)
         lab=$value
         started=$(date +%s)
-        if [ "$value" -eq 340 ]; then           # an earlier session's log and the keyboard on the lock screen, nothing else: under six minutes
+        if [ "$work" -gt 0 ]; then
+            workbench 3<&- &
+            bench=$!
+        elif [ "$value" -eq 340 ]; then         # an earlier session's log and the keyboard on the lock screen, nothing else: under six minutes
             :
         elif [ "$value" -eq 430 ] || [ "$value" -eq 620 ]; then      # 620: with a film of the animations (baldur-pace=1)
             screens_and_keys 3<&- &
         elif [ "$value" -eq 760 ] || [ "$value" -eq 900 ] || [ "$value" -eq 1800 ]; then      # 900: with the boost round as well; 1800: waits for a real monitor
             animations 3<&- &
+        elif [ "$value" -eq 880 ]; then
+            memory_path 3<&- &
         elif [ "$value" -eq 1750 ]; then
             heat 3<&- &
         elif [ "$value" -gt 900 ]; then
@@ -414,6 +476,7 @@ while read -r word value <&3; do
             exercise 3<&- &
         fi ;;
     collect)
+        [ -n "$bench" ] && wait "$bench"        # one report at a time, and nothing beside the benchmark
         began=$(date +%s)
         [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] || [ "$lab" -eq 900 ] || [ "$lab" -eq 1750 ] || [ "$lab" -eq 1800 ] && continue
         if [ "$lab" -eq 340 ]; then earlier; else collect; fi

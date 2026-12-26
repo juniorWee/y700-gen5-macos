@@ -55,6 +55,7 @@ count for more than a higher clock. A calculation from three rounds, whose clock
 - **Also needed: a steady load.** No lab mode keeps the GPU busy for long: 1750 measures the idle desktop, and the 900 s lab is mostly pauses. Add one that repeats
   item 3's benchmark (or the glass drag) for 20 minutes and writes a line a minute: GPU clock, watts, GPU, CPU and battery temperature. The clock of minute
   15 to 20 is the figure that matters for exports.
+  Written 2026-12-26, not run yet: `baldur-lab-work=20`, image `workbench-lab` (`performance.md`, "The work benchmark").
 - **Expected.** 902 → 1200 MHz is a third more for work that only waits for the GPU's core; glass gets a tenth. How long it lasts is unknown: the case can give
   off only so much, and after this change the battery reaches its guard sooner.
 - **Next limit after it.** The processors have their own battery rule, 78 % of the clock from 42 °C and 55 % from 44.5 (`BaldurCpuFreq.cpp:52, 359-361`). It is
@@ -62,6 +63,9 @@ count for more than a higher clock. A calculation from three rounds, whose clock
 - **Risk.** A hot case and an older battery. The limits to stop at are in `performance.md` (46 °C of battery, 100 °C of GPU).
 
 ## 2. The memory path
+
+**Built on 26 December, not yet run:** kernel 118, image `baldur-m3-mem118-lab.img`. How it is used, what to read and when to stop: `performance.md`, "The memory path".
+It is a driver of our own (`package/BaldurPower/BaldurLlcc.*`), not a kernel patch as written below.
 
 ### 2a. The bandwidth counter counts, and is refused
 
@@ -99,6 +103,7 @@ count for more than a higher clock. A calculation from three rounds, whose clock
 - **First a benchmark for work.** The lab has nothing that measures it. One tool that uses only what macOS brings: a chain of Core Image filters on a
   24-megapixel picture, MPS convolutions, Vision's face detection, a film decoded, scaled and encoded again, one kernel of 3 s and one of 8 s. For each the
   time, the GPU clock and a comparison with the same work on the processors. Without the comparison silent errors stay silent.
+  Written 2026-12-26, not run on the tablet yet: `baldur-workbench` (`performance.md`, "The work benchmark"); `workbench-lab` is image A below.
 - **Change, one image after another.**
 
 | Image | Contents | Question |

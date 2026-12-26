@@ -325,6 +325,25 @@ def main():
                       'extern "C" {volatile uint32_t native_adreno_freed_outside;bool baldur_gpu_free_later(NativeAdrenoSystemPages *);}\n')):
         require(publish.count(old) == 1, f'NativeAdrenoPublish.cpp changed: {old!r}')
         publish = publish.replace(old, new)
+    # baldur-gpuhang-mode=2 throws away jobs that the ring then passes as if they had run. A program that looks only at the shared status page
+    # would take them for finished; with this flag it asks the kernel, and wait() below tells it the truth.
+    for old, new in (('    if(poisoned)flags|=NativeAdrenoStatusPoisoned;\n',
+                      '    if(poisoned || baldur_gpu_hang_ask(g.clock.now_us?g.clock.now_us(g.clock.cookie):0))flags|=NativeAdrenoStatusPoisoned;\n'),
+                     ('static void publishSharedStatus()\n',
+                      'extern "C" {bool baldur_gpu_hang_ask(uint64_t now_us);bool baldur_gpu_hang_patient(void);}\n'
+                      'static bool baldurClosePause() {IOLockUnlock(g.lock);IOSleep(10);IOLockLock(g.lock);waitRetireIdleLocked();return true;}\n'
+                      'static void publishSharedStatus()\n'),
+                     # A program that ends waits 2 s for the GPU and then gives up, its memory held until the next start. Under rule 2 somebody
+                     # else's job may run for 10 s: it waits in pieces, with the driver's lock free in between for the hang check and the others.
+                     ('        status=core_->releaseAll(&g.clock,2000000);\n',
+                      '        unsigned tries=baldur_gpu_hang_patient()?24:1;\n'
+                      '        do status=core_->releaseAll(&g.clock,tries>1?500000:2000000);\n'
+                      '        while(status==kIOReturnTimeout && --tries && baldurClosePause() && live_);\n'),
+                     ('        if(!status && space_)status=g.submit->forgetVm(space_->vm(),&g.clock,2000000);\n',
+                      '        if(!status && space_)do status=g.submit->forgetVm(space_->vm(),&g.clock,tries>1?500000:2000000);\n'
+                      '        while(status==kIOReturnTimeout && --tries && baldurClosePause() && live_ && space_);\n')):
+        require(publish.count(old) == 1, f'NativeAdrenoPublish.cpp changed: {old!r}')
+        publish = publish.replace(old, new)
     # baldur-gpu-turn: the display lets the GPU turn its pictures. Needs that file's globals, so it is compiled as its end.
     publish += '\n#include "BaldurGpuTurn.inc"\n'
     patched = objs_dir / 'patched/NativeAdrenoPublish.cpp'
@@ -341,7 +360,7 @@ def main():
         ('extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n',
          'extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n'
          '/* baldur: the fences a GPU recovery threw away; wait() answers kIOReturnAborted for them. */\n'
-         'static uint32_t baldur_lost_fences[8];\n'
+         'static uint32_t baldur_lost_fences[256];\n'
          'static unsigned baldur_lost_next,baldur_lost_count;\n'
          'static bool baldurFenceLost(uint32_t fence)\n'
          '{\n'
@@ -370,9 +389,87 @@ def main():
          '    if(!attached_ || poisoned_)return kIOReturnNotReady;\n'
          '    if(native_adreno_board_wake)native_adreno_board_wake();\n'
          '    /* msm_ioctl_gem_submit refuses a VM a hang made unusable. */\n'),
-        ('static uint32_t baldur_lost_fences[8];\n',
+        ('static uint32_t baldur_lost_fences[256];\n',
          'extern "C" {void (*native_adreno_board_wake)(void);}\n'
-         'static uint32_t baldur_lost_fences[8];\n'),
+         'static uint32_t baldur_lost_fences[256];\n'),
+        # baldur-gpuhang-mode=2 (BaldurGpuHang.h): a job may work for 10 s as long as the status register says that it works.
+        ('static bool baldurFenceLost(uint32_t fence)\n',
+         '#include "BaldurGpuHang.h"\n'
+         'static bgh_state baldur_hang;\n'
+         'static uint64_t baldur_hang_ask_until;\n'
+         'static unsigned baldur_hang_lines;\n'
+         'static unsigned baldurHangMode()\n'
+         '{\n'
+         '    static unsigned mode=~0u;\n'
+         '    if(mode==~0u) {\n'
+         '        unsigned value=0;\n'
+         '        mode=PE_parse_boot_argn("baldur-gpuhang-mode",&value,sizeof value) && value==BGH_MODE_BUSY?BGH_MODE_BUSY:BGH_MODE_OLD;\n'
+         '        if(mode==BGH_MODE_BUSY)IOLog("BALDUR GpuHang: rule 2: 10 s while the GPU works, 0.5 s while it does not\\n");\n'
+         '    }\n'
+         '    return mode;\n'
+         '}\n'
+         '/* The driver\'s lock is held (publishSharedStatus). After jobs were thrown away, waiters ask the kernel for a while. */\n'
+         'extern "C" bool baldur_gpu_hang_patient(void) {return baldurHangMode()==BGH_MODE_BUSY;}\n'
+         'extern "C" bool baldur_gpu_hang_ask(uint64_t now_us) {return baldur_hang_ask_until && now_us<baldur_hang_ask_until;}\n'
+         '/* A job that today\'s rule would have taken for a hang has finished. */\n'
+         'static void baldurHangFinished()\n'
+         '{\n'
+         '    if(!baldur_hang.armed || !baldur_hang.old_rule || baldur_hang_lines>=64)return;\n'
+         '    ++baldur_hang_lines;\n'
+         '    IOLog("BALDUR GpuHang: fence %u finished after more than %u ms, %u of %u looks saw it work (status 0x%08x); the old rule would have "\n'
+         '          "restarted the GPU\\n",baldur_hang.fence+1u,unsigned((baldur_hang.now_us-baldur_hang.armed_us)/1000u),baldur_hang.working,\n'
+         '          baldur_hang.looks,baldur_hang.status);\n'
+         '}\n'
+         '/* True: the job behind `fence` is a hang. The words are the ones madeProgress() compares, and RBBM_STATUS. */\n'
+         'static bool baldurHangJudge(NativeAdrenoRing *ring,uint32_t fence,uint32_t last,uint64_t now)\n'
+         '{\n'
+         '    uint32_t cp[BGH_CP_WORDS]={},words[NativeAdrenoRingStallWords]={};\n'
+         '    if(baldur_hang.armed && fence!=baldur_hang.fence)baldurHangFinished();\n'
+         '    if(fence>=last) {bgh_rest(&baldur_hang);return false;}\n'
+         '    const bool read=!ring->progressState(cp) && !ring->bvProgressState(cp+6) && !ring->stallState(words);\n'
+         '    if(!read)for(uint32_t &word:cp)word=0;\n'
+         '    const bgh_verdict verdict=bgh_look(&baldur_hang,now,fence,cp,read?words[0]:0);\n'
+         '    if(verdict==BGH_GO_ON)return false;\n'
+         '    IOLog("BALDUR GpuHang: fence %u hangs: %s, %u ms after the first look, %u of %u looks saw it work, %u saw the CP move (status 0x%08x)\\n",\n'
+         '          fence+1u,verdict==BGH_HUNG_IDLE?"nothing works any more":"it has worked too long",\n'
+         '          unsigned((baldur_hang.now_us-baldur_hang.armed_us)/1000u),baldur_hang.working,baldur_hang.looks,baldur_hang.retries,baldur_hang.status);\n'
+         '    bgh_rest(&baldur_hang);\n'
+         '    return true;\n'
+         '}\n'
+         'static bool baldurFenceLost(uint32_t fence)\n'),
+        ('    if(fence!=hang_fence_) {hang_fence_=fence;progress_retries_=0;return kIOReturnSuccess;}\n'
+         '    if(fence>=last || madeProgress())return kIOReturnSuccess;\n',
+         '    if(baldurHangMode()==BGH_MODE_BUSY) {\n'
+         '        hang_fence_=fence;\n'
+         '        if(!baldurHangJudge(ring(0),fence,last,clock_now_?clock_now_(clock_cookie_):0))return kIOReturnSuccess;\n'
+         '    } else {\n'
+         '    if(fence!=hang_fence_) {hang_fence_=fence;progress_retries_=0;return kIOReturnSuccess;}\n'
+         '    if(fence>=last || madeProgress())return kIOReturnSuccess;\n'
+         '    }\n'),
+        # The first aid of a timed-out wait (translations dropped at 50 ms, the memory bus stopped at 200 ms) is for a stopped GPU. Where the
+        # command processor stands says nothing during one long dispatch, the status register does.
+        ('        const Job *const owner=find(next);\n'
+         '        native_adreno_stall_kick[20]=moved;native_adreno_stall_kick[21]=0;\n',
+         '        if(!moved && baldurHangMode()==BGH_MODE_BUSY) {\n'
+         '            uint32_t words[NativeAdrenoRingStallWords]={};\n'
+         '            if(!stalled->stallState(words) && (words[0]&BGH_STATUS_WORKING))moved=16;\n'
+         '        }\n'
+         '        const Job *const owner=find(next);\n'
+         '        native_adreno_stall_kick[20]=moved;native_adreno_stall_kick[21]=0;\n'),
+        # The other jobs of that program: their words are dropped, so the replay below gives the ring an empty job with their fence.
+        # WindowServer and the kernel keep theirs.
+        ('        baldurNoteLostFence(hung);\n',
+         '        baldurNoteLostFence(hung);\n'
+         '        if(baldurHangMode()==BGH_MODE_BUSY) {\n'
+         '            const uint64_t now=clock && clock->now_us?clock->now_us(clock->cookie):0;\n'
+         '            unsigned dropped=0;\n'
+         '            if(vm!=vm_ && !guilty->is_ws)for(auto &job:jobs_)\n'
+         '                if(job.active && !job.is_ws && job.vm==vm && (int32_t)(job.fence-hung)>0) {\n'
+         '                    baldurNoteLostFence(job.fence);job.word_count=0;++dropped;\n'
+         '                }\n'
+         '            baldur_hang_ask_until=now?now+BGH_ASK_US:~0ull;\n'
+         '            IOLog("BALDUR GpuHang: fence %u thrown away, and %u more of the same program\\n",hung,dropped);\n'
+         '        }\n'),
     )
     for old_text, new_text in submit_edits:
         require(submit.count(old_text) == 1, f'NativeAdrenoSubmit.cpp changed: {old_text!r}')

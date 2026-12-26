@@ -11,7 +11,12 @@
 //     file systems or devices that do not finish -> flash cache, log, PSCI. baldur-poweroff-wait=<s> sets the limit of the file system
 //     stage, 0 switches all these limits off.
 // Level 1 changes nothing: it only logs the stages and how long they took.
+// baldur-reset=1 (level 2): a restart asks for a warm reset first (PSCI SYSTEM_RESET2, type 0), when the firmware offers it. SYSTEM_RESET has the power chip
+// switch every supply off and on, and with a full battery on a charger the tablet sometimes did not come through that (docs/baldur-restart.md).
+// Without the argument, or if the call comes back: SYSTEM_RESET as before. A power off is not changed.
+// Both levels log at the start what the power chip wrote down about the last resets and starts (PonLog.h; read only).
 #include "BaldurPlatform.h"
+#include "PonLog.h"
 #include <IOKit/IOMessage.h>
 #include <IOKit/IONotifier.h>
 #include <IOKit/IORegistryEntry.h>
@@ -31,7 +36,7 @@ extern "C" bool baldur_sd_shutdown(void);      // package/BaldurSd, or its stand
 
 namespace {
 
-constexpr uint32_t kPsciSystemOff = 0x84000008u, kPsciSystemReset = 0x84000009u;
+constexpr uint32_t kPsciSystemOff = 0x84000008u, kPsciSystemReset = 0x84000009u, kPsciFeatures = 0x8400000au, kPsciSystemReset2 = 0xc4000012u;
 constexpr int kHowtoRestart = 0, kHowtoHalt = 0x08;       // RB_AUTOBOOT, RB_HALT
 
 enum Stage : uint32_t {Running, Processes, FileSystems, Devices, Final, Stages};
@@ -40,7 +45,7 @@ const char *const kStage[Stages] = {"running", "ending the processes", "writing 
 // + 26 s in its own worst case; XNU panics 30 s after the device stage began.
 constexpr uint32_t kProcessesMs = 60000, kFileSystemsMs = 120000, kDevicesMs = 10000, kFinalMs = 15000, kFlushMs = 12000;
 
-uint32_t gLevel, gStage, gFlushed;
+uint32_t gLevel, gStage, gFlushed, gWarm;
 uint64_t gStageMs;
 int32_t gHalt = -1;                       // 1 power off, 0 restart, -1 not known yet
 int (*gPrevious)(unsigned int);
@@ -68,15 +73,96 @@ void enter(uint32_t stage)
     }
 }
 
-int32_t psci(uint32_t function)
+int32_t psci(uint32_t function, uint64_t argument = 0)
 {
     register uint64_t x0 __asm__("x0") = function;
-    register uint64_t x1 __asm__("x1") = 0;
+    register uint64_t x1 __asm__("x1") = argument;
     register uint64_t x2 __asm__("x2") = 0;
     register uint64_t x3 __asm__("x3") = 0;
     __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) :: "memory", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12",
                      "x13", "x14", "x15", "x16", "x17");
     return int32_t(x0);
+}
+
+// The power chip's log of the last resets and starts, through the observer channels of its two blocks (as BaldurButtons.cpp reads the keys): such a
+// channel cannot write. It says how the restart before this start went: whether the supply was lost on the way (docs/baldur-restart.md).
+bool readByte(const BaldurPlatformWindow &channel, uint8_t reg, uint8_t *value)
+{
+    channel.wr(0x00, 1u << 27 | uint32_t(reg) << 4);        // command: read one byte
+    for (unsigned n = 0; n < 1000; ++n) {
+        const uint32_t status = channel.rd(0x08);
+        if (!(status & 1)) {
+            IODelay(1);
+            continue;
+        }
+        if (status & 0x7e) return false;
+        *value = uint8_t(channel.rd(0x18));
+        return true;
+    }
+    return false;
+}
+
+bool openPonLog(BaldurPlatformWindow (&bank)[baldur_pon::kBanks])
+{
+    constexpr uint64_t kCore = 0x0c400000, kMap = 0x0c403000, kObservers = 0x0c4c0000;
+    constexpr uint32_t kChannels = 0x2000, kBlock = 0x074;  // PMIC address 0, blocks 0x74 and 0x75
+    BaldurPlatformWindow core, map;
+    int channel[baldur_pon::kBanks] = {-1, -1};
+    if (core.open(kCore, 0x3000) && map.open(kMap, 4 * kChannels) && core.rd(0) >> 28 == 8) {
+        const uint32_t channels = core.rd(4) & 0x1fff;
+        for (uint32_t n = 0; n < channels; ++n) {
+            const uint32_t which = (map.rd(4 * n) & 0x1fff) - kBlock;
+            if (which < baldur_pon::kBanks && channel[which] < 0) channel[which] = int(n);
+        }
+    }
+    core.close();
+    map.close();
+    for (unsigned n = 0; n < baldur_pon::kBanks; ++n)
+        if (channel[n] < 0 || !bank[n].open(kObservers + 0x20 * uint64_t(channel[n]), 0x20)) return false;
+    return true;
+}
+
+bool readPonLog(const BaldurPlatformWindow (&bank)[baldur_pon::kBanks], uint8_t (&ring)[baldur_pon::kBytes], int *next)
+{
+    using namespace baldur_pon;
+    uint8_t banks = 0, reg = 0, in = 0, regAfter = 0, inAfter = 0;
+    if (!readByte(bank[0], kBanksReg, &banks) || !readByte(bank[0], kNextReg, &reg) || !readByte(bank[0], kBankReg, &in)) return false;
+    for (unsigned n = 0; n < kBytes; ++n)
+        if (!readByte(bank[n / kBankBytes], uint8_t(kFirst + n % kBankBytes), &ring[n])) return false;
+    if (!readByte(bank[0], kNextReg, &regAfter) || !readByte(bank[0], kBankReg, &inAfter)) return false;
+    *next = reg == regAfter && in == inAfter ? baldur_pon::next(banks, reg, in) : -1;
+    return *next >= 0;
+}
+
+void tellPonLog()
+{
+    using namespace baldur_pon;
+    BaldurPlatformWindow bank[kBanks];
+    uint8_t ring[kBytes] = {};
+    int next = -1;
+    const bool read = openPonLog(bank) && readPonLog(bank, ring, &next);
+    for (BaldurPlatformWindow &b : bank) b.close();
+    if (!read) {
+        BP_LOG("power chip: its log of the last resets cannot be read");
+        return;
+    }
+    const Summary s = summary(ring, unsigned(next));
+    const char *by = trigger(s.trigger, false);
+    BP_LOG("power chip: this start by %s (%#x), the newest reset is %s, starts after a lost supply since then: %u; %u starts in %u entries", by ? by : "?",
+           s.trigger, s.resetType ? type(s.resetType) : "no longer in the log", s.supplyLost, s.starts, s.used);
+    char line[200] = "";
+    size_t used = 0;
+    for (unsigned back = kEntries; back-- > 0;) {
+        char one[40];
+        word(entry(ring, unsigned(next), back), one, sizeof one, snprintf);
+        const size_t length = strlen(one);
+        if (length && used + length + 2 > sizeof line) {
+            BP_LOG("power chip, oldest first:%s", line);
+            used = 0;
+        }
+        if (length) used += size_t(snprintf(line + used, sizeof line - used, " %s", one));
+    }
+    if (used) BP_LOG("power chip, oldest first:%s", line);
 }
 
 // On a thread of its own, so that a flash that no longer answers cannot stop the restart.
@@ -101,9 +187,15 @@ void flush()
 // Returns only if the firmware refused.
 void transition(bool off)
 {
-    BP_LOG("PSCI %s now", off ? "SYSTEM_OFF" : "SYSTEM_RESET");
+    const bool warm = !off && get(gWarm);
+    BP_LOG("PSCI %s now", off ? "SYSTEM_OFF" : warm ? "SYSTEM_RESET2 (warm)" : "SYSTEM_RESET");
     flush();
     if (off) BP_LOG("PSCI SYSTEM_OFF came back with %d, resetting instead", psci(kPsciSystemOff));
+    if (warm) {
+        boot_reset_watchdog_stop();      // should this call neither reset nor come back, the watchdog resets the tablet within 30 s
+        BP_LOG("PSCI SYSTEM_RESET2 came back with %d, the ordinary reset instead", psci(kPsciSystemReset2));
+        flush();
+    }
     const int32_t rc = psci(kPsciSystemReset);
     boot_reset_watchdog_stop();
     BP_LOG("PSCI SYSTEM_RESET came back with %d: the watchdog is no longer served, the tablet resets within 30 s", rc);
@@ -229,5 +321,11 @@ void baldur_platform_poweroff(uint32_t level)
     if (level >= 2) gPrevious = __atomic_exchange_n(&PE_halt_restart, haltRestart, __ATOMIC_ACQ_REL);
     BP_LOG("poweroff: level %u, handler %s, power messages %s", level,
            level < 2 ? "left as it was" : gPrevious ? "in front of BootReset's" : "installed (there was none)", notifier ? "on" : "OFF");
+    uint32_t reset = 0;
+    (void)PE_parse_boot_argn("baldur-reset", &reset, sizeof reset);
+    const int32_t offered = psci(kPsciFeatures, kPsciSystemReset2);
+    set(gWarm, level >= 2 && reset == 1 && offered >= 0 ? 1u : 0u);
+    BP_LOG("poweroff: warm reset %s (%d), a restart uses %s", offered >= 0 ? "offered" : "not offered", offered, get(gWarm) ? "it" : "the ordinary reset");
+    tellPonLog();
     (void)baldur_platform_thread(guardThread, "baldur-poweroff");
 }

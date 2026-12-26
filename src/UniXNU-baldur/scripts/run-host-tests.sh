@@ -45,8 +45,10 @@ one BaldurGopDisplay/panel_hold "$cpp -DBALDUR_HOLD_API -I$panel/tests/stub_hold
 one BaldurIdle/idle_policy "$cpp -Ipackage/BaldurIdle package/BaldurIdle/tests/idle_policy.cpp"
 one BaldurLab/next_start "$cpp -Ipackage/BaldurLab package/BaldurLab/tests/next_start.cpp"
 one BaldurPlatform/power_key "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/power_key.cpp"
+one BaldurPlatform/pon_log "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/pon_log.cpp"
+one BaldurPlatform/charge_heat "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/charge_heat.cpp"
 one BaldurPlatform/goodbye "$c -std=gnu11 -Ipackage/BaldurQcom package/BaldurPlatform/tests/goodbye.c package/BaldurQcom/QcomGlink.c"
-for t in load_policy memory_policy; do one BaldurPower/$t "$cpp -Ipackage/BaldurPower package/BaldurPower/tests/$t.cpp"; done
+for t in load_policy memory_policy bandwidth_counter llcc_slices; do one BaldurPower/$t "$cpp -Ipackage/BaldurPower package/BaldurPower/tests/$t.cpp"; done
 one BaldurTouch/touch_latch "$cpp package/BaldurTouch/tests/touch_latch.cpp"
 firmware=$(ls "$lab"/local/touch-fw/*.bin 2>/dev/null | head -1)
 if [ -n "$firmware" ]; then
@@ -64,6 +66,7 @@ for t in pace_stats gpu_times; do one BaldurDesktop/$t "$c -O1 $desk/tests/$t.c"
 one BaldurDesktop/panel_profile "$c -fobjc-arc -I$desk/menu $desk/tests/panel_profile.m -framework AppKit -framework ColorSync"
 one BaldurDesktop/torch_switch "$c -I$desk/menu $desk/tests/torch_switch.c"
 runner BaldurTorch
+one BaldurWorkbench/work_math "$c package/BaldurWorkbench/tests/work_math.c"
 one BaldurDesktop/rotate_follow "$c -I$desk/rotate $desk/tests/rotate_follow.c -framework CoreFoundation"
 one BaldurDesktop/rotated_agent "$c -fobjc-arc -fblocks -I$desk $desk/tests/rotated_agent.m -framework Foundation -framework CoreGraphics -framework IOKit"
 if wanted BaldurDesktop/pace_rehearsal; then

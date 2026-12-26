@@ -26,6 +26,8 @@ Licence: BSD-2-Clause-Patent (acm/LICENSE for acm/). What it is made from:
 - yzddmr6/onepluspad-2pro-macos f28ed30f854d, drivers/soc/power/AppleSMCBridge.cpp and SmcChargeLimit.h (BSD-2-Clause-Patent) -> SmcKeys.h and
   BaldurSmc.cpp: the SMC key CHLS that powerd writes, checked against the powerd of macOS 27.2. Changed: the limit goes to our battery thread,
   54 % and less is refused, the classes are made late.
+- mccding/Snapdragon8Elite-Hackintosh, drivers/PianoPower/PonHistory.h (BSD-2-Clause-Patent) -> PonLog.h: facts only, no code (the layout of the power chip's
+  log and the numbers of its events), checked against this tablet's PmicDxe, which reads the same log, and against Android's text of it.
 - counhopig/xiaomipad-8pro-macos-linux: the fact that a Mac held at its limit reports NotChargingReason bit 24.
 - Linux drivers/spmi/spmi-pmic-arb.c, drivers/hwspinlock/qcom_hwspinlock.c, drivers/mailbox/qcom-ipcc.c, drivers/rpmsg/qcom_glink_smem.c,
   drivers/power/supply/qcom_battmgr.c (GPL-2.0) and joonhoekim/tb323fu-linux 26d6c9172850 (this tablet): facts only, no code.

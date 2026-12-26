@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build the TB323FU touch screen and CPU clock archive (libBaldurTouch.a).
+"""Build the TB323FU touch screen, CPU clock and memory path archive (libBaldurTouch.a).
 
 The controller has no flash: the tablet's own novatek_ts_fw.bin (from its /vendor/firmware) is linked in from the private directory
 in BALDUR_TOUCH_FW_DIR, and is never committed.
@@ -58,6 +58,7 @@ def main() -> None:
         (cxx, source / "BaldurTouch.cpp", cxx_flags, False),
         (cxx, device / "package/BaldurPower/BaldurCpuFreq.cpp", cxx_flags, False),
         (cxx, device / "package/BaldurPower/BaldurMemory.cpp", cxx_flags, False),
+        (cxx, device / "package/BaldurPower/BaldurLlcc.cpp", cxx_flags, False),
     ):
         obj = output / (path.stem + ".o")
         result = subprocess.run(build_compile_cmd(record, path, obj, includes, flags, c_only=c_only), cwd=record["directory"],

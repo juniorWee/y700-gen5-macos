@@ -60,6 +60,9 @@ def main():
     build([SOURCE / 'disk/baldur-diskbench.c'], out / 'bin/baldur-diskbench', 'org.baldur.diskbench', ())
     build([SOURCE / 'threads/baldur-threads.c'], out / 'bin/baldur-threads', 'org.baldur.threads', ())
     build([SOURCE / 'pace/baldur-night.m'], out / 'bin/baldur-night', 'org.baldur.night', ('Foundation',))
+    bench = DEVICE / 'package/BaldurWorkbench'
+    build([bench / name for name in ('baldur-workbench.m', 'WorkGpu.m', 'WorkPicture.m', 'WorkFilm.m')], out / 'bin/baldur-workbench', 'org.baldur.workbench',
+          ('Foundation', 'Metal', 'MetalPerformanceShaders', 'CoreImage', 'CoreGraphics', 'CoreML', 'Vision', 'AVFoundation', 'CoreMedia', 'CoreVideo', 'VideoToolbox', 'IOKit'))
     location = DEVICE / 'package/BaldurLocation/userland'
     build([location / 'baldur-location.m'], out / 'bin/baldur-location', 'org.baldur.location', ('Foundation', 'CoreLocation'),
           entitlements=location / 'entitlements.plist')

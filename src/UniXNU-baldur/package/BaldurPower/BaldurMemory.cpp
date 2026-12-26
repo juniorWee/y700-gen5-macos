@@ -4,8 +4,8 @@
 // BaldurCpuFreq calls baldur_memory_look() with every look at the cores (20 to 40 ms); MemoryPolicy.h decides.
 // Requests go to the buses MC4 and SH5 through the "fast path" request slot of the application processor's RPMh interface, which exists for
 // exactly this (qcom,dcvs-fp) and which no other driver here uses. They only add to what others ask for.
-// Read besides: the bandwidth counter at the memory (qcom,bwmon-ddr@31091000, its interrupt stays off) and the memory's real clock (its period in
-// picoseconds, mccc 0x310ba000 + 0x50).
+// Read besides: the bandwidth counter at the memory (qcom,bwmon-ddr@31091000, its interrupt stays off; BandwidthCounter.h) and the memory's real
+// clock (its period in picoseconds, mccc 0x310ba000 + 0x50).
 // Boot argument baldur-mem: 0 or absent nothing, 1 only reads and reports, 2 requests follow the work, 3 always the highest.
 // sysctl debug.baldur_mem changes it; baldur-mem-ab=<s>: 1 and 2 in turns.
 #include <IOKit/IODeviceMemory.h>
@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <sys/sysctl.h>
 #include "../BaldurQcom/QcomRpmh.h"
+#include "BandwidthCounter.h"
 #include "MemoryPolicy.h"
 
 extern "C" void baldur_memory_start(void);
@@ -32,9 +33,10 @@ baldur_memory::Bus gMemory, gCache;
 baldur_memory::Governor gGovernor;
 volatile uint32_t gMode;
 uint32_t gAb, gSent, gRequests, gBusy;                  // gSent: the rung last asked for
-bool gReady, gCounts;
+bool gReady;
+baldur_bandwidth::Field gField;
 struct {
-    uint64_t begun, last, looks, megabytes, rungs, fast, clocks;
+    uint64_t begun, looks, megabytes, rungs, fast, clocks;
     uint32_t most;
     unsigned lines;
 } gTold;
@@ -66,37 +68,95 @@ uint64_t ticks()
 
 // ---- the bandwidth counter ----
 
-constexpr uint32_t kIrqEnable = 0x0c, kEnable = 0x10, kClear = 0x14, kWindow = 0x20, kBytes = 0x38, kTimer = 0x3c;      // bwmon5; bytes in 64 KiB
+constexpr uint32_t kIrqEnable = 0x0c, kEnable = 0x10, kClear = 0x14, kWindow = 0x20, kThresholds = 0x24, kActions = 0x30, kRepeats = 0x34, kBytes = 0x38,
+                   kTimer = 0x3c, kMost = 0x44;                                 // bwmon5; bytes in 64 KiB
 
-void restart()                                          // from zero; the write to kClear does not clear itself on every chip
+void restart(uint32_t what)                             // from zero, 1 the count, 2 the zones' highest; the write does not clear itself on every chip
 {
-    wr(gCounter, kClear, 1);
+    wr(gCounter, kClear, what);
     wr(gCounter, kClear, 0);
 }
-
-// True when it counts what is known to have been read. The whole system runs meanwhile, so more is right as well.
-bool tryCounter()
+void begin(uint32_t ticks)
 {
-    constexpr size_t kSize = 48u << 20;
-    uint8_t *much = static_cast<uint8_t *>(IOMallocData(kSize));
-    if (!much) return false;
-    memset(much, 1, kSize);
     wr(gCounter, kIrqEnable, 0);
     wr(gCounter, kEnable, 0);
-    restart();
-    wr(gCounter, kWindow, 0xffffff);                    // 0.87 s of its 19.2 MHz clock
+    wr(gCounter, kWindow, ticks);
+    restart(3);
     wr(gCounter, kEnable, 1);
-    const uint64_t begin = ticks();
-    uint64_t sum = 0;
-    for (size_t i = 0; i < kSize; i += 64) sum += *reinterpret_cast<volatile uint64_t *>(much + i);
-    const uint32_t bytes = rd(gCounter, kBytes), timer = rd(gCounter, kTimer);
-    const uint64_t took = ticks() - begin;
+}
+uint32_t highestWindow()
+{
+    uint32_t most[4];
+    for (unsigned i = 0; i < 4; ++i) most[i] = rd(gCounter, kMost + 4 * i);
+    return baldur_bandwidth::highest(most);
+}
+
+// MIB read from MUCH, going round in it: far more than the caches hold comes between two reads of the same line. The ticks it took.
+uint64_t readMemory(const uint8_t *much, size_t size, size_t *at, uint32_t mib)
+{
+    const uint64_t from = ticks();
+    for (uint64_t left = uint64_t(mib) << 20; left; left -= 64) {
+        (void)*reinterpret_cast<const volatile uint64_t *>(much + *at);
+        if ((*at += 64) == size) *at = 0;
+    }
+    __asm__ volatile("dsb ld" ::: "memory");
+    return ticks() - from;
+}
+
+// Reads what is known and looks how the counter shows it: how wide its field is decides how it can be used, or whether at all.
+baldur_bandwidth::Field tryCounter()
+{
+    using namespace baldur_bandwidth;
+    constexpr size_t kSize = 48u << 20;
+    uint8_t *much = static_cast<uint8_t *>(IOMallocData(kSize));
+    if (!much) return Field::unusable;
+    memset(much, 1, kSize);
+    size_t at = 0;
+    (void)readMemory(much, kSize, &at, 48);             // what memset left in the caches is written back before anything is counted
+    uint32_t raw[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        begin(kLongWindow);
+        const uint64_t took = readMemory(much, kSize, &at, kTries[i]);
+        raw[i] = rd(gCounter, kBytes);
+        const uint32_t timer = rd(gCounter, kTimer);
+        LOG("counter: %u MiB read in %llu us: register %08x, timer %u of %llu ticks, zones %08x %08x %08x %08x", kTries[i], took * 1000000 / kSecond, raw[i],
+            timer, took, rd(gCounter, kMost), rd(gCounter, kMost + 4), rd(gCounter, kMost + 8), rd(gCounter, kMost + 12));
+    }
+    Field field = judge(raw);
+    if (field == Field::narrow) {                       // the counter's own windows then, as Linux sets them; do they say what was read?
+        for (unsigned i = 0; i < 3; ++i) wr(gCounter, kThresholds + 4 * i, 0);
+        wr(gCounter, kActions, 0x95250901);
+        wr(gCounter, kRepeats, 0xffffffff);
+        begin(kShortWindow);
+        const uint64_t took = readMemory(much, kSize, &at, 400);
+        const uint32_t said = highestWindow(), known = rate(400 * 16, uint32_t(took));
+        LOG("counter: windows of 2 ms: %u MB/s in the highest, %u MB/s were read", said, known);
+        if (!agrees(said, known)) field = Field::unusable;
+    }
     IOFreeData(much, kSize);
-    const uint32_t counted = bytes / 16;
-    const bool good = counted >= 40 && counted < 4000;
-    LOG("counter: 48 MB read in %llu us (%llu), it counted %u MB in %u ticks: %s", took * 1000000 / kSecond, sum & 1, counted, timer,
-        good ? "usable" : "NOT usable, the cores' clocks decide alone");
-    return good;
+    LOG("counter: %s", field == Field::wide ? "usable, 13 bits or more: the average between two looks" :
+        field == Field::narrow ? "usable, 12 bits: the highest window of 2 ms between two looks" : "NOT usable, the cores' clocks decide alone");
+    return field;
+}
+
+// MB/s since it was last asked, or kUnknown: too soon after that to say (it counts on), or so long ago that it says nothing about now.
+uint32_t traffic(uint64_t now)
+{
+    using namespace baldur_bandwidth;
+    static uint64_t begun;                              // when the counter last began from zero
+    const uint64_t passed = now - begun;
+    if (gField == Field::unusable || passed < (gField == Field::narrow ? 2 * kShortWindow : kSecond / 1000)) return kUnknown;
+    uint32_t found;
+    if (gField == Field::narrow) {
+        found = highestWindow();
+        restart(3);
+    } else {
+        const uint32_t raw = rd(gCounter, kBytes);
+        found = average(raw, rd(gCounter, kTimer), passed);
+        restart(1);
+    }
+    begun = now;
+    return passed < kSecond / 2 ? found : kUnknown;
 }
 
 uint32_t clockMHz()
@@ -152,9 +212,8 @@ void report(uint64_t now, uint32_t mode)
         (now - gTold.begun) / kSecond, mode == 3 ? "at the highest" : mode == 2 ? "by the work" : "not asked for", gTold.megabytes / gTold.looks, gTold.most,
         gTold.rungs / gTold.looks, gTold.rungs * 10 / gTold.looks % 10, baldur_memory::kTop, gTold.clocks ? gTold.fast / gTold.clocks : 0, clockMHz(), gRequests, gBusy);
     const unsigned lines = gTold.lines + 1;
-    const uint64_t last = gTold.last;
     gTold = {};
-    gTold.begun = now, gTold.last = last, gTold.lines = lines;
+    gTold.begun = now, gTold.lines = lines;
 }
 
 }  // namespace
@@ -180,14 +239,7 @@ void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit,
         if (gSent) (void)ask(0);
         return;
     }
-    uint32_t bandwidth = baldur_memory::kUnknown;
-    if (gCounts) {
-        const uint32_t bytes = rd(gCounter, kBytes);
-        const uint64_t passed = now - gTold.last;
-        restart();
-        if (gTold.last && passed > kSecond / 1000 && passed < kSecond / 2) bandwidth = uint32_t(uint64_t(bytes) * 65536 * kSecond / passed / 1000000);
-    }
-    gTold.last = now;
+    const uint32_t bandwidth = traffic(now);
     if (!gTold.begun) gTold.begun = now;
     const baldur_memory::Look look = {{mhz[0], mhz[1]}, {busy[0], busy[1]}, bandwidth, lit, touched, moving, saving, boost, floors};
     uint32_t want = gGovernor.next(look);
@@ -230,7 +282,7 @@ void baldur_memory_start(void)
     gLayout = qcom_rsc_layout(version);
     LOG("MC4 %08x unit %u width %u, SH5 %08x unit %u width %u; slot %u of version %08x is %s; the memory runs at %u MHz", gMemory.address, gMemory.unit,
         gMemory.width, gCache.address, gCache.unit, gCache.width, kSlot, version, idle() ? "free" : "BUSY", clockMHz());
-    gCounts = tryCounter();
+    gField = tryCounter();
     if (!known || !idle()) {
         LOG("no requests: %s", known ? "the slot is not free" : "the database does not know the buses");
         if (mode > 1) mode = 1;

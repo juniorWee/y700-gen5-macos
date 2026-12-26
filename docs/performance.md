@@ -630,6 +630,239 @@ measures the idle desktop's power and gives the GPU nothing to do. The rounds of
 The old rule let the battery reach 44.5 °C at 826 MHz (round 85). A GPU that is held at 1050 to 1200 MHz gives off more, so expect the battery to get
 to the new guard in a long row of rounds; how fast is what this test tells.
 
+## The memory path
+
+Item 2 of `docs/plan-performance.md`, built on 26 December and **not yet run on the tablet**. Two things, one word each:
+
+- The bandwidth counter (`baldur-mem`, `package/BaldurPower/BandwidthCounter.h`). It counted right in every start and was refused, because the driver
+  took the register's upper bits for part of the count. At the start 16, 48 and 400 MiB are now read, which shows how wide the count is, and the counter
+  is used as the width allows. `baldur-mem=2` then follows the traffic as well as the cores' clocks. A kernel from 118 on does this with any `baldur-mem`.
+- The system cache (`baldur-llcc`, `package/BaldurPower/BaldurLlcc.h`). Absent or 0: nothing is touched, not even read. 1: its slices are read and logged.
+  2: the processors' slice (5120 KiB), the page tables' (768) and the write cache (512) are switched on. 3: the GPU's (5632) and its page tables' (512)
+  too, and the GPU's traffic carries the slice's number. It is all done about 20 ms after the drivers start, long before the audio DSP, after which a
+  write would end in an SError; more than 5 s after the start nothing is written. A slice stays on until the next start.
+
+### The first round: `baldur-m3-mem118-lab.img`, `baldur-llcc=1`
+
+Kernel 118, the words of the grow380 image with `baldur-mem=2 baldur-llcc=1` (without `iceland-gpu-dcvs-max=18`, which is the default, for the line's length);
+no test programs, reports from 300 s, restart at 900 s. The kernel also has that day's other changes (`BaldurPlatform`: charging a warm battery, why the
+tablet last went off), so a start that fails before the first `BALDUR Memory` line is not necessarily this one's fault. Read in the kernel log:
+
+| Line | Good | Otherwise |
+| --- | --- | --- |
+| `BALDUR Memory: counter: 16 MiB read in .. us: register ........, timer .. of .. ticks, zones ..` and the same for 48 and 400 | the register's low bits are about 0x100, 0x300 and 0x1900 | 0x900 or 0xfff for 400 MiB: the count has 12 bits |
+| `BALDUR Memory: counter: usable, 13 bits or more ..` or `usable, 12 bits ..` | either one; with 12 bits a line `windows of 2 ms: A MB/s in the highest, B MB/s were read` stands before it, A not far above B | `NOT usable`: mode 2 works as before, by the clocks alone. Keep the raw registers, the rule in `BandwidthCounter.h` is wrong then |
+| `BALDUR Memory: 20 s by the work: .. MB/s on average, .. at most` | no longer 0; some hundred to a few thousand on the idle desktop | above 85,000 at most: the width was judged wrongly |
+| `BALDUR Llcc: level 1 at .. ms, the log is on the flash` | there | not there: the word did not arrive |
+| `BALDUR Llcc: version ........, status ........: 4 banks said, 4 used` | 4 used (0 said is accepted) | `0 used`: levels 2 and 3 will write nothing |
+| `BALDUR Llcc: before: slice 1 (processors): status .., off; control .., set up as ..`, five of them, then `before: switches ..` | all five `off`: the cache is unused, as the plan supposes | `ON`: somebody switches it on already, and there is less or nothing to gain |
+| `BALDUR Llcc: only read, nothing written` | there | `.. is refused (64 bits at once)`: see below |
+| `BALDUR Llcc: 90 s later: ..` | the same values as before | different: another driver or processor manages the slices; no `=2` before that is understood |
+
+**Passed:** the counter is usable, the 20 s lines have plausible figures, the slices can be read, and the tablet runs until its restart at 900 s without a
+panic. The counter and the cache pass or fail by themselves: a refused read of the cache says nothing against `baldur-mem=2`.
+
+`is refused (64 bits at once)`: the kernel's guarded read, which survives a refusal, loads 64 bits, and the registers have 32. One more round with
+`baldur-llcc=1 baldur-llcc-bare=1` reads them plainly. If the tablet starts anew in that one, the cache is out of reach: no `baldur-llcc` at all.
+
+### The rounds after it
+
+`baldur-lab=880` in `package/BaldurDesktop/lab.sh` is this test and nothing else: twice in turn, `baldur-membench` in modes 1, 2 and 3 (`memory-1.txt`,
+`memory-2.txt`) and the Safari-sized window of frosted glass, moved by the program and by a finger (`drag-wide-1.txt`, `drag-wide-2.txt`). The first round's image
+has `baldur-lab-apps=0` and runs none of it. The images are not built yet. Make all three in one go, with `local/build.lock` held: the script takes the kernel that was
+built last, and any from 118 on will do, as long as it is the same one in the three:
+
+```bash
+local/scripts/mem118-lab.sh mem118-1 "baldur-lab=880 baldur-pace=1 baldur-gpu-turn=2 baldur-llcc=1" "baldur-lab-apps=0"
+```
+
+and the same with `mem118-2` and `baldur-llcc=2`, `mem118-3` and `baldur-llcc=3`. In this order, one at a time, booted from RAM only, each cool (a quarter of an
+hour in Android before it), and compared only with each other: they have the plug-in of the daily image, not that of rounds 92 to 98.
+
+1. **`=1`, the baseline.** Mode 2 of `baldur-membench` must come near mode 3 with several cores (read: 46.6 against 69.1 GB/s before). That is the counter's
+   gain. If it does not, look at `at most` in the 20 s lines and at the levels asked for beside it: the policy is next, not the counter.
+2. **`=2`, the processors.** First the log: `writing slice N` and `slice N is ON: status .., before .., after .. us` for 1, 18 and 31, then `after:` with the three `ON`.
+   Then `memory-*.txt`: `one access, 4 MiB` and `24 MiB` and the bandwidth, mode by mode against round 1.
+3. **`=3`, the GPU too,** only after 2 has passed. In the log 9 and 11 as well, `iceland-gpu: traffic tagged for the system cache's slice 9: 09249249 02492500`, and
+   65 registers checked where there were 63. Then the pictures a second and the GPU's time for one in `drag-wide-*.txt`, and `memory-*.txt` again: the GPU's
+   share must not have cost the processors theirs.
+
+A step has passed when its slices are `ON`, no value of `baldur-membench` is more than 5 % worse than in the round before in both halves, the glass window makes no
+fewer pictures, and nothing is wrong on the screen (stale blocks would be the cache's: the photographs of the round, and the owner's eyes). It is **worth keeping** when an access
+time or a bandwidth is at least 5 % better in both halves. On another tablet (SM8750, yzddmr6) the GPU wrote 14.3 → 23.1 GB/s and read 43.9 → 48.6, with no gain for blurs,
+scrolling or video: do not expect much of the glass window. Before the word goes into the daily image: a round with the screen off and on again, since it is not
+known whether the slices, and the GPU's tag, survive every sleep.
+
+### When to stop
+
+- **The tablet starts anew within the first seconds: the hypervisor refused a write. Stay at `baldur-llcc=1`.** The kept log ends with `writing slice N`, which is put on the flash
+  before the first write. No second try of the same level, and no higher one. The word is all there is to take back: the image is booted from RAM and the cache
+  forgets everything with the start.
+- `slice N: 0x..... holds .. and not ..: writes have no effect here`: the same answer without a reset. Stay at 1.
+- `slice N gives no answer`: the slice was set up and did not switch on within 100 µs; the rest was left alone. Stay at 1 and keep the log.
+- An SError or a panic later on, a hang of the GPU, or wrong pictures that round 1 did not have: back to the level before.
+
+## The work benchmark (2026-12-26)
+
+`baldur-workbench` (package/BaldurWorkbench, in `/private/var/ngpu/bin`) does what Photoshop or DaVinci Resolve ask of the graphics driver, with nothing but
+what macOS brings, and compares every result with the same work on the processors. The two known faults make no noise: kernels with SIMD groups that
+calculate wrongly, and a GPU that is started again after a dispatch of more than half a second. **It has not run on the tablet yet**; the figures of the
+Mac below come from a smoke test on an M3.
+
+    baldur-workbench                 every test once
+    baldur-workbench --quick         the same with less work; 5 s on the Mac
+    baldur-workbench --steady 20     every test once, then again and again until minute 20, one line a minute
+    --only mps,film   --skip kernel8   --kernel-log FILE
+
+| Test | The work | Compared with | Right when |
+|---|---|---|---|
+| `coreimage` | Eight filters on a generated picture of 24 megapixels: exposure, median, colour matrix, 7 x 7, unsharp mask, colour table, a blur of 24 pixels mixed in towards the bottom | The same chain written in C | At most 1 value in 100,000 is more than 8 of 255 off (the Mac: 3 at the most) |
+| `mps` | 60 times a 9 x 9 convolution over 2048 x 2048 and a 3 x 3 one of 32 channels over 512 x 512, as in a neural network | Both in C, in whole numbers | Every value exact |
+| `lanes` | SIMD groups: sums, prefix sums and shuffles checked by what the lanes say of themselves; a sum written for 32 lanes, as Apple's libraries are; products of 8 x 8 matrices | In C | Every group exact |
+| `faces` | Vision's face detection on the GPU, 40 times, three drawn faces | Vision on the processors | Three faces, boxes sharing 80 % of their area (the Mac: 94) |
+| `film` | 60 pictures in 4K, encoded once at the start; then decoded, halved by the GPU, encoded again | The software decoder, and the halving in C | Every picture exact; the new film 30 dB or better |
+| `slices` | The work of `kernel3` in 60 pieces of 50 ms | Calculated: a step is x -> a x + c, so any number of them can be known | Every one of 262,144 threads exact |
+| `kernel3`, `kernel8` | One dispatch of about 3 s, one of about 8 s | The same | The same |
+
+`slices` is there for two reasons. It is the control of `kernel3`: the same steps, only shorter pieces, so if it is right and `kernel3` is not, the length is
+the fault. And it is pure arithmetic, so its steps a second follow the GPU's clock.
+
+**Core Image has no software renderer any more.** `kCIContextUseSoftwareRenderer` gives a context on the same GPU (macOS 27.2: `metal 1` in its description),
+and a comparison with it would have been right for ever. That is why the chain is written in C a second time and uses only filters whose arithmetic is known.
+
+**Reading a line.** `mps  431 ms  right  60 times: ... ; GPU 401 ms | 12.7 W, battery 36.5 C | log: GPU 1050 MHz (974 on average) 80.1 C, CPU 96.1 C`:
+the time of the work alone, without making its input and without the check; what was compared; what the GPU says it took; then the machine beside it. Watts
+and the battery's temperature are read by the tool itself (AppleSmartBattery). **The GPU's clock and the temperatures of GPU and CPU are in the kernel's log
+only** (`[iceland-gpu] live`, one every 30 s while the GPU works); lab.sh, which is root, hands the newest line over. So for a short test they are up to 30 s old, and
+`from before this test` says when; for a minute they are good. In a minute's line `GPU speed 87 % of the first round's` is measured by `slices`, needs no log, and is
+the figure to use for the clock under long load.
+
+**What a wrong result looks like.**
+
+| Line | Meaning |
+|---|---|
+| `lanes WRONG 128 lanes; wrong of 4096 groups: as the lanes say 0, written for 32 lanes 4096` | The fault expected today: each operation is right, but Apple's libraries count on 32 lanes. MPS, Core ML and Vision can go wrong from it |
+| `lanes` with `as the lanes say` above 0 | Worse: the operations themselves are wrong |
+| `kernel3 WRONG ... the GPU reports an error`, or `N of 262144 threads wrong, N of them never ran`, with `GPU hangs so far` one higher | The driver took the long dispatch for a hang and started the GPU again |
+| `coreimage WRONG at most 255 of 255 apart` | Tiles missing or misplaced. A `WRONG` with 9 to 12 of 255 would be rounding: then the limit is what has to be looked at |
+| `the process was ended by signal`, `no end within N s` | The plug-in ended the program, or the GPU never answered. The rest goes on in a new process |
+| `left out from now on` | A long kernel failed once, another test ended its process three times. The driver gives the GPU up after 32 restarts in one start, and the desktop with it, so nothing that restarts it is repeated |
+
+**In the lab.** `baldur-lab-work=<minutes>` runs `--steady <minutes>` 120 s after macOS's start (the video decoder is there by then) instead of everything else a
+test does. Reports: `work.txt`; `work-so-far-5.txt`, `-10`, `-15` ... in case macOS ends first; `work-kernel.txt` (clock, cap, restarts, the new hang rule's lines, CPU load);
+`work-plug-in.txt.gz` (what the graphics driver said). The load ends by itself when the battery reaches 45 °C. The other reports wait until the benchmark is over: one at
+a time can be written. `baldur-lab-collect` counts back from the restart: `baldur-lab=1500 baldur-lab-collect=100` asks for them at second 1400, some
+15 s after the benchmark's latest end. So for N minutes `baldur-lab` has to be 60 N + 300 or more; otherwise the restart cuts something off.
+
+**The first round: `images/baldur-m3-workbench-lab.img`** (kernel 117, the plug-in series in use, the old heat rule). Start it cool, under 35 °C of battery. It is image A
+of `plan-performance.md`, item 3: the base the others are compared with.
+
+- The *round* counts when `work.txt` has the eight lines, 18 minutes or more, and a `verdict`. Without them the tool has to be repaired first.
+- The *driver* passes with `verdict: 8 of 8 tests right`, `wrong 0` in every minute and no `GpuRecover: hang` in `work-kernel.txt`. Every `WRONG` is a failure, also a
+  known one.
+- Expected to fail today: `lanes` (written for 32 lanes), `kernel3` and `kernel8`. That is no reason to stop; images B and D are there to mend it.
+- Not expected: `slices`, `film`, `coreimage`, `mps` or `faces` wrong. Then look at that before any other image is tried, since the timings of a program that calculates
+  wrongly say nothing.
+- To write down: the eight times, and from minutes 15 to 20 the GPU speed, the clock, the watts and the battery's temperature. The speed there is what an export gets.
+
+Tests on the Mac: `scripts/run-host-tests.sh work_math`; built with `-DWORK_SPOILER` the tool falsifies one result (`BALDUR_WORK_SPOIL=<test>`), and all eight checks saw it.
+
+## Images B, C and D (built 26 December, not run)
+
+Lab images for item 3 of `plan-performance.md`, each one change further than the last. Everything here comes from the sources, from host tests and from the
+build; **no round has been run with any of them.**
+
+| Image | Metal plug-in | Kernel word | What is new |
+|---|---|---|---|
+| `images/baldur-m3-pluginA-lab.img` | The series in use (`work/nm-pool`), tag `6000dd666e98` | none | Nothing: the base on the same kernel |
+| `images/baldur-m3-pluginB-lab.img` | `patches/nm212b`: mzakamin-hub's `test/a840-driver3` at `9c4cf0e` (0001 to 0214) and our 0002 to 0007, tag `3a387b02da1a` | none | 32 lanes a SIMD group; 0213 and 0214 |
+| `images/baldur-m3-pluginC-lab.img` | `patches/nm212c`: B and yzddmr6's Mesa patch 0022 (`511603d`), tag `96a72686237c` | none | The shader compiler saves registers before the first texture fetch |
+| `images/baldur-m3-pluginD-lab.img` | C's | `baldur-gpuhang-mode=2` | The hang rule below |
+
+The tag is the shader cache's key. It differs between the images, and was found in each image's own plug-in, so no program compiled by one is used by another.
+
+All of them run on kernel 119: kernel 118 (memory path, charging, the restart log) and the hang rule. Without its word the rule is the old one and prints nothing.
+**Compare B with `pluginA`, not with `workbench-lab`:** that one has kernel 117, whose memory clock does not follow the traffic.
+The words are `workbench-lab`'s (so the old heat rule), with `baldur-lab=900 baldur-lab-collect=100 baldur-lab-work=10`: the benchmark runs from 120 s for 10 minutes, the reports
+begin at 800 s, the restart comes at 900 s. Two differences, the same in all: a picture of the panel every 10 s (`baldur-shots=10`, every 60 s after 420 s), and no
+monitor sound, because the line must stay under 1023 characters. The script is `local/scripts/plugin-lab.sh A|B|C|D`, with `local/build.lock` held.
+
+### What patch 0022 does, compiled on the Mac
+
+The compilers of B and C were built for the Mac too and given the same shaders for the Adreno 840. That shows the code they make, not its speed. Apple's libraries are this
+Mac's (macOS 27.2), each program with its constants as they are by default; both compilers refuse the same ones.
+
+| Shader | B | C |
+|---|---|---|
+| Blur, 81 samples, four forms | no spilling | the same code size |
+| Blur, 121 samples, four forms | no spilling | the same, or 4 instructions less |
+| Blur, 243 samples, as compute, two forms | 3008 and 3488 instructions, 512 and 1024 bytes spilled | 2464 and 2419, nothing spilled |
+| Blur, 243 samples, as fragment, two forms | 2528 and 2448 instructions, 512 bytes spilled | 2704 and 2610, nothing spilled |
+| Metal Performance Shaders' image library, 1525 programs | 45 spill, 718,212 instructions | 46 spill, 721,040; 40 programs differ, 23 of them longer |
+| Core Image, SkyLight and RenderBox, 97 programs | nothing spills | 1 program differs |
+
+So the patch does what it says for one long blur, and **next to nothing for macOS's own shaders**: WindowServer's glass will not change. One of Apple's gets clearly worse,
+the 9 x 9 convolution `k9x9RGBA2X6Yh`: 2912 to 5504 instructions, and 1024 bytes spilled where there were none. Half of the benchmark's `mps` test is a 9 x 9 convolution, but which of
+Apple's variants it takes on this GPU is not known. `mps` slower in C than in B points there.
+
+### The hang rule (`baldur-gpuhang-mode=2`)
+
+`work/drivers/gpuhang/patches/0001`, after counhopig's `ffa618c` for the Adreno 830, written anew for this driver.
+
+- **The rule.** Every 500 ms, as before, the driver looks at the job the GPU is on. While bit 22 of `RBBM_STATUS` says that something behind the command
+  processor works, the job gets 10 s. When nothing works at two looks in a row, it is a hang after about 0.5 s.
+- **What is thrown away.** The job that hung and the other queued jobs of the same program; they are answered with an error. WindowServer's jobs, the
+  kernel's and every other program's run again, as before. The limits of the restarts are unchanged (one a second, 5 a minute, 32 a start).
+- **Dropped work is not reported as done.** The plug-in takes a job for finished when the shared status page has passed its number. For 60 s after a drop
+  the page tells it to ask the kernel instead, and the kernel answers "aborted".
+- **Two waits had to follow.** The first aid of a wait that times out (it stops the GPU's memory bus after 200 ms without progress) leaves a GPU alone that
+  works. And a program that ends while another one's long job runs waits up to 12 s in pieces of 0.5 s; with the old 2 s it would have given up and kept
+  its memory until the next start.
+- **Different from counhopig's.** The 0.5 s count from the first look that saw nothing at work, because we look every 500 ms and they every 250; a program
+  is not locked out after three hangs; WindowServer and the kernel never lose queued jobs.
+- **The bit.** Mesa's register file has it at the same place in its separate A8XX description (`GPU_BUSY_IGN_AHB_CP`). It has not been seen on our chip:
+  D's first round is that measurement.
+- **Tested.** On this Mac only, with the driver's real submit code and pretended registers: an 8 s job lives, a job that works longer than 10 s and one that stands
+  still are caught, the right jobs are dropped, and without the word everything is as today. `python3 work/drivers/gpuhang/tests/run-host-tests.py`. The
+  closing program's longer wait is compiled but has no test.
+
+**What it does not solve.** The GPU has one ring, so an 8 s job still freezes the picture for 8 s; it only no longer kills it. A job of many passes that
+never ends is stopped after about 11.5 s, not 10. The plug-in itself waits 30 s for a job (`NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS`), which is enough.
+
+### What the first round must show
+
+Each round starts cool, after a quarter of an hour of rest in Android: A, B, C, D, then `Dh`.
+
+1. **The benchmark's correctness** (`work.txt`; "The work benchmark" says how to read it). A: `lanes`, `kernel3` and `kernel8` are expected to fail. B and C: everything
+   but `kernel3` and `kernel8` right, `lanes` above all, with `written for 32 lanes 0`. D: `verdict: 8 of 8 tests right`.
+2. **The kernel log's `hang` lines** (`work-kernel.txt`: `GpuRecover: hang #` and, in D, `BALDUR GpuHang:`).
+
+   | Line in D | Reading |
+   |---|---|
+   | `rule 2: 10 s while the GPU works, …` | The word has arrived. Without it the round says nothing |
+   | `fence N finished after more than M ms, X of Y looks saw it work (status 0x…); the old rule would have restarted the GPU` | A job the old rule kills has lived. For `kernel8` X must be all or nearly all of Y: that proves the bit |
+   | `fence N hangs: nothing works any more, …` during `kernel3` or `kernel8`, X = 0 | The bit does not stand on this chip while a shader runs: the rule is wrong for it |
+   | `fence N hangs: it has worked too long, …` | More than 10 s. For `kernel8` look at the GPU's clock first: its length is measured just before, and a clock that then falls by a fifth makes 10 s of 8 |
+   | `fence N thrown away, and K more of the same program` | Follows each hang; the program gets an error |
+
+3. **Round 60's green area** (`corner-block.md`): a dark green area with stairs along its side at the left edge, a third of the way down. Look through all pictures
+   of the panel. That one stood for 66 ms while the lock screen came up: a picture every 10 s finds a fault that stays, not such a one. So before B or C
+   goes into daily use it also needs a film of the lock screen, as round 60 had (`baldur-lab=430` without `baldur-lab-apps=0` makes one; then `tools/film.py`).
+4. **The recovery still works.** `images/baldur-m3-pluginDh-lab.img` is D without the benchmark and with `baldur-gpuhang=120`: 120 s after the GPU's start a job waits for
+   ever. The log must have `fence N hangs: nothing works any more` within about 1 s and `hang test verdict: ... PASS`, and the desktop must live on.
+
+### Pass or fail
+
+| Image | Passes when | Fails when |
+|---|---|---|
+| B | Every result but `kernel3` and `kernel8` right; no hang line outside these two; no green area; no crash of WindowServer. A test more than 10 % slower than in A is written down: it is the price of the 32 lanes, for the owner to weigh | One wrong result, or a fault in a picture |
+| C | As B, with `coreimage`, `mps` and `faces` no more than 5 % slower than in B | One wrong result that B does not have, or `mps` clearly slower: then D is built on B |
+| D | All right, `kernel3` and `kernel8` too, no `hang #` line at all, at least one `the old rule would have restarted` line; the deliberate hang recovered | A hang line during a job that works, a job reported right with a wrong result, or a desktop that does not come back |
+
+One round each is a first look: a difference of a few per cent needs a second round of both. If D fails by the bit alone, B and C stand on their own: leave the
+word out. If B fails, C and D are not run. Photoshop and Resolve by the owner come after D has passed, with the kernel log read for
+`hang` afterwards.
+
 ## Open and next
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer

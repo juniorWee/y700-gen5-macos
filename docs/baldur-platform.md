@@ -62,8 +62,8 @@ and the adapter. If the SOCCP falls silent, macOS keeps the last readings.
 On the lab's 5 V 3 A supply the difference cannot show, about 3 A is all it can give the battery; on a strong USB-PD charger it can.
 `work/drivers/charge-heat/0001-charge-current-of-a-warm-battery.patch` closes the gap: `baldur-charge-heat=2` lowers the current by the battery's
 temperature to the lower of Android's two sets, and to Android's smallest step (0.5 A) from 41 °C on, where nothing is known; `=1` only reads and logs
-what the SOCCP allows (properties 10 and 11). It never stops charging and never sends more than Android's first step. Host tests pass; it is **not
-applied, not built and not run on the tablet**. Not known until then: whether this firmware takes up charging again by itself after a time at 0.5 A
+what the SOCCP allows (properties 10 and 11). It never stops charging and never sends more than Android's first step. Host tests pass; it is
+in `src/` since 2026-12-26, but **in no kernel yet and not run on the tablet**. Not known until then: whether this firmware takes up charging again by itself after a time at 0.5 A
 (under Linux it does not *start* at 0.1 A).
 
 Not covered: no shut-down of our own at an empty battery (the driver sets `AtCriticalLevel` at 2 %, what macOS makes of it is not known); charging

@@ -82,6 +82,7 @@ volatile uint64_t native_adreno_fence_phys = 0;
 }
 
 #include "IcelandA840HwInit.h"
+#include "../BaldurPower/BaldurLlcc.h"
 #include "NativeAdrenoGmuContext.h"
 #include "NativeAdrenoGpuContext.h"
 #include "NativeAdrenoCpInit.h"
@@ -102,6 +103,7 @@ extern "C" void native_adreno_set_restart(NativeAdrenoRestart restart, void *coo
 extern "C" {extern void (*native_adreno_board_wake)(void);}
 extern "C" void baldur_gpu_free_start(void);                  // GpuFree.cpp
 extern "C" void baldur_gpu_calls_start(void);                 // GpuCalls.cpp
+extern "C" uint32_t baldur_llcc_gpu_slice(void);              // BaldurPower/BaldurLlcc.cpp: 0 unless baldur-llcc=3 switched it on
 extern "C" uint32_t native_adreno_publish_stats(uint32_t *closed);
 extern "C" {
 struct NativeAdrenoMetalDiag {
@@ -679,6 +681,12 @@ void mode7() {
     gpuWr(A840_SP_NC_MODE_CNTL, A840_UBWC_SP_NC_MODE_CNTL);
     gpuWr(A840_TPL1_NC_MODE_CNTL, A840_UBWC_TPL1_NC_MODE_CNTL);
     gpuWr(A840_UCHE_CLIENT_PF, (1u << 7) | 0x1);
+    // baldur: the GPU's slice of the system cache is on, so its traffic carries the slice's number (Linux's a8xx_llc_activate, in that order).
+    const uint32_t slice = baldur_llcc_gpu_slice();
+    if (slice) {
+        gpuWr(A840_GBIF_SCACHE_CNTL1, baldur_llcc::gpuTag1(slice));
+        gpuWr(A840_GBIF_SCACHE_CNTL0, baldur_llcc::gpuTag0(slice));
+    }
     for (unsigned pipe = A840_PIPE_NONE; pipe <= A840_PIPE_DDE_BV; ++pipe) {
         if (pipe == A840_PIPE_LPAC) continue;
         aperture(pipe);
@@ -723,6 +731,11 @@ void mode7() {
     check(A840_PIPE_NONE, A840_UCHE_TRAP_BASE + 1, uint32_t(kUcheTrapBase >> 32));
     check(A840_PIPE_NONE, A840_SP_NC_MODE_CNTL, A840_UBWC_SP_NC_MODE_CNTL);
     check(A840_PIPE_NONE, A840_TPL1_NC_MODE_CNTL, A840_UBWC_TPL1_NC_MODE_CNTL);
+    if (slice) {
+        check(A840_PIPE_NONE, A840_GBIF_SCACHE_CNTL1, baldur_llcc::gpuTag1(slice));
+        check(A840_PIPE_NONE, A840_GBIF_SCACHE_CNTL0, baldur_llcc::gpuTag0(slice));
+        IOLog("iceland-gpu: traffic tagged for the system cache's slice %u: %08x %08x\n", slice, gpuRd(A840_GBIF_SCACHE_CNTL1), gpuRd(A840_GBIF_SCACHE_CNTL0));
+    }
     check(A840_PIPE_BR, A840_GRAS_NC_MODE_CNTL, A840_UBWC_GRAS_NC_MODE_CNTL);
     check(A840_PIPE_BR, A840_RB_CCU_NC_MODE_CNTL, A840_UBWC_RB_CCU_NC_MODE_CNTL);
     check(A840_PIPE_BR, A840_RB_CMP_NC_MODE_CNTL, A840_UBWC_RB_CMP_NC_MODE_CNTL);
