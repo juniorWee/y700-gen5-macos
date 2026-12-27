@@ -1665,8 +1665,8 @@ the owner's mouse. The word waits outside the day image until then.
 `bt124b-lab` is built for that: the same words with the glass pass's round (`baldur-lab=480`), which writes `dmesg.txt` at 172 s, when the ring still holds the
 start; it runs in the sixth night queue of 28 December, repacked from kernel 126's package.
 
-**Round 142 (28 December, 03:02): the corrections are on.** `bt124b-lab`, 482 s, no panic. The glass pass's round did not run (its words lack `baldur-pace=1`, so `glass_pass`
-returned at once) and no `dmesg.txt` was written, but with so little written the ring of 1 MiB still began at 43.5 s at the end, and holds `[44.476946] BALDUR Bluetooth:
+**Round 142 (28 December, 03:02): the corrections are on.** `bt124b-lab`, 482 s, no panic. The glass pass's round did not run (the image kept `baldur-lab-apps=0`, with which
+the kernel says mode 0 and the lab runs no test; `pass45-lab.sh` takes the word out for that reason) and no `dmesg.txt` was written, but with so little written the ring of 1 MiB still began at 43.5 s at the end, and holds `[44.476946] BALDUR Bluetooth:
 baldur-bt-fix=1: the corrections of the HCI shim are on`, then `level 2, route any, NVM by board id, with the HCI shim (stock bluetoothd), LE intervals shortened`. `bluetooth.txt`
 as in round 125: the driver up with the same firmware, the control's state On, no device connected. So the word reaches the kernel and the corrections are in force without harm;
 what they do for a mouse after a sleep needs the owner (above). Then `baldur-bt-fix=1` goes into the next everyday image.
