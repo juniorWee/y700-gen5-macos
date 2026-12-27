@@ -1614,7 +1614,13 @@ the owner's mouse. The word waits outside the day image until then.
 `bt124b-lab` is built for that: the same words with the glass pass's round (`baldur-lab=480`), which writes `dmesg.txt` at 172 s, when the ring still holds the
 start; it runs in the sixth night queue of 28 December, repacked from kernel 126's package.
 
-## The everyday image day107 (28 December, built, not run)
+**Round 142 (28 December, 03:02): the corrections are on.** `bt124b-lab`, 482 s, no panic. The glass pass's round did not run (its words lack `baldur-pace=1`, so `glass_pass`
+returned at once) and no `dmesg.txt` was written, but with so little written the ring of 1 MiB still began at 43.5 s at the end, and holds `[44.476946] BALDUR Bluetooth:
+baldur-bt-fix=1: the corrections of the HCI shim are on`, then `level 2, route any, NVM by board id, with the HCI shim (stock bluetoothd), LE intervals shortened`. `bluetooth.txt`
+as in round 125: the driver up with the same firmware, the control's state On, no device connected. So the word reaches the kernel and the corrections are in force without harm;
+what they do for a mouse after a sleep needs the owner (above). Then `baldur-bt-fix=1` goes into the next everyday image.
+
+## The everyday image day107 (28 December, built; its check round ran once)
 
 Built by `local/scripts/d107.sh` from kernel 126's package and the plug-in `work/nmday` (the series in use with nmhdr 0008 and nmshader 0009, round 120):
 `images/baldur-m3-day107.img`, 72.2 MB. Its words against day106: on the first boot line, which the kernel reads and which had room (992 of 1023 characters),
@@ -1625,6 +1631,13 @@ yet) in place of `iceland-gpu-dcvs-max=18`, the default; the torch stays, `baldu
 no test, collects the reports and restarts after 600 s. It passes when the kernel log shows the first line's three words in force (the checks line, `GpuHang`
 with mode 2, `Video: start: … fix=1`), `Lift:` saying the picture is not lifted until the user chooses, no panic, and the reports say what day106's say. Then
 day107 is the everyday image and the candidate for `boot_b`'s twin.
+
+**Round 141 (28 December, 02:50): what the ring shows passes; the first line's proof is still owed.** `day107-check-lab`, 602 s, the restart the lab's, no panic;
+`BALDUR Video: start: baldur-video=2 fix=1`; `BALDUR Memory: 20 s by the work` every 20 s (the memory clock by the work, as in day106); the 14 pictures show the desktop as
+it should be and the picture not lifted; the seven reports of a day check. But the ring of 1 MiB begins at 50.4 s by the end, and the checks line (44 s), the hang rule's
+`GpuHang: rule 2` line and the `Lift: .. ready` line (50.0 s in round 140) fell before it. The words stand on the first line (`check-image`), and each was proven in its own
+round on this kernel (rounds 123, 124 and 129), but this round has not shown them in force. `lab.sh` now copies the kernel's log at 30 s in every mode (`dmesg-early.txt`);
+`day107-check-lab` is rebuilt on that package and runs again in the ninth night queue. day107 itself is unchanged: an everyday image carries no lab script.
 
 ## Open and next
 

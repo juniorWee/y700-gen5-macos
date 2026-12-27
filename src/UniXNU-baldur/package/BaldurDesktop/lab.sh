@@ -284,6 +284,7 @@ lifted_keyboard() {
         $osk --lift on
         $as_user open -a TextEdit $text
         for i in $(seq 1 30); do [ "$($as_user $tool --characters TextEdit 2>/dev/null)" != "TextEdit does not run" ] && break; sleep 2; done   # its first start compiles shaders
+        pgrep -l -x TextEdit || echo 'no TextEdit process'                  # round 140: not found by its name; the tablet's macOS is in Chinese, and the tool now looks at the bundle too
         sleep 3
         $as_user $tool --fill TextEdit
         sleep 2
@@ -684,6 +685,9 @@ while read -r word value <&3; do
     mode)
         lab=$value
         started=$(date +%s)
+        # The kernel's first lines (its checks, the hang rule, the lift, the cache, the memory test) at 30 s, while the ring of 1 MiB still has them:
+        # by the end of a round of ten minutes it begins at 48 to 50 s and they are gone (rounds 130 and 141). In every mode, before any benchmark.
+        { sleep 30; report dmesg-early.txt 15 "dmesg | cut -c1-500"; } 3<&- &
         if [ "$work" -gt 0 ]; then
             workbench 3<&- &
             bench=$!

@@ -216,10 +216,20 @@ static int page(const char *name)
     return !pressed;
 }
 
+// The program by the name the lab gives: the name macOS shows (which is localized: TextEdit is 文本编辑 on a Chinese system, round 140), the bundle's own
+// name (TextEdit.app) or its identifier (com.apple.TextEdit, or its last part).
+static bool named(NSRunningApplication *app, const char *name)
+{
+    NSString *want = @(name);
+    if ([app.localizedName isEqualToString:want]) return true;
+    if ([app.bundleURL.lastPathComponent.stringByDeletingPathExtension isEqualToString:want]) return true;
+    return [app.bundleIdentifier isEqualToString:want] || [app.bundleIdentifier.pathExtension isEqualToString:want];
+}
+
 static int fill(const char *name)
 {
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-        if (![app.localizedName isEqualToString:@(name)]) continue;
+        if (!named(app, name)) continue;
         AXUIElementRef e = AXUIElementCreateApplication(app.processIdentifier);
         id window = attribute(e, kAXFocusedWindowAttribute);
         const NSRect all = NSScreen.screens.firstObject.frame, room = NSScreen.screens.firstObject.visibleFrame;
@@ -239,7 +249,7 @@ static int fill(const char *name)
 static int characters(const char *name)
 {
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-        if (![app.localizedName isEqualToString:@(name)]) continue;
+        if (!named(app, name)) continue;
         AXUIElementRef e = AXUIElementCreateApplication(app.processIdentifier);
         id focus = attribute(e, kAXFocusedUIElementAttribute), value = focus ? attribute((__bridge AXUIElementRef)focus, kAXValueAttribute) : nil;
         id range = focus ? attribute((__bridge AXUIElementRef)focus, kAXSelectedTextRangeAttribute) : nil;

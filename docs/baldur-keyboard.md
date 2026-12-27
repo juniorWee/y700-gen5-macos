@@ -127,6 +127,13 @@ picture. The film of the same round shows macOS's own picture. The choice made f
 under the finger) and went a second later when the focus moved to a window, and the kernel never printed a `rows up` line. The test has to open TextEdit the way the video round
 opens Safari, and wait for its window, before the round can say anything about the lift. Until it does, the day image carries `baldur-osk-lift=0`.
 
+**Round 140 (28 December, 02:38): no result again; the tool did not know the program by its name.** `osk-lift-lab` on the package of 28 December (the page the user's own, a wait
+of up to 60 s for TextEdit), 622 s, no panic, the kernel's `Lift: .. ready` line as before. Every line of `lift.txt` says `TextEdit does not run` once more, the wait ran its whole
+60 s, and the taps fell on a Finder window (`tap 1: AXGroup .. -> keep`, no `rows up` line); the panel's picture at 183 s shows Finder's window in front and no TextEdit.
+`baldur-screens --characters` and `--fill` looked for the program by its `localizedName`, and the tablet's macOS is in Chinese, where TextEdit is 文本编辑: a running TextEdit
+would not have been found either. The tool now takes the bundle's own name (`TextEdit.app`) and its identifier as well, and the test prints whether a TextEdit process exists after
+the wait, so that the next round says which it was: a program not found, or an `open` that opened nothing. It runs in the ninth night queue.
+
 ## Files
 
 `package/BaldurGopDisplay`: `PanelLiftMessage.h` (what the two sides say to each other), `PanelLift.h` (geometry, clock, bands, fingers; no kernel headers,
