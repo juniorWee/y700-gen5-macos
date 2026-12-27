@@ -983,6 +983,82 @@ For comparison, Apple's encoder on this Mac with the same films: 54.0 dB on aver
 - **A restart in the first minutes, before any test:** olivezane saw one once with this kind of plug-in. Start the same image again. If it comes back,
   `PLUGIN=0 local/scripts/video121-lab.sh` builds the same image without the plug-in.
 
+## More memory (27 December, not run)
+
+Item 9 of `plan-performance.md`: 892 MiB of RAM lie below macOS's window (0x8c0000000), in two runs that Android's boot loader lists as memory. Boot argument
+`baldur-more-memory`: 0 or absent nothing at all, today's map; `1` only tests the pages; `2` tests, then gives macOS the run at 0x8b0000000; `3` tests, then gives it both.
+Kernel patch `0135-baldur-more-memory.patch`, driver `package/BaldurPower/BaldurMorePages.cpp`, both also in `work/drivers/more-memory/patches/`. **Nothing has run on the tablet.**
+
+### Who owns what there
+
+From the device tree that the boot loader hands to Linux (`/memory` and `/reserved-memory`), checked against the maps other ports of this chip use:
+
+| Addresses | Size | Owner |
+|---|---|---|
+| 0x880000000 to 0x886000000 | 96 MiB | **`lcp_dare_region`**, the only fixed reservation above 4 GB. Its user is a `qcom,mem-prot-pool`: memory the hypervisor lends to protected owners |
+| 0x886000000 to 0x8af6fd000 | 663 MiB | nobody named; the rest of the run that begins with the row above |
+| 0x8af6fd000 to 0x8b0000000 | 9 MiB | the boot loader: not listed as RAM, no reason given |
+| **0x8b0000000 to 0x8b8500000** | **133 MiB** | **nobody: the only run that is taken** |
+| 0x8b8500000 to 0x8c0000000 | 123 MiB | the boot loader: not listed as RAM, no reason given |
+| from 0x8c0000000 | 12.98 GiB | macOS |
+
+- **The 759 MiB run at 0x880000000 is out**, because its first 96 MiB have an owner and a run is taken whole or not at all. Linux may use that reservation for its own movable pages as long as
+  nothing is lent (`reusable`), so it reads as plain memory most of the time; that is what makes it dangerous. Two other sources agree: the UEFI kit of MiaM1ku for this tablet
+  reserves the same 96 MiB and hands out no RAM below 0x8c0000000, and buhuisi's port calls the run not usable. So **`=3` does the same as `=2` today**, and says so in the log.
+  The 663 MiB behind the reservation could be a run of their own: zhangxucheng018's port of the same chip uses them. That is a decision for later, and one more row in `baldur_more_memory.h`.
+- Everything else the firmware keeps lies below 4 GB: the hypervisor (0x80000000 and its heap at 0x80e00000), the modem (0x8aa00000, 0x84a00000, 0x89f00000), the GPU's microcode (0x9959a000),
+  the video core (0x9a600000), the DSPs, TrustZone (0xd8000000), the two guest systems (0xf3800000, 0xf7c00000) and the splash picture (0xfc800000).
+- Our own UEFI knows none of the reservations above 4 GB: it takes that bank from the table of RAM partitions the firmware leaves. Its map can call the 96 MiB and perhaps the gaps
+  free. So the owners stand in a table of their own in the kernel, and the firmware's map can only take a run away, never add one.
+- The gaps differ from tablet to tablet (another tablet of this chip has only 100 MiB at 0x8b0000000). At every start the loader therefore writes down what the firmware's map
+  calls free, and a run counts only if all of it is in there. The loader does that only for an image with `owned_memory_outside_ranges` in `board.toml`; `mem123-lab.sh` adds the line for its own
+  image and takes it out again. Without it the word tests nothing and says so.
+
+### What the test does
+
+About 10 to 60 s after the start, once the log reaches the flash: a load in each page; a pattern made from each word's own address into all of it; one changed word that has to be noticed; back
+again, from DRAM and not from the caches; how long a load takes; one atomic instruction in each page. The last two are UniXNU-iceland's lesson: the hypervisor can map a page
+uncached behind the kernel's back, where loads and stores work and the first atomic instruction ends macOS without a panic. The pattern is read again after 60 s and a last time
+30 s before the lab collects its reports. A refused load or store does not stop macOS, and the run is left alone. A write that the memory controller itself refuses would.
+
+### The first round: `baldur-m3-mem123-lab.img`, `baldur-more-memory=1`
+
+Kernel 123, `grow-check`'s words with `baldur-lab=900 baldur-lab-collect=100 baldur-more-memory=1 baldur-video-plugin=0`, without `iceland-gpu-dcvs-max=18` (its default) and `baldur-dp-audio=1` (the
+monitor's sound), 1016 characters. Booted from RAM only. No test programs, reports from 800 s, restart at 900 s. macOS gets **no** page. In the kernel log (`dmesg.txt.gz`), all
+with `BALDUR MoreMemory:` in front:
+
+| Line | Good | Otherwise |
+|---|---|---|
+| `level 1 at .. ms, the log is on the flash` | there | not there: the word did not arrive, or the kernel is older than 123 |
+| `the firmware's map: free from .. to ..` | one line, or several that touch, over 0x8b0000000 to 0x8b8500000 | no such line, but the next two rows: keep the lines, they say what this tablet's firmware keeps |
+| `run 1, 759 MiB at 0x880000000: left alone, .. belongs to lcp_dare_region ..` | there, in every round | anything else: stop, the table is wrong |
+| `run 2, 133 MiB at 0x8b0000000: no other owner, and free in the firmware's map` | there | `left alone, ..` with the reason: no test, no risk, and no `=2` |
+| `0x8b0000000: a changed word is noticed` | there | `NOT noticed`: the test proves nothing |
+| `0x8b0000000, read at once: 34048 of 34048 pages looked at, 0 differ` | 0 | wrong from the start: an alias, or no memory. `it belongs to ..` names the other address |
+| `.., read after 60 s: .., 0 differ` and `.., read before the reports: .., 0 differ` | 0 in both | right at once and wrong later: somebody else writes there. The run is out for good |
+| **`tested 133 MiB at 0x8b0000000: ok`** | **twice**, after 60 s and before the reports | `Y pages differ`, `writing is refused`, `.. are not cached memory`: failed |
+
+If the tablet restarts by itself, the last line on the flash is the answer: every step that could do that begins with `next: ..`. That counts as a failed round too.
+
+### From `=1` to `=2` to `=3`
+
+1. **`=1`, three clean rounds first.** Three separate starts, `ok` twice in each, no panic, no restart before 900 s. One of them with a real load (a film, the camera, the monitor), because an
+   owner that writes only when its device works stays unseen on an idle desktop. A single page that differs, once, ends item 9 for this run. The rounds do not add up across kernels
+   that change this test.
+2. **`=2`, a lab round with a large document.** `local/scripts/mem123-lab.sh mem123b "baldur-lab=900 baldur-lab-collect=100 baldur-more-memory=2 baldur-video-plugin=0"`, a RAM boot, somebody at the tablet with a
+   document larger than the free memory. In the log: `macOS has 34048 of 34048 pages at 0x8b0000000 now`; before the reports `macOS uses N of its 34048 pages`, where N has to be well above 0,
+   or the round has tested nothing; `[mem] max=` 133 MiB more than before. Then the ordinary checks: no panic, the document opens again unchanged, the disk's check is clean, and the USB, video, Wi-Fi and
+   sound tests pass, since their drivers now get pages from there. A copy of the document, never the owner's only one.
+3. **`=3` is `=2`** until the first run, or the 663 MiB of it, has been decided on. It then starts at step 1 again.
+4. **Never in the everyday image before a night of use without a panic** in a RAM boot with `=2`. With the word in an everyday image the pages are tested for a minute at every start, and a run that fails is
+   not given.
+
+macOS gets the pages about a minute after the start, so programs that asked for `hw.memsize` earlier keep the old figure, and the limits of wired memory stay as they were. The gain is 1 %: 133 MiB of 12.98 GiB.
+That is little for this risk. It pays only together with the 663 MiB (6 %).
+
+Method: UniXNU-iceland (mzakamin-hub, `iceram_more` and `outside-memtest`); mccding (`ae01ac7`, `55b5bfa`) for the rule that a missing table means no, and for the drivers that need a change of their own (here the USB
+controller's address table, which now ends at the page where the run ends).
+
 ## The 45 % pass, draw by draw
 
 Item 4 of [plan-performance.md](plan-performance.md). Round 88 left one full-screen pass of the glass window at 2.7 to 3.6 ms, 2.9 in the middle: 6 draws
@@ -1070,6 +1146,73 @@ draws that read or blend; `fbf_gmem_eligible` then asks for that sum as well. `g
 one, which is why round 87 sent the opaque window to tiles. A value of its own for the word (`nm-fbf-gmem=2`), off by default. The barriers need a look: the encoder
 writes them before the planner knows the pass, so with the word on a pass that stays in system memory has the light barrier and depends on the drain before each reading
 draw. Round 91 ran like that; its 40 photographs were free of the green block. The rule passes when the glass window gains and the opaque one keeps 2.5 / 2.6 ms and 165 a second.
+
+## Fewer shader compiles
+
+Built 27 December, not run. NativeMetal's PRs 124 and 126 ("no shader is compiled up to 30 times any more") for the plug-in series in use, and a count, so that the
+log says what is compiled at all.
+
+**The fault they mend is not in our series.** NativeMetal from `7b8620c` on compiles a shader, then tries it again in up to 17 places: with fewer loads moved out of
+branches, with none, without its own global addresses. The PRs leave out the tries whose input is the same as the first one's. The plug-in in use stands on `e6fc480`, which has
+none of these passes, nor have our branches on 0212 and 0214 (`nmp3*`, `nm212*`). It compiles a second time in two places only: a shader that spills at double
+thread size, which the A840 does not have, and half floats beside relative registers, which is a correction that both PRs keep. In 2362 shaders of this Mac's macOS neither happened once.
+
+What our series does have is one compile whose result nobody reads: after each vertex shader Mesa makes a second one from it for a binning pass, and this NativeMetal draws
+its binning pass with the shader itself. That is what the port leaves out. The shaders are the same as before.
+
+| Library, compiled for the A840 on the Mac | Shaders, of them vertex | Compiler runs, before → after | Time, before → after |
+|---|---|---|---|
+| RenderBox | 17, 13 | 30 → 17 | 162 → 127 ms |
+| VectorKit (Maps) | 204, 92 | 296 → 204 | 437 → 370 ms |
+| SkyLight | 23, 7 | 30 → 23 | 22 → 19 ms |
+| QuartzCore | 187, 35 | 222 → 187 | 2091 → 2034 ms |
+| SceneKit | 289, 62 | 351 → 289 | 1239 → 1211 ms |
+| MPSImage | 1525, 0 | 1525 → 1525 | the same |
+| All 11 libraries with ready shaders | 2362, 224 | 2586 → 2362 | 27.9 → 27.5 s |
+
+Each time is two passes, in the order before, after, after, before. The cache files of all 2362 shaders are the same to the byte as those of the old compiler built beside it.
+**So expect little:** 15 to 20 % of the compile time in a program that draws with many small vertex shaders, nothing in one that computes, 1 % over everything. The count is the
+more useful half: it shows whether any program compiles a shader twice, which nobody here has looked at.
+
+| What | Where |
+|---|---|
+| Patches | `patches/nmshader` = `patches/nm` + `0009` (the count, the option set) + `mesa/0023` (the option); first in `work/drivers/shader-cache/patches/` |
+| Plug-in | `work/nmshader`, build tag `c390c9c40f02`. Another tag than the series in use, so every program compiles its shaders once more after the change |
+| Test | `cpp/air-to-nir/tests/test_compile_counts.cpp FILE.metallib...` |
+| Off, for one program | `NM_AIR_VS_BINNING=1`: with the second compile, as before |
+
+**Not for a newer series.** NativeMetal under `patches/nm212*` and `patches/nmp3*` does use the binning variant: there `0009` and `mesa/0023` must stay out (the count alone
+may go in). A series that starts from `7b8620c` or later takes a414339491's file as it is; it applies there without a change.
+
+### The image
+
+`images/baldur-m3-shader-lab.img`, kernel 123, by `local/scripts/shader-lab.sh`: image A's words (`plugin-lab.sh A`), and `baldur-video-plugin=0`, since kernels from 121 on show the
+video plug-in otherwise. 1015 characters. It needs no hands: the benchmark from 120 s for 10 minutes, then its short form six times and the reports, by second 885 at the latest; restart at 900 s.
+Start it cool, under 35 °C. Kernel 123 was the newest in the tree and has not run yet either ("More memory" above; its word is absent here): if the tablet does not come up at all, that says nothing about
+the plug-in, and the image is built again on a kernel that has run.
+
+The count line, in the unified log (`subsystem == "org.unixnu.nativemetal"`): `nmv2-shaders at the end: compiled 12 shaders, 340 taken from the cache; 12 compiler runs, 0 shaders
+compiled again, 0 refused, 95 ms` when a program ends, and `nmv2-shaders so far: ...` 10 s after its last compile, because WindowServer never ends and many programs are ended
+by a signal. `compiled again` is the same shader with the same constants a second time in one process. The time is that of the compiler alone.
+
+| Report | What to read |
+|---|---|
+| `work.txt` | The eight times of the first round, and at the end `shaders: compiled N shaders, M taken from the cache ...` of the whole benchmark |
+| `first-starts.txt` | The short form with an empty cache of its own: `before` (with the second vertex compile), `after`, `after`, `before`, then `from-the-cache`; seconds of the program, its count line, its results |
+| `shaders.txt` | The count lines of every program of this start |
+| `shader-crashes.tar.gz` | The crash reports of this start; none may name `nm_v2_shader_counts_at_exit` |
+
+These reports are all there are: with `baldur-lab=900` lab.sh leaves out its common ones (`collect`: `system.txt`, `crashes.tar.gz`, `log.txt.gz`), also after the benchmark. That
+holds for `pluginA-lab` to `pluginD-lab` as well: `work.txt`, `work-kernel.txt` and `work-plug-in.txt.gz` come, no crash report does.
+
+- **The plug-in passes** when `work.txt` has the verdict of `pluginA-lab`'s, all `before` and `after` runs have the same tests right and the same number compiled, `from-the-cache`
+  compiled none, and no crash report names the function above. Then it may take the place of `work/nm-pool`, together with `patches/nmhdr/0008` (the two fit in either order).
+- **The gain** is `after` against `before` in milliseconds of the count line, the mean of two each. The benchmark mostly computes: the same within 3 % is what to expect, and no failure.
+- **The question about 30 compiles** is answered by `compiled again` in `shaders.txt`. All near 0: closed for our series, the rest is the cache's work. A program with more than a tenth of
+  its shaders compiled again: that is the next thing to look at, with its name.
+- **The first round against `pluginA-lab`:** add up the eight times of each. It is a fair comparison only for a first start on both sides: `shader-lab`'s first run ever, and `pluginA-lab` before any
+  other round of the benchmark with the old plug-in (tag `6000dd666e98`, for example `workbench-lab`), since what that one compiled is still on the tablet's disk. Everyday use has filled a part of
+  it already: `shader-lab` says how many it took from the cache, `pluginA-lab` cannot. The kernels differ too, 123 and 119. `before` and `after` in one start have none of these doubts.
 
 ## Open and next
 

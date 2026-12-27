@@ -392,6 +392,33 @@ int main()
         check(!entry || entry & 1u << 11, "a global table entry could answer for other devices");
         check((streamTableEntry(i, second, 2) != 0) == (i == 3 || (i >= 35 && i < 43)), "the second area is not mapped");
     }
+    // baldur-more-memory: exactly the pages given, one to one, and the first table as before for the rest
+    for (int both = 0; both < 2; ++both) {
+        static uint64_t words[kStreamTablePages * kStreamTableWords];
+        const uint64_t at = 0x8c4560000;
+        const MemoryRange runs[] = {{0x8b0000000, 0x8b8500000}, {0x880000000, 0x8af6fd000}};
+        memset(words, 0, sizeof words);
+        for (uint64_t i = 0; i < kStreamTableWords; ++i) words[i] = streamTableEntry(i, owned, 1);
+        StreamTables tables = {words, at, kStreamTablePages, 1};
+        for (int n = 0; n <= both; ++n) check(tables.add(runs[n]), "a run does not fit into the tables");
+        for (uint64_t pa = 0x87ff00000; pa < 0x8c0200000; pa += 4096) {
+            uint64_t entry = words[pa >> 30], span = 1ull << 30;
+            for (int level = 1; level < 3 && (entry & 3) == 3; ++level) {
+                span >>= 9;
+                entry = words[((entry & 0xfffffffff000ull) - at) / 8 + (pa / span) % 512];
+            }
+            const bool mine = pa >= 0x8c0000000 || (pa >= runs[0].begin && pa < runs[0].end) || (both && pa >= runs[1].begin && pa < runs[1].end);
+            check((entry != 0) == mine, "the controller reaches other memory than macOS's, or not all of that");
+            check(!entry || ((entry & 0xfffffffff000ull) == pa / span * span && (entry & 0xffc) == 0xf40), "a table below is not one to one");
+            check(!entry || (entry & 3) == (span == 4096 ? 3 : 1), "a wrong kind of entry");
+        }
+    }
+    {
+        uint64_t few[2 * kStreamTableWords] = {};
+        StreamTables tables = {few, 0x8c4560000, 2, 1};
+        check(!tables.add({0x8b0000000, 0x8b8500000}), "a run without room for its tables is taken");
+        check(!tables.add({0x8b0000000, 0x8b0000800}) && !tables.add({0x8b0000000, 0x8b0000000}), "a run that is not whole pages is taken");
+    }
 
     connectors();
     printf(gFailures ? "%d FAILED\n" : "all passed\n", gFailures);

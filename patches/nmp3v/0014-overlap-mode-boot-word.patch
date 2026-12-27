@@ -1,0 +1,22 @@
+Baldur: boot word nm-fbf-spm=1 for the other overlap mode of framebuffer-fetch passes
+
+NATIVE_METAL_FB_FETCH_SPM=1 (patch 0038: FLUSH_PER_OVERLAP instead of FLUSH_PER_OVERLAP_AND_OVERWRITE in the A840's system-memory
+passes that read their attachments) could be set for a process started from a shell only, not for WindowServer. The word sets it
+at load, as 0008 does for the profiler. nm-fbfetch-drain=0|1|2 needs none: the emitter reads the boot line. Default off.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -4061,6 +4061,13 @@
+     }();
+     return on;
+ }
++// Baldur: 0038's other overlap mode for every process: nm-fbf-spm=1 -> NATIVE_METAL_FB_FETCH_SPM=1 (FLUSH_PER_OVERLAP instead of
++// FLUSH_PER_OVERLAP_AND_OVERWRITE in system-memory passes that read their attachments; the emitter reads that). Default off.
++// Its neighbour nm-fbfetch-drain=0|1|2 needs no bridge: the emitter reads the boot line itself (a840_fb_fetch_drain_mode).
++__attribute__((constructor)) static void nm_v2_fbf_spm_bridge(void) {
++    if (getenv("NATIVE_METAL_FB_FETCH_SPM") == nullptr && nm_v2_boot_word_present("nm-fbf-spm=1"))
++        setenv("NATIVE_METAL_FB_FETCH_SPM", "1", 0);
++}
+ // P3-7 nm-memless (the memory half of rank 10; method of the Turnip lazy-allocation rule and of NativeMetal's transient
+ // attachments, adapted): a Memoryless render target is never loaded or stored (Metal's own rule), so its contents between
+ // passes are undefined. A memoryless texture taken back out of the owned BO pool as TILED_6_3 or linear (the depth and the

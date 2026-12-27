@@ -30,6 +30,7 @@ extern "C" struct vnode *rootvnode;
 extern "C" void baldur_touch_start(void) __attribute__((weak_import));
 extern "C" void baldur_cpufreq_start(void) __attribute__((weak_import));
 extern "C" void baldur_llcc_start(void) __attribute__((weak_import));
+extern "C" void baldur_more_pages_start(void) __attribute__((weak_import));
 extern "C" void baldur_lab_start(void);
 extern "C" void baldur_drivers_start(void);
 extern "C" bool baldur_wifi_ethernet_start(void);
@@ -308,6 +309,9 @@ extern "C" void native_baldur_services_start(void)
     }
 
     baldur_lab_start();
+    if (baldur_more_pages_start) {
+        baldur_more_pages_start();      /* baldur-more-memory; its last reading comes shortly before the lab's reports */
+    }
     if (baldur_cpufreq_start) {
         baldur_cpufreq_start();
     }

@@ -1,0 +1,49 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -35607,7 +35607,7 @@
+     return sDir;
+ }
+ 
+-static NSString *nm_v2_msl_compile_args(MTLCompileOptions *options, NSString **outCacheKeyArgs) {
++static NSString *nm_v2_msl_compile_args(MTLCompileOptions *options, NSString **outCacheKeyArgs, NSString *source = nil) {
+     NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:@"--driver-mode=metal", @"-x", @"metal", nil];
+     const NSUInteger version = (options && options.languageVersion)
+         ? (NSUInteger)options.languageVersion
+@@ -35657,6 +35657,28 @@
+             if (!name || !val) continue;
+             [args addObject:nm_v2_msl_quote_arg([NSString stringWithFormat:@"-D%@=%@", name, val])];
+         }
++    }
++    // baldur: Core Image turns its old kernel language into Metal source at run time and passes compiler arguments of its own along
++    // (MTLCompileOptions.additionalCompilerArguments). That source includes CIKernelMetalLib.h from the framework's Headers folder, where
++    // Apple's compiler service looks by itself. Without both, every such filter was missing, and Photo Booth stopped at its empty list.
++    // From NativeMetal 7b8620c (the same function): this patch goes when the pinned commit has it.
++    NSString *extraArgs = nil;
++    const SEL extraSel = sel_registerName("additionalCompilerArguments");
++    if (options && [options respondsToSelector:extraSel]) {
++        id raw = ((id (*)(id, SEL))objc_msgSend)(options, extraSel);
++        if ([raw isKindOfClass:[NSString class]] && [(NSString *)raw length] > 0) {
++            extraArgs = (NSString *)raw;
++            [args addObject:extraArgs];
++        }
++    }
++    if ((extraArgs && [extraArgs containsString:@"_BUILDING_CORE_IMAGE_LIB_"]) || (source && [source containsString:@"CIKernelMetalLib.h"])) {
++        static BOOL sHasCiHeaders = NO;
++        static dispatch_once_t sCiOnce;
++        dispatch_once(&sCiOnce, ^{
++            sHasCiHeaders = (access("/System/Library/Frameworks/CoreImage.framework/Versions/A/Headers/CIKernelMetalLib.h", R_OK) == 0);
++            if (!sHasCiHeaders) nm_v2_oslog_err("Core Image: CIKernelMetalLib.h cannot be read (%s)", strerror(errno));
++        });
++        if (sHasCiHeaders) [args addObject:@"-I/System/Library/Frameworks/CoreImage.framework/Versions/A/Headers"];
+     }
+     if (outCacheKeyArgs) {
+         *outCacheKeyArgs = [args componentsJoinedByString:@" "];
+@@ -35799,7 +35821,7 @@
+         : nil;
+     if (srcUtf8 && srcUtf8.length > 0) {
+         NSString *cacheKeyArgs = nil;
+-        NSString *compileArgs = nm_v2_msl_compile_args(options, &cacheKeyArgs);
++        NSString *compileArgs = nm_v2_msl_compile_args(options, &cacheKeyArgs, source);
+         uint8_t cacheDigest[CC_SHA256_DIGEST_LENGTH] = {0};
+         BOOL metalNaming = NO;
+         NSString *cachePath = nm_v2_msl_cache_path_and_digest(cacheKeyArgs, srcUtf8, cacheDigest, &metalNaming);

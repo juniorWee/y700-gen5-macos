@@ -156,6 +156,9 @@ def main():
         copy(path, out / 'patches/nm' / path.name)
     for path in (LAB / 'patches/nmp3').glob('*.patch'):   # our patches on the nm-a840-p3 branch (0008 profiler words, 0009 capture wait)
         copy(path, out / 'patches/nmp3' / path.name)
+    for sub in ('nmp3v', 'nmshader', 'nmshader/mesa'):   # the profiler series with per-draw timings (0013, 0014); the fewer-compiles series (0009, mesa 0023)
+        for path in (LAB / 'patches' / sub).glob('*.patch'):
+            copy(path, out / 'patches' / sub / path.name)
     # Written, but in no image: for people who want to go on from there.
     drivers = LAB / 'work/drivers'
     copy(drivers / 'platform/0114-baldur-shutdown.patch', out / 'experiments/kernel/baldur-shutdown.patch')

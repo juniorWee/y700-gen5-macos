@@ -48,7 +48,10 @@ one BaldurPlatform/power_key "$cpp -Ipackage/BaldurPlatform package/BaldurPlatfo
 one BaldurPlatform/pon_log "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/pon_log.cpp"
 one BaldurPlatform/charge_heat "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/charge_heat.cpp"
 one BaldurPlatform/goodbye "$c -std=gnu11 -Ipackage/BaldurQcom package/BaldurPlatform/tests/goodbye.c package/BaldurQcom/QcomGlink.c"
-for t in load_policy memory_policy bandwidth_counter llcc_slices; do one BaldurPower/$t "$cpp -Ipackage/BaldurPower package/BaldurPower/tests/$t.cpp"; done
+for t in load_policy memory_policy bandwidth_counter llcc_slices more_pages; do one BaldurPower/$t "$cpp -Ipackage/BaldurPower package/BaldurPower/tests/$t.cpp"; done
+# baldur-more-memory's ranges and owners: the header that the kernel patch makes
+sed -n '/^+++ b\/osfmk\/arm64\/baldur_more_memory.h/,/^--- /p' patches/xnu-12377/0135-baldur-more-memory.patch | sed -n 's/^+//p' | sed 1d >"$out/baldur_more_memory.h"
+one BaldurPower/more_memory "$c -I$out package/BaldurPower/tests/more_memory.c"
 one BaldurTouch/touch_latch "$cpp package/BaldurTouch/tests/touch_latch.cpp"
 firmware=$(ls "$lab"/local/touch-fw/*.bin 2>/dev/null | head -1)
 if [ -n "$firmware" ]; then

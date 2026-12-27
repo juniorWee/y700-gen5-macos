@@ -209,7 +209,10 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
 - **Change.** The method of UniXNU-iceland (`iceram_more`, `patches/xnu-12377/0014`) and mccding (`ae01ac7`, `55b5bfa`): add the runs behind a word and test every page before macOS gets it. First
   only read and compare a pattern (one start), then hand over the smaller run, then both.
 - **Measured by.** `hw.memsize`, the page test's line, a night of use without a panic; swap figures with a large document.
-- **Expected.** 7 % more memory. It helps when memory is short and otherwise not at all.
+- **Status, 2026-12-27.** Written and tested on the Mac, not run: `baldur-more-memory` in kernel 123, first image `images/baldur-m3-mem123-lab.img` with `=1` (tests, gives nothing). **The 759 MiB run is
+  out:** its first 96 MiB are `lcp_dare_region`, which the hypervisor lends to protected owners. The 133 MiB run has no other owner. So item 9 is 133 MiB for now (1 %), and 796 (6 %) if the 663 MiB
+  behind the reservation are ever taken as a run of their own. Owners, log lines and the rule from `=1` to `=2` to `=3`: `performance.md`, "More memory".
+- **Expected.** 7 % more memory with both runs, 1 % with the smaller alone. It helps when memory is short and otherwise not at all.
 - **Risk.** High: a page that somebody else owns corrupts data, perhaps files. Never on the owner's daily data before the test has passed several times.
 
 ## 10. Less heat made
@@ -239,8 +242,14 @@ upright desktop on the same panel size. It would save the turn (0.95 to 1.2 ms o
 
 ## Small things on the way
 
-- **Fewer shader compiles.** NativeMetal PRs 124 and 126 stop compiling one shader up to 30 times; a414339491-source carries them as separate patches (`8b59b4b`). Shorter first start of a large program.
-- **Services on the small cores.** UniXNU PR 442, `sched-daemon-ecore` in UniXNU-iceland. Try with the 20-minute load.
+- **Fewer shader compiles.** Built, not run: `images/baldur-m3-shader-lab.img`. NativeMetal PRs 124 and 126 stop compiling one shader up to 30 times, but the passes that did so came after the NativeMetal
+  we use; ours compiles each shader once, and each vertex shader twice, which the port ends. Little to gain (15 to 20 % of the compile time at best, 1 % over all); the new count in the log shows whether anything is compiled again.
+- **Services on the small cores.** UniXNU PR 442, `sched-daemon-ecore` in UniXNU-iceland (their `0016-scheduler-ipc-debug.patch`, about 120 lines). Looked at on 27 December, not taken: our kernel does it already.
+  `0008-sm8850-amp-edge-scheduler.patch` gives the ordinary and background work of every group, services and programs alike, to the six cores of the first cluster, nothing changes that later (Apple's
+  controller, which would, does not run here), and a fast core may take such work only while it has none. Their code would do something else here: it moves the ordinary work of
+  every program that is *not* a service to the two fast cores. On UniXNU-iceland it is not even compiled (`CONFIG_SCHED_EDGE` needs `__ARM_AMP__`, which their board leaves out), so their "PASS" says nothing about it.
+  What it would take to go further: first measure how much time services spend on the fast cores (`proc_pid_rusage`, `ri_user_ptime` and `ri_system_ptime` against the whole, under the 20-minute load). Only if that is
+  more than a few per cent: forbid the fast cores to take a service's work (the steal path in `sched_clutch.c`, by `trp_apptype`), about 40 lines behind `baldur-ecore-daemons=1`.
 - **The clock read without a trap.** yzddmr6 issue 364: 170 → 40 ns. No such patch was found in our tree; measure with a small loop first.
 - **Storage completions on their own thread.** chenyuhao0628 `5f07be9`: random reads +36 %. Ours reads 4 KiB in 55 us and 2,050 MB/s in sequence, so late in the list.
 

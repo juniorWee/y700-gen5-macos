@@ -438,6 +438,35 @@ heat() {
 work=$({ sysctl -n kern.bootargs; ioreg -p IODeviceTree -n chosen -r -d 1 -w 0; } 2>/dev/null | sed -n 's/.*baldur-lab-work=\([0-9][0-9]*\).*/\1/p' | head -1)
 work=${work:-0}
 
+# With a Metal plug-in that counts its compiles (patches/nmshader; any other leaves this out): what the first start of a program costs. A short form of
+# the benchmark with an empty shader cache of its own, in turn with the second compile of every vertex shader ("before", NM_AIR_VS_BINNING=1) and without
+# it, then once more from the cache. After the long run, whose first round is a first start, too, and would be none after these. The first of them does
+# not count: the short form has pictures of another size, for which Core Image and macOS's compiler have nothing yet. Up to 25 s each, and none begins
+# later than 55 s after the long run's latest end, because the reports are due. The user's own shader cache is not touched.
+first_starts() {
+    grep -q NM_AIR_VS_BINNING /Library/GPUBundles/NMAdrenoMetal.bundle/Contents/MacOS/NMAdrenoMetal 2>/dev/null || return
+    said=/private/var/tmp/baldur-shaders
+    cache=/private/var/tmp/baldur-shader-cache
+    rm -rf "$cache"
+    : >"$said"
+    for turn in "0 not-counted" "1 before" "0 after" "0 after" "1 before" "0 from-the-cache"; do
+        [ $(($(date +%s) - started)) -lt $((120 + work * 60 + 55)) ] || break
+        [ "${turn#* }" = from-the-cache ] || rm -rf "$cache"
+        limited 25 launchctl asuser "$uid" sudo -H -u "$user" env NM_AIR_VS_BINNING="${turn% *}" NATIVE_METAL_CACHE_DIR="$cache" NATIVE_METAL_LOG_CACHE=1 \
+            /usr/bin/time -p "$tool" --quick --only coreimage,mps,lanes,faces >"$said.out" 2>"$said.err"
+        { echo "${turn#* }: $(sed -n 's/^real  *//p' "$said.err") s"; sed -n 's/.*shaders at the end: /    /p' "$said.err"
+            grep 'ms  \|verdict' "$said.out" | cut -c1-60 | sed 's/^/    /'; } >>"$said"
+    done
+    report first-starts.txt 5 "cat $said"
+    rm -rf "$cache" "$said" "$said.out" "$said.err"
+    # Here and not in collect, which a test with baldur-lab=900 does not reach. What each program compiled and what it took from the cache: 10 s after
+    # its last compile and at its end; and whether one of them crashed.
+    report shader-crashes.tar.gz 20 'boot=$(sysctl -n kern.bootsessionuuid)
+        find /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports -name "*.ips" -exec grep -li "$boot" {} + 2>/dev/null |
+            head -60 | tar czf - -T - 2>/dev/null'
+    report shaders.txt 60 "log show --last boot --style compact --predicate 'subsystem == \"org.unixnu.nativemetal\" && eventMessage BEGINSWITH \"nmv2-shaders\"' | head -1500"
+}
+
 workbench() {
     tool=/private/var/ngpu/bin/baldur-workbench
     desktop_there && console_user && [ -x "$tool" ] || return
@@ -448,7 +477,7 @@ workbench() {
     seen=/private/var/tmp/baldur-work-kernel.txt
     rm -f "$out" "$seen"
     : >"$seen"
-    limited $((work * 60 + 45)) launchctl asuser "$uid" sudo -H -u "$user" "$tool" --steady "$work" --kernel-log "$seen" >"$out" 2>"$out.plug-in" &
+    limited $((work * 60 + 45)) launchctl asuser "$uid" sudo -H -u "$user" env NATIVE_METAL_LOG_CACHE=1 "$tool" --steady "$work" --kernel-log "$seen" >"$out" 2>"$out.plug-in" &
     job=$!
     n=0
     while kill -0 "$job" 2>/dev/null; do
@@ -462,10 +491,11 @@ workbench() {
         [ $((n % 30)) -eq 0 ] && report "work-so-far-$((n / 6)).txt" 5 "cat $out"      # should macOS end before the test does
     done
     wait "$job"
-    report work.txt 10 "cat $out"
+    report work.txt 10 "cat $out; sed -n 's/.*shaders at the end: /shaders: /p' $out.plug-in"
     report work-kernel.txt 20 "dmesg | grep -a 'iceland-gpu\] live L\|iceland-gpu\] cap\|GpuRecover: \|GpuHang: \|thermal: \|BALDUR Load' | cut -c1-600"
     report work-plug-in.txt.gz 20 "{ head -c 200000 $out.plug-in; echo; echo ...; tail -c 1000000 $out.plug-in; } | gzip -1"
     rm -f "$out" "$out.plug-in" "$seen"
+    first_starts
 }
 
 # baldur-lab-video=1: the video hardware (docs/baldur-video.md, "Video for sandboxed programs and the encoder") and nothing else of a test: a film in

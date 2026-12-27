@@ -26,10 +26,10 @@
 #include "BaldurUsbRails.h"
 #include "BaldurUsbSmmu.h"
 
-// osfmk/arm64/arm_vm_init.c: the memory this kernel manages, and the second area some boards have below it (0 to 0 on this tablet)
+// osfmk/arm64/arm_vm_init.c: the memory this kernel manages, and what baldur-more-memory gives it below that (nothing without the word)
 extern "C" {
 extern unsigned long gPhysBase, gPhysSize;
-extern uint64_t arm_vm_outside_base, arm_vm_outside_end;
+extern bool baldur_more_memory_given(unsigned index, uint64_t *base, uint64_t *end);
 }
 
 namespace {
@@ -67,11 +67,18 @@ uint64_t streamTable()              // for the life of the system
     if (!memory) return 0;
     uint64_t *table = static_cast<uint64_t *>(memory->getBytesNoCopy());
     const uint64_t at = memory->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
-    const MemoryRange owned[] = {{gPhysBase, gPhysBase + gPhysSize}, {arm_vm_outside_base, arm_vm_outside_end}};
+    const MemoryRange owned[] = {{gPhysBase, gPhysBase + gPhysSize}};
     if (!table || !at || (at & 0xfff) || at < owned[0].begin || at >= owned[0].end || owned[0].end > 64ull << 30) return 0;
-    for (uint32_t i = 0; i < kStreamTableWords; ++i) table[i] = streamTableEntry(i, owned, 2);
-    usb_log("SMMU: the controller may reach %#llx to %#llx and %#llx to %#llx", owned[0].begin, owned[0].end, owned[1].begin, owned[1].end);
-    for (uint32_t i = 0; i < kStreamTableWords; i += 8) __asm__ volatile("dc cvac, %0" : : "r"(table + i) : "memory");
+    for (uint32_t i = 0; i < kStreamTableWords; ++i) table[i] = streamTableEntry(i, owned, 1);
+    usb_log("SMMU: the controller may reach %#llx to %#llx", owned[0].begin, owned[0].end);
+    StreamTables tables = {table, at, kStreamTablePages, 1};
+    MemoryRange more;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!baldur_more_memory_given(i, &more.begin, &more.end)) continue;
+        if (!tables.add(more)) return 0;
+        usb_log("SMMU: and %#llx to %#llx", more.begin, more.end);
+    }
+    for (uint32_t i = 0; i < kStreamTablePages * kStreamTableWords; i += 8) __asm__ volatile("dc cvac, %0" : : "r"(table + i) : "memory");
     __asm__ volatile("dsb sy" ::: "memory");
     return pa = at;
 }

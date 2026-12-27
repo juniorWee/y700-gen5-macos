@@ -1,0 +1,590 @@
+Subject: [PATCH] arm64: more memory for the TB323FU, tested before macOS gets it
+
+Android's boot loader lists 892 MiB of RAM below macOS's window (0x8c0000000), in two runs. baldur-more-memory=1 only tests their pages, 2 gives
+macOS the run at 0x8b0000000 (133 MiB) after the test, 3 both; without the word nothing changes, also when the loader has left its table of free
+memory. arm64/baldur_more_memory.h holds the runs and their neighbours: a run with another owner in any part of it is left alone as a whole, which
+is the case for the one at 0x880000000 (lcp_dare_region). The test itself is package/BaldurPower/BaldurMorePages.cpp.
+
+arm_vm_init.c judges the runs and gives the free ones addresses in the physical aperture; pmap.c can map such a page without making it the VM's;
+sleh.c and machine_routines.c survive a refused store as they do a refused load; the way to the VM is ml_static_mfree()'s.
+
+Idea and method of the test: UniXNU-iceland (mzakamin-hub), iceram_more and outside-memtest, BSD-2-Clause-Patent.
+
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -7980,23 +7980,18 @@
+ }
+ 
+ /*
+- * Make one page of the memory outside the managed span a kernel-managed page: map it in the physical aperture, as
+- * the span's own pages are (kernel read-write, never executable), then mark it. The caller owns the page: nothing
+- * maps it, and it is not handed to the VM before this returns. Not for pages the firmware keeps.
++ * Map one page of the memory outside the managed span in the physical aperture, as the span's own pages are (kernel
++ * read-write, never executable). It is not a managed page by that: only the caller knows of it (a test of the memory).
++ * KERN_ALREADY_IN_SET: it was mapped before. KERN_PROTECTION_FAILURE: a load is refused, and it is not mapped.
+  */
+ kern_return_t
+-pmap_adopt_outside_page(ppnum_t pn)
++pmap_map_outside_page(ppnum_t pn)
+ {
+ 	const pmap_paddr_t pa = ptoa(pn);
+ 
+ 	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+-	const unsigned int page = (unsigned int)atop(pa - vm_outside_first_phys);
+-	const uint64_t bit = 1ULL << (page % 64);
+-	if (os_atomic_load(&vm_outside_valid[page / 64], relaxed) & bit) {
+-		return KERN_ALREADY_IN_SET;
+-	}
+ 
+ 	const vm_map_address_t va = phystokv(pa);
+ 	const pt_attr_t * const pt_attr = pmap_get_pt_attr(kernel_pmap);
+@@ -8008,8 +8003,11 @@
+ 			return kr;
+ 		}
+ 	}
+-	if (__improbable(*ptep != ARM_PTE_EMPTY)) {
+-		panic("%s: aperture address %p of page 0x%x is mapped: 0x%llx", __func__, (void *)va, pn, (unsigned long long)*ptep);
++	if (*ptep != ARM_PTE_EMPTY) {
++		if (__improbable(pte_to_pa(*ptep) != pa)) {
++			panic("%s: aperture address %p of page 0x%x is mapped: 0x%llx", __func__, (void *)va, pn, (unsigned long long)*ptep);
++		}
++		return KERN_ALREADY_IN_SET;
+ 	}
+ 	pt_entry_t pte = pa_to_pte(pa) | ARM_PTE_TYPE_VALID | ARM_PTE_AF | ARM_PTE_SH(SH_OUTER_MEMORY) |
+ 	    ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DEFAULT) | ARM_PTE_AP(AP_RWNA) | ARM_PTE_NX | ARM_PTE_PNX;
+@@ -8023,6 +8021,51 @@
+ 		write_pte_strong(ptep, ARM_PTE_EMPTY);
+ 		flush_mmu_tlb_region(va, PAGE_SIZE);
+ 		return KERN_PROTECTION_FAILURE;
++	}
++	return KERN_SUCCESS;
++}
++
++/*
++ * Take a page's aperture mapping away again. Not for a managed page.
++ */
++void
++pmap_unmap_outside_page(ppnum_t pn)
++{
++	const pmap_paddr_t pa = ptoa(pn);
++
++	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys) || pa_valid(pa)) {
++		return;
++	}
++	const vm_map_address_t va = phystokv(pa);
++	pt_entry_t * const ptep = pmap_pte(kernel_pmap, va);
++
++	if (ptep != PT_ENTRY_NULL && *ptep != ARM_PTE_EMPTY) {
++		write_pte_strong(ptep, ARM_PTE_EMPTY);
++		flush_mmu_tlb_region(va, PAGE_SIZE);
++	}
++}
++
++/*
++ * Make one page of the memory outside the managed span a kernel-managed page: map it, if that has not been done, then
++ * mark it. The caller owns the page: nothing else maps it, and it is not handed to the VM before this returns. Not for
++ * pages the firmware keeps.
++ */
++kern_return_t
++pmap_adopt_outside_page(ppnum_t pn)
++{
++	const pmap_paddr_t pa = ptoa(pn);
++
++	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	const unsigned int page = (unsigned int)atop(pa - vm_outside_first_phys);
++	const uint64_t bit = 1ULL << (page % 64);
++	if (os_atomic_load(&vm_outside_valid[page / 64], relaxed) & bit) {
++		return KERN_ALREADY_IN_SET;
++	}
++	const kern_return_t kr = pmap_map_outside_page(pn);
++	if (kr != KERN_SUCCESS && kr != KERN_ALREADY_IN_SET) {
++		return kr;
+ 	}
+ 	os_atomic_or(&vm_outside_valid[page / 64], bit, release);
+ 	return KERN_SUCCESS;
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -41,6 +41,7 @@
+ #include <machine/atomic.h>
+ #include <arm64/proc_reg.h>
+ #include <arm64/lowglobals.h>
++#include <arm64/baldur_more_memory.h>
+ #include <arm/cpu_data_internal.h>
+ #include <arm/misc_protos.h>
+ #include <pexpert/arm64/boot.h>
+@@ -404,6 +405,10 @@
+ SECURITY_READ_ONLY_LATE(vm_map_address_t)               arm_vm_outside_va_end;
+ SECURITY_READ_ONLY_LATE(static arm_vm_excluded_range_t) arm_vm_outside_table[ARM_VM_OUTSIDE_RANGES];
+ SECURITY_READ_ONLY_LATE(static unsigned int)            arm_vm_outside_count;
++SECURITY_READ_ONLY_LATE(uint32_t)                       baldur_more_memory;
++SECURITY_READ_ONLY_LATE(static struct baldur_more_run)  baldur_more_table[BALDUR_MORE_RUNS];
++SECURITY_READ_ONLY_LATE(static struct baldur_range)     baldur_more_free[ARM_VM_OUTSIDE_RANGES];
++SECURITY_READ_ONLY_LATE(static unsigned int)            baldur_more_free_count;
+ 
+ /*
+  * Bounds of the kernelcache; used for accounting.
+@@ -660,6 +665,105 @@
+ }
+ 
+ /*
++ * baldur-more-memory (arm64/baldur_more_memory.h): judges the runs below the window, and gives those that are free addresses in the physical
++ * aperture. Not in arm_vm_outside_table: nothing becomes the VM's at the start, package/BaldurPower/BaldurMorePages.cpp tests the pages first and
++ * then calls baldur_more_memory_give(). True when the word is there, whatever became of the runs.
++ */
++static bool
++baldur_more_memory_init(void)
++{
++	struct baldur_owner now[3] = {
++		{ { gPhysBase, gPhysBase + real_phys_size }, "macOS already" },
++	};
++	const uint8_t *pairs = NULL, *inputs = NULL;
++	unsigned int pairs_size = 0, inputs_size = 0, owners = 1;
++	uint64_t base, end, low = ~0ull, high = 0, given = ~0ull;
++	DTEntry chosen;
++
++	if (!PE_parse_boot_argn("baldur-more-memory", &baldur_more_memory, sizeof(baldur_more_memory)) || baldur_more_memory == 0) {
++		baldur_more_memory = 0;
++		return false;
++	}
++	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess) {
++		if (SecureDTGetProperty(chosen, "darwinboot-memory-outside", (void const **)&pairs, &pairs_size) != kSuccess) {
++			pairs = NULL;
++		}
++		/* Two records of 32 bytes: where the RAM disk and the boot image's buffer lie. The loader's table can call them free already. */
++		if (SecureDTGetProperty(chosen, "darwinboot-loader-inputs", (void const **)&inputs, &inputs_size) != kSuccess) {
++			inputs = NULL;
++		}
++	}
++	for (unsigned int i = 0; baldur_more_free_count < ARM_VM_OUTSIDE_RANGES && arm_vm_outside_pair(pairs, pairs_size, i, &base, &end); i++) {
++		if (base < end) {
++			baldur_more_free[baldur_more_free_count++] = (struct baldur_range){ base, end };
++		}
++	}
++	for (unsigned int i = 0; i < 2; i++) {
++		if (arm_vm_outside_pair(inputs, inputs_size, 2 * i, &base, &end) && base < end) {
++			now[owners++] = (struct baldur_owner){ { base, end }, i == 0 ? "the RAM disk" : "the boot image" };
++		}
++	}
++	for (unsigned int i = 0; i < BALDUR_MORE_RUNS; i++) {
++		baldur_more_table[i] = baldur_run_judge(baldur_more_runs[i], baldur_more_owners, BALDUR_MORE_OWNERS, now, owners,
++		    pairs != NULL ? baldur_more_free : NULL, baldur_more_free_count);
++		if (baldur_more_table[i].state != BALDUR_RUN_FREE) {
++			continue;
++		}
++		low = MIN(low, baldur_more_table[i].range.base);
++		high = MAX(high, baldur_more_table[i].range.end);
++		if (baldur_run_wanted(baldur_more_memory, i)) {
++			given = MIN(given, baldur_more_table[i].range.base);
++		}
++	}
++	if (high == 0) {
++		return true;
++	}
++	arm_vm_outside_base = low & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++	arm_vm_outside_end = (high + ARM_TT_TWIG_OFFMASK) & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++	if (given < gDramBase) {
++		/*
++		 * Page numbers of the VM count from here on, and is_dram_addr() decides between memory and device for write-combined mappings.
++		 * Nothing has used either of them yet (arm_init.c sets them right before arm_vm_init()).
++		 */
++		gDramSize += gDramBase - given;
++		gDramBase = given;
++		pmap_first_pnum = (ppnum_t)atop(given);
++	}
++	return true;
++}
++
++bool
++baldur_more_memory_run(unsigned int index, struct baldur_more_run *run)
++{
++	if (baldur_more_memory == 0 || index >= BALDUR_MORE_RUNS) {
++		return false;
++	}
++	*run = baldur_more_table[index];
++	return true;
++}
++
++bool
++baldur_more_memory_free(unsigned int index, struct baldur_range *range)
++{
++	if (index >= baldur_more_free_count) {
++		return false;
++	}
++	*range = baldur_more_free[index];
++	return true;
++}
++
++bool
++baldur_more_memory_given(unsigned int index, uint64_t *base, uint64_t *end)
++{
++	if (index >= BALDUR_MORE_RUNS || !baldur_run_wanted(baldur_more_memory, index) || baldur_more_table[index].state != BALDUR_RUN_FREE) {
++		return false;
++	}
++	*base = baldur_more_table[index].range.base;
++	*end = baldur_more_table[index].range.end;
++	return true;
++}
++
++/*
+  * Read the loader's runs of free memory outside the span. Only memory below the span and inside the DRAM the
+  * device tree names counts: the page numbers of such pages lie between pmap_first_pnum and the page array.
+  */
+@@ -669,9 +773,13 @@
+ 	DTEntry chosen;
+ 	const uint8_t *pairs, *reserved = NULL;
+ 	unsigned int pairs_size, reserved_size = 0;
+-	uint32_t wanted = 1;
++	uint32_t wanted = 0;    /* TB323FU: without a word the memory map stays as it is, also when the loader has left a table */
+ 	uint64_t base, end;
+ 	pmap_paddr_t low = ~(pmap_paddr_t)0, high = 0;
++
++	if (baldur_more_memory_init()) {
++		return;
++	}
+ 
+ 	PE_parse_boot_argn("memory-outside", &wanted, sizeof(wanted));
+ 	if (!wanted || SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+--- /dev/null
++++ b/osfmk/arm64/baldur_more_memory.h
+@@ -0,0 +1,166 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++#pragma once
++/*
++ * TB323FU (SM8850P, 16 GB): the RAM between 0x880000000 and macOS's window at 0x8c0000000, and who owns what in it. Plain arithmetic, for the kernel
++ * (arm_vm_init.c), the driver that tests the pages (package/BaldurPower/BaldurMorePages.cpp) and the host test (package/BaldurPower/tests/more_memory.c).
++ *
++ * Boot argument baldur-more-memory: 0 or absent nothing at all; 1 tests the runs' pages and gives macOS none; 2 tests, then gives macOS the run at
++ * 0x8b0000000; 3 tests, then gives it both. A run is taken whole or not at all: only if none of it has another owner by the table below, and if the
++ * loader's table (the firmware's own memory map at the moment macOS starts) calls all of it free.
++ */
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#define BALDUR_MORE_PAGE        4096ull
++#define BALDUR_MORE_RUNS        2u
++
++struct baldur_range {
++	uint64_t base, end;                     /* the end is the first address after it */
++};
++
++struct baldur_owner {
++	struct baldur_range range;
++	const char *name;
++};
++
++enum baldur_run_state {
++	BALDUR_RUN_FREE,                        /* nobody else's, and free in the firmware's map: to be tested */
++	BALDUR_RUN_OWNED,                       /* somebody else owns a part of it */
++	BALDUR_RUN_NOT_LISTED,                  /* the firmware's map does not call all of it free */
++	BALDUR_RUN_NO_TABLE,                    /* the loader left no table (owned_memory_outside_ranges in the image's board.toml) */
++	BALDUR_RUN_BROKEN,                      /* empty, or not whole pages */
++};
++
++struct baldur_more_run {
++	struct baldur_range range;
++	enum baldur_run_state state;
++	struct baldur_owner owner;              /* with BALDUR_RUN_OWNED: the first one found */
++};
++
++/* The two runs that Android's boot loader lists as RAM (/memory) below macOS's window. */
++static const struct baldur_range baldur_more_runs[BALDUR_MORE_RUNS] = {
++	{ 0x880000000ull, 0x8af6fd000ull },     /* 759 MiB */
++	{ 0x8b0000000ull, 0x8b8500000ull },     /* 133 MiB */
++};
++
++/*
++ * Who owns memory in or next to them: /reserved-memory and the gaps of /memory in the device tree the boot loader hands to Linux. Every other
++ * reservation of that tree, the hypervisor's, TrustZone's, the modem's, the DSPs', the GPU's, the video core's and the display's, lies below 4 GB.
++ */
++static const struct baldur_owner baldur_more_owners[] = {
++	{ { 0x080000000ull, 0x100000000ull }, "the firmware below 4 GB" },
++	{ { 0x880000000ull, 0x886000000ull }, "lcp_dare_region, which the hypervisor lends to protected owners" },
++	{ { 0x8af6fd000ull, 0x8b0000000ull }, "the boot loader (9 MiB it does not list as RAM)" },
++	{ { 0x8b8500000ull, 0x8c0000000ull }, "the boot loader (123 MiB it does not list as RAM)" },
++};
++#define BALDUR_MORE_OWNERS      (sizeof(baldur_more_owners) / sizeof(baldur_more_owners[0]))
++
++static inline bool
++baldur_range_whole(struct baldur_range r)
++{
++	return r.base < r.end && r.base % BALDUR_MORE_PAGE == 0 && r.end % BALDUR_MORE_PAGE == 0;
++}
++
++static inline bool
++baldur_range_overlaps(struct baldur_range a, struct baldur_range b)
++{
++	return a.base < a.end && b.base < b.end && a.base < b.end && b.base < a.end;
++}
++
++static inline uint32_t
++baldur_range_pages(struct baldur_range r)
++{
++	return r.base < r.end ? (uint32_t)((r.end - r.base) / BALDUR_MORE_PAGE) : 0;
++}
++
++/* Rounded to the nearest: the first run is 758.99 MiB long. */
++static inline uint32_t
++baldur_range_mib(struct baldur_range r)
++{
++	return r.base < r.end ? (uint32_t)((r.end - r.base + (1ull << 19)) >> 20) : 0;
++}
++
++/* The first owner with a part of the run, or NULL. */
++static inline const struct baldur_owner *
++baldur_range_owner(struct baldur_range r, const struct baldur_owner *owners, size_t count)
++{
++	for (size_t i = 0; i < count; i++) {
++		if (baldur_range_overlaps(r, owners[i].range)) {
++			return &owners[i];
++		}
++	}
++	return NULL;
++}
++
++/* Whether the listed ranges, in any order and touching or overlapping, together hold every byte of the run. */
++static inline bool
++baldur_range_covered(struct baldur_range r, const struct baldur_range *listed, size_t count)
++{
++	uint64_t at = r.base;
++
++	if (r.base >= r.end) {
++		return false;
++	}
++	for (size_t round = 0; round <= count && at < r.end; round++) {
++		const uint64_t before = at;
++
++		for (size_t i = 0; i < count; i++) {
++			if (listed[i].base <= at && listed[i].end > at) {
++				at = listed[i].end;
++			}
++		}
++		if (at == before) {
++			return false;
++		}
++	}
++	return at >= r.end;
++}
++
++/* `fixed` is the table above, `now` what only this start knows (macOS's window, the loader's own buffers); listed is NULL without a table. */
++static inline struct baldur_more_run
++baldur_run_judge(struct baldur_range r, const struct baldur_owner *fixed, size_t fixed_count, const struct baldur_owner *now, size_t now_count,
++    const struct baldur_range *listed, size_t listed_count)
++{
++	struct baldur_more_run run = { r, BALDUR_RUN_FREE, { { 0, 0 }, NULL } };
++	const struct baldur_owner *owner = baldur_range_owner(r, fixed, fixed_count);
++
++	if (owner == NULL) {
++		owner = baldur_range_owner(r, now, now_count);
++	}
++	if (!baldur_range_whole(r)) {
++		run.state = BALDUR_RUN_BROKEN;
++	} else if (owner != NULL) {
++		run.state = BALDUR_RUN_OWNED;
++		run.owner = *owner;
++	} else if (listed == NULL) {
++		run.state = BALDUR_RUN_NO_TABLE;
++	} else if (!baldur_range_covered(r, listed, listed_count)) {
++		run.state = BALDUR_RUN_NOT_LISTED;
++	}
++	return run;
++}
++
++/* Whether the word asks to give macOS this run once it has passed its test. */
++static inline bool
++baldur_run_wanted(uint32_t word, unsigned int index)
++{
++	return (word == 2 && index == 1) || (word == 3 && index < BALDUR_MORE_RUNS);
++}
++
++#if defined(KERNEL)
++#ifdef __cplusplus
++extern "C" {
++#endif
++extern uint32_t baldur_more_memory;                                                     /* the word */
++extern bool baldur_more_memory_run(unsigned int index, struct baldur_more_run *run);    /* false past the last, or without the word */
++extern bool baldur_more_memory_free(unsigned int index, struct baldur_range *range);     /* the loader's table; false past its end */
++extern bool baldur_more_memory_given(unsigned int index, uint64_t *base, uint64_t *end); /* the run is free and the word asks to give it */
++extern uint32_t baldur_more_memory_map(uint64_t base, uint64_t end);                    /* the pages mapped: fewer than all when one is refused */
++extern void baldur_more_memory_unmap(uint64_t base, uint64_t end);
++extern uint32_t baldur_more_memory_give(uint64_t base, uint64_t end);                   /* the pages that are macOS's now, for good */
++extern uint32_t baldur_more_memory_in_use(uint64_t base, uint64_t end);                 /* of the pages given: those not free at the moment */
++#ifdef __cplusplus
++}
++#endif
++#endif /* defined(KERNEL) */
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -63,6 +63,7 @@
+ #include <kern/coalition.h>
+ #include <pexpert/device_tree.h>
+ #include <pexpert/arm64/board_config.h>
++#include <arm64/baldur_more_memory.h>
+ #include <kern/smr.h>
+ 
+ #include <IOKit/IOPlatformExpert.h>
+@@ -2295,6 +2296,7 @@
+  */
+ static volatile uint32_t ml_memory_probe_cpu;        /* the probing CPU's number plus one */
+ static volatile uint32_t ml_memory_probe_faulted;
++static SIMPLE_LOCK_DECLARE(ml_memory_probe_lock, 0);
+ 
+ bool
+ ml_memory_probe_fault(void)
+@@ -2311,10 +2313,9 @@
+ bool
+ ml_memory_probe(vm_offset_t va)
+ {
+-	static SIMPLE_LOCK_DECLARE(probe_lock, 0);
+ 	bool accessible;
+ 
+-	simple_lock(&probe_lock, LCK_GRP_NULL);     /* preemption is off until the unlock */
++	simple_lock(&ml_memory_probe_lock, LCK_GRP_NULL);     /* preemption is off until the unlock */
+ 	ml_memory_probe_faulted = 0;
+ 	ml_memory_probe_cpu = (uint32_t)cpu_number() + 1;
+ 	__asm__ volatile (
+@@ -2327,10 +2328,34 @@
+ 	);
+ 	ml_memory_probe_cpu = 0;
+ 	accessible = !ml_memory_probe_faulted;
+-	simple_unlock(&probe_lock);
++	simple_unlock(&ml_memory_probe_lock);
+ 	return accessible;
+ }
+ 
++/* The same with a store: another owner's memory may be readable and still refuse to be written. */
++__attribute__((noinline))
++bool
++ml_memory_probe_store(vm_offset_t va, uint64_t value)
++{
++	bool accessible;
++
++	simple_lock(&ml_memory_probe_lock, LCK_GRP_NULL);
++	ml_memory_probe_faulted = 0;
++	ml_memory_probe_cpu = (uint32_t)cpu_number() + 1;
++	__asm__ volatile (
++		".globl _ml_memory_probe_store_insn\n"
++		"_ml_memory_probe_store_insn:\n"
++		"str %1, [%0]\n"
++		"dsb sy\n"
++		"isb\n"
++		: : "r"(va), "r"(value) : "memory"
++	);
++	ml_memory_probe_cpu = 0;
++	accessible = !ml_memory_probe_faulted;
++	simple_unlock(&ml_memory_probe_lock);
++	return accessible;
++}
++
+ extern bool arm_vm_outside_range(unsigned int index, pmap_paddr_t *base, pmap_paddr_t *end);
+ 
+ __startup_func
+@@ -2378,6 +2403,71 @@
+ 	printf("memory outside the span: %u pages adopted, %u refused\n", adopted, refused);
+ }
+ STARTUP(EARLY_BOOT, STARTUP_RANK_MIDDLE, ml_adopt_outside_memory);
++
++/*
++ * baldur-more-memory (arm64/baldur_more_memory.h, arm_vm_init.c): what package/BaldurPower/BaldurMorePages.cpp needs for its test of the pages, and the
++ * way of a tested run to the VM, long after the start. ml_static_mfree() takes the same way with the pages of the boot payload.
++ */
++uint32_t
++baldur_more_memory_map(uint64_t base, uint64_t end)
++{
++	uint32_t pages = 0;
++
++	for (uint64_t pa = base; pa < end; pa += PAGE_SIZE, pages++) {
++		const kern_return_t kr = pmap_map_outside_page((ppnum_t)atop(pa));
++
++		if (kr != KERN_SUCCESS && kr != KERN_ALREADY_IN_SET) {
++			break;          /* refused: another owner's, and one refused load is enough */
++		}
++	}
++	return pages;
++}
++
++void
++baldur_more_memory_unmap(uint64_t base, uint64_t end)
++{
++	for (uint64_t pa = base; pa < end; pa += PAGE_SIZE) {
++		pmap_unmap_outside_page((ppnum_t)atop(pa));
++	}
++}
++
++uint32_t
++baldur_more_memory_give(uint64_t base, uint64_t end)
++{
++	uint32_t pages = 0;
++
++	for (uint64_t pa = base; pa < end; pa += PAGE_SIZE) {
++		if (pmap_adopt_outside_page((ppnum_t)atop(pa)) != KERN_SUCCESS) {
++			break;
++		}
++		vm_page_create_canonical((ppnum_t)atop(pa));
++		pages++;
++	}
++	/* The limits of wired memory keep the size they were made from: a little less than they could be. */
++	max_mem += ptoa_64(pages);
++	max_mem_actual += ptoa_64(pages);
++	mem_actual += ptoa_64(pages);
++	sane_size += ptoa_64(pages);
++	machine_info.max_mem += ptoa_64(pages);
++	ml_outside_memory_pages += pages;
++	return pages;
++}
++
++/* For the log only: the pages' states change while this looks. */
++uint32_t
++baldur_more_memory_in_use(uint64_t base, uint64_t end)
++{
++	uint32_t pages = 0;
++
++	for (uint64_t pa = base; pa < end; pa += PAGE_SIZE) {
++		const vm_page_t m = pmap_valid_address(pa) ? vm_page_find_canonical((ppnum_t)atop(pa)) : VM_PAGE_NULL;
++
++		if (m != VM_PAGE_NULL && m->vmp_q_state != VM_PAGE_ON_FREE_Q && m->vmp_q_state != VM_PAGE_ON_FREE_LOCAL_Q) {
++			pages++;
++		}
++	}
++	return pages;
++}
+ 
+ /*
+  *	Routine:        ml_static_mfree
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -607,13 +607,14 @@
+ #endif
+ 
+ 	/*
+-	 * A probe of memory that may not be the kernel's (ml_memory_probe): only a synchronous external abort
+-	 * at the single labeled load instruction is skipped; async SErrors and other PCs are never claimed.
++	 * A probe of memory that may not be the kernel's (ml_memory_probe, ml_memory_probe_store): only a synchronous external
++	 * abort at the labeled load or store instruction is skipped; async SErrors and other PCs are never claimed.
+ 	 */
+ 	extern bool ml_memory_probe_fault(void);
+-	extern const char ml_memory_probe_insn[];
++	extern const char ml_memory_probe_insn[], ml_memory_probe_store_insn[];
+ 	if (source == PLAT_ERR_SRC_SYNC &&
+-	    (uintptr_t)get_saved_state_pc(state) == (uintptr_t)ml_memory_probe_insn &&
++	    ((uintptr_t)get_saved_state_pc(state) == (uintptr_t)ml_memory_probe_insn ||
++	    (uintptr_t)get_saved_state_pc(state) == (uintptr_t)ml_memory_probe_store_insn) &&
+ 	    ml_memory_probe_fault()) {
+ 		add_saved_state_pc(state, 4);
+ 		return;
+--- a/osfmk/vm/pmap.h
++++ b/osfmk/vm/pmap.h
+@@ -128,6 +128,9 @@
+ #if defined(__arm64__)
+ /* A page of DRAM outside the managed span becomes a managed page, mapped in the physical aperture. */
+ extern kern_return_t pmap_adopt_outside_page(ppnum_t pn);
++/* Only the mapping, for a test of the page; and away again. */
++extern kern_return_t pmap_map_outside_page(ppnum_t pn);
++extern void pmap_unmap_outside_page(ppnum_t pn);
+ #endif /* defined(__arm64__) */
+ 
+ #if HAS_MTE

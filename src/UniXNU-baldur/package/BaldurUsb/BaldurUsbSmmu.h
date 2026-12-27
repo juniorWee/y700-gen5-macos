@@ -10,6 +10,7 @@
 namespace {
 
 constexpr uint32_t kStreamTableWords = 512;     // one 4 KiB level 1 table of 1 GiB blocks
+constexpr uint32_t kStreamTablePages = 4;       // that one, and up to three below it
 
 // The memory macOS owns, one to one: Normal write-back, inner shareable, read and write. Nothing else is mapped: a wrong address of the
 // controller is then a fault in the log, while an access to the firmware's memory resets the machine (seen by the OnePlus Pad 2 Pro port).
@@ -26,6 +27,41 @@ inline uint64_t streamTableEntry(uint64_t index, const MemoryRange *owned, unsig
     }
     return 0;
 }
+
+// Memory that shares its gigabyte with other owners (baldur-more-memory): mapped to the page, with tables of level 2 and 3 below the first.
+struct StreamTables {
+    uint64_t *word, pa;                         // `pages` pages in a row, zero from the second on; the first one is the level 1 table
+    uint32_t pages, used;
+
+    static constexpr uint64_t kPart = 1ull << 11 | 1ull << 10 | 3ull << 8 | 1ull << 6;                      // as in streamTableEntry()
+
+    uint64_t *below(uint64_t *entry)            // the table an entry points to, a new one for an empty entry; none for a block
+    {
+        if (!*entry) {
+            if (used == pages) return nullptr;
+            *entry = (pa + 4096ull * used++) | 3;
+        }
+        return (*entry & 3) == 3 ? word + ((*entry & 0xfffffffff000ull) - pa) / 8 : nullptr;
+    }
+    bool add(MemoryRange r)
+    {
+        if (r.begin >= r.end || (r.begin | r.end) & 4095 || r.end > 64ull << 30) return false;
+        for (uint64_t at = r.begin; at < r.end;) {
+            uint64_t *two = below(&word[at >> 30]), *three;
+            if (!two) return false;
+            uint64_t *entry = &two[(at >> 21) & 511];
+            if (!(at & 0x1fffff) && r.end - at >= 0x200000 && !*entry) {
+                *entry = at | kPart | 1;
+                at += 0x200000;
+                continue;
+            }
+            if (!(three = below(entry))) return false;
+            three[(at >> 12) & 511] = at | kPart | 3;
+            at += 4096;
+        }
+        return true;
+    }
+};
 
 class Stream {
     enum : uint32_t {
@@ -184,7 +220,7 @@ public:
         return true;
     }
 
-    // tablePa: a page with streamTableEntry(), cleaned to memory. The controller must be stopped.
+    // tablePa: a page with streamTableEntry() and what StreamTables put below it, cleaned to memory. The controller must be stopped.
     bool on(uint64_t tablePa)
     {
         if (on_) return true;
