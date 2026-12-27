@@ -61,6 +61,8 @@ static unsigned gAcquireBusyCalls = 0;
 static std::vector<std::pair<uint32_t, uint64_t>> gHeldRawQueue;
 static std::vector<uint64_t> gReadyTokens;
 static std::vector<uint32_t> gSubmittedColorInfos;
+static std::vector<bool> gSubmittedKeyFrames;
+static IOReturn gNextLockResult = kIOReturnSuccess;
 static unsigned gSubmittedFrames = 0;
 static unsigned gClosedCount = 0;
 static FakeSurface gFakeSurface;
@@ -92,6 +94,8 @@ void reset(bool forceBusy = false, bool largeBs = false, bool nativeErr = false,
   for (int i = 0; i < 4; ++i) gRawBusy[i] = false;
   gReadyTokens.clear();
   gSubmittedColorInfos.clear();
+  gSubmittedKeyFrames.clear();
+  gNextLockResult = kIOReturnSuccess;
   gSubmittedFrames = 0;
   gFakeSurface.id = 77;
   gFakeSurface.width = 320;
@@ -186,7 +190,9 @@ IOReturn deviceLockSurface(OSObject *, uint32_t options)
 {
   ++host_stub::gLocks;
   host_stub::gLockOptions = options;
-  return kIOReturnSuccess;
+  const IOReturn rc = host_stub::gNextLockResult;
+  host_stub::gNextLockResult = kIOReturnSuccess;
+  return rc;
 }
 IOReturn deviceUnlockSurface(OSObject *, uint32_t options)
 {
@@ -293,7 +299,7 @@ void baldur_video_native_enc_abort_input(uint32_t session, uint32_t index)
   if (session == host_stub::gActiveSid && index < 4) host_stub::gRawBusy[index] = false;
 }
 
-int baldur_video_native_enc_submit_input(uint32_t session, uint32_t index, uint64_t token, bool, uint32_t, int32_t, uint32_t dynamicColorInfo)
+int baldur_video_native_enc_submit_input(uint32_t session, uint32_t index, uint64_t token, bool forceKeyFrame, uint32_t, int32_t, uint32_t dynamicColorInfo)
 {
   bool wake = false;
   {
@@ -303,6 +309,7 @@ int baldur_video_native_enc_submit_input(uint32_t session, uint32_t index, uint6
     if (raw.empty() || raw[0] == 0xee || std::count(raw.begin(), raw.end(), 0x55) == 0) ++host_stub::gForeignRaw;
     ++host_stub::gSubmittedFrames;
     host_stub::gSubmittedColorInfos.push_back(dynamicColorInfo);
+    host_stub::gSubmittedKeyFrames.push_back(forceKeyFrame);
     if (host_stub::gHoldRawOnSubmit) {
       host_stub::gHeldRawQueue.push_back({index, token});
     } else {
@@ -689,6 +696,9 @@ void runFullSession(bool largeFragmented, bool hevc = false, bool main10 = false
     w.raw(cc(",dur"), cc("=tim"), dur, 24);
     uint8_t inUuid[16] = {0xaa, 0xbb, uint8_t(f + 1)};
     w.uuid(cc(",uui"), inUuid);
+    Plist options;
+    const int forceKey = options.string("EncoderForceKeyframe"), yes = options.boolean(true);
+    if (f == 1) w.plist(cc(",fpr"), options, options.dict(&forceKey, &yes, 1));
     const uint32_t sid = host_stub::gFakeSurface.id;
     assert(baldur_video_vtenc_message(&t.sessionSlot, &t.cb, buf, w.size(), &sid, 1) == 0);
     if (f == 0 && !largeFragmented) {
@@ -729,6 +739,11 @@ void runFullSession(bool largeFragmented, bool hevc = false, bool main10 = false
     assert(host_stub::gSubmittedColorInfos.size() == 2);
     assert(host_stub::gSubmittedColorInfos[0] == 0);
     assert((host_stub::gSubmittedColorInfos[1] & (1u << 25)) != 0);
+  }
+
+  {   // The second frame asks for a key frame; the name is only known with baldur-video-fix=1.
+    std::lock_guard<std::mutex> lk(host_stub::gNativeMtx);
+    assert((host_stub::gSubmittedKeyFrames == std::vector<bool>{false, baldurvideo::gFix}));
   }
 
   // 8. einv + -enc clean teardown.
@@ -809,6 +824,69 @@ void testForeignSurfaceRefused()
   assert(host_stub::gLookups >= 1 && host_stub::gRefusals == host_stub::gLookups);
   assert(host_stub::gLookupTask == host_stub::kClientTask);
   assert(host_stub::gSubmittedFrames == 0 && host_stub::gLocks == 0 && host_stub::gHeld == 0);
+}
+
+// A surface whose deviceLockSurface() fails is never read or submitted and never unlocked.
+void testSurfaceLockFailureRefused()
+{
+  host_stub::reset();
+  host_stub::gNextLockResult = kIOReturnNotFound;
+  Transport t;
+  t.cb = HostCallbacks{&t, Transport::sendCb, host_stub::kClientTask, 2469};
+  const uint8_t uuid[16] = {8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8};
+  uint64_t req = 1;
+  size_t cursor = 0;
+  {
+    uint8_t buf[256]; Writer w(buf, sizeof buf); Plist p;
+    w.header(cc("+enc"), FlagRequest, uuid, req++);
+    w.plist(cc(",cid"), p, p.string(kAvcEncoderId));
+    assert(baldur_video_vtenc_message(&t.sessionSlot, &t.cb, buf, w.size(), nullptr, 0) == 0);
+  }
+  {
+    uint8_t buf[128]; Writer w(buf, sizeof buf);
+    w.header(cc("esta"), FlagRequest, uuid, req++);
+    uint8_t dim[8]; put32(dim, 320); put32(dim + 4, 240);
+    w.raw(cc(",vdi"), cc("=wxh"), dim, 8);
+    assert(baldur_video_vtenc_message(&t.sessionSlot, &t.cb, buf, w.size(), nullptr, 0) == 0);
+    t.pumpGuestReplies(cursor);
+    assert(t.gotEstaOk);
+  }
+  {
+    uint8_t buf[512]; Writer w(buf, sizeof buf);
+    w.header(cc("efrm"), FlagRequest, uuid, req++);
+    w.s64(cc(",frm"), 1000);
+    uint8_t pts[24] = {}, dur[24] = {};
+    put32(pts + 8, 90000); put32(pts + 12, 1);
+    put64(dur, 3000); put32(dur + 8, 90000); put32(dur + 12, 1);
+    w.raw(cc(",pts"), cc("=tim"), pts, 24);
+    w.raw(cc(",dur"), cc("=tim"), dur, 24);
+    const uint8_t inUuid[16] = {0xdd, 2};
+    w.uuid(cc(",uui"), inUuid);
+    const uint32_t sid = host_stub::gFakeSurface.id;
+    assert(baldur_video_vtenc_message(&t.sessionSlot, &t.cb, buf, w.size(), &sid, 1) == 0);
+  }
+  {
+    uint8_t buf[128]; Writer w(buf, sizeof buf);
+    w.header(cc("ecfr"), FlagRequest, uuid, req++);
+    uint8_t inv[24] = {};
+    w.raw(cc(",pts"), cc("=tim"), inv, 24);
+    assert(baldur_video_vtenc_message(&t.sessionSlot, &t.cb, buf, w.size(), nullptr, 0) == 0);
+  }
+  const auto lim = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  int err = 0;
+  while (!err && std::chrono::steady_clock::now() < lim) {
+    {
+      std::lock_guard<std::mutex> lk(t.mtx);
+      err = t.lastErr;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  assert(err == -12909);  // kBadData, the failed input read
+  baldur_video_vtenc_destroy(&t.sessionSlot);
+  std::lock_guard<std::mutex> lk(host_stub::gNativeMtx);
+  assert(host_stub::gLookups == 1 && host_stub::gRefusals == 0);
+  assert(host_stub::gLocks == 1 && host_stub::gUnlocks == 0);
+  assert(host_stub::gSubmittedFrames == 0 && host_stub::gHeld == 0);
 }
 
 void testHardwareBusyFallback()
@@ -1007,6 +1085,12 @@ int main()
   testPipelinedTwoSlotWaitAndMixedRange(true);
   testHardwareBusyFallback();
   testForeignSurfaceRefused();
+  baldurvideo::gFix = true;
+  runFullSession(false, false);
+  runFullSession(true, true, true);
+  testPipelinedTwoSlotWaitAndMixedRange(true);
+  testHardwareBusyFallback();
+  testSurfaceLockFailureRefused();
   sm8750video::vtsurface::releaseSurfaceRoot();
   std::printf("vt_enc_host_session: ALL PASS (AVC+HEVC8+HEVC10 unfragmented + >16KiB fragmented + busy-fallback"
               " + foreign surface refused)\n");

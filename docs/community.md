@@ -141,3 +141,85 @@ deanu/NativeMetal-A830, Xianbei233/omarchy-y700-gen5, J3n5en/UniXNU-babylon, wzf
 miner7222/gbl_root_baldur (the connection broke off). UniXNU/UniXNU-Pagani-Drivers does not exist or is private.
 
 Still found nowhere: figures for DaVinci Resolve, Final Cut or Premiere, and an Adreno 840 with TurnipMetal on macOS.
+
+## What is new, 2026-12-27
+
+All 47 repositories fetched on 27 December 2026 at 18:31 (+08), two days after the last look. "Here" was looked up in the source of our kernel as it is built,
+in our packages and in the plug-in series; figures are the authors' own, on their tablets. Read: every commit on the branches listed below, by title, and the
+ones named here in full. **Not read:** the branches `mirror-helper` (buhuisi), `feat/ath12k-wifi` (minghangfeng-maker), `erhai-v0.17.0` (deanu) and
+`y700-unixnu-step5` (seilent), open pull requests, and yzddmr6's Metal and installer commits beyond their titles.
+
+**Taken, each behind a boot word that is off when absent** (kernel 124; tested on the Mac only, no round yet; `performance.md`, "The community's fixes of 27 December"):
+
+| Word | What it takes over | What it does for us | Size | Risk |
+|---|---|---|---|---|
+| `validation_disables=0x11C44` (Apple's own boot argument, first line) | The idea of yzddmr6 `f8b058b`: a kernel without assertions starts programs 16 to 18 % faster (fork 3.19 → 2.61 ms, exec 5.94 → 5.00 ms). Ours is a DEVELOPMENT kernel with every check in it, and Apple built a switch into it, so **no new kernel is needed**. Nothing1024 already uses `0x11040` | Everything that starts programs, maps memory or enters the kernel often: opening applications, compiling, exporting | One word | A damaged kernel structure no longer stops the tablet with a panic that names it, but goes on, as on a Mac |
+| `baldur-video-fix=1` | yzddmr6 `b9aef62`, `613ea53`, `a476929`, `ae66101`, `8a9d8e9`, `cc27f7d`; cyq1017 `aad0393`, `a75cb5c` | Closing one video in Chrome no longer stops all others; HEIC pictures made of tiles; a decoder no longer starts on the rest of a program's 16 KiB kernel stack; streams whose container gives another size; key frames and levels an editor asks for; a surface that could not be locked is left alone | 8 commits | Low: the video processor only |
+| `baldur-bt-fix=1` | yzddmr6 `547f025` (with percyHu1997), SilverCoastR `eb2e890`, cyq1017 `5e638ed` | Bluetooth LE: a scan's filter for repeated devices was read from the wrong byte, and a scan of priority 2 asked for something the chip has to refuse; a mouse that connects again after sleep gets its fast interval; a refused scan stop is reported as one | 3 commits | Low: Bluetooth only |
+
+**Worth taking next, in this order:**
+
+1. `b564a44`, `5f9fe0b`, `c23b2ad`, `db5285e` (yzddmr6): the monitor's link no faster than the picture needs, no spread clock announced that is not there, HBR3's current, no second read of the EDID at a change of mode. Another PHY than ours: compare register by register first.
+2. `2ae812f`, `4cd6dac` (yzddmr6): a hang of the GPU takes only its queue, not the whole program; `a0d964f`: every program gets its share of the GPU. For long exports beside the desktop.
+3. `ec07de4` (minjeg): the tablet's temperature and battery sensors as a Mac's; monitoring programs and 3DMark find them. Ours has none.
+4. `4609745`, `1d74f0f`, `efaf434`, `15bc727` (yzddmr6): a still picture is refreshed 30 times a second, 0.87 W less on their panel. Whether ours goes below 60 Hz without a flicker is not known.
+5. NativeMetal `100be55` (PR 137): films' colours on the GPU for the A840 as well, and one stored cache for shaders and pipelines (`air-v3`, `pso-v1`). Large; it replaces our `nmhdr` and `nmshader`.
+
+### yzddmr6/onepluspad-2pro-macos (SM8750, A830), v0.17.0 (`8ba1bac`), `dev` at `9bf2fb5` (339 commits)
+
+| What it does | Here | Effort | Risk |
+|---|---|---|---|
+| `f8b058b`: the kernel without assertions and start-up self-tests | **Taken** as Apple's switch, see above. The self-tests are in our kernel and never run without `kernPOST`: nothing to gain | - | - |
+| `bb625f3`: the rest of the options a Mac's kernel has | Partly: `config_appledouble` and `config_arm_pfz` are in; the scheduler's option for joining threads is not | Small, new kernel | Low |
+| `6b9e294`, `f30a19b`, `039621f`, `7932920`, `8b33428`, `8b97e74`: 64-bit programs get 16 KiB pages, as on a Mac | No: 4 KiB pages, addresses aligned to 16 KiB (`0124`). Fewer page faults and TLB misses for large programs | Large | High: every program, every driver that maps memory |
+| `6fe42da`: an empty USB-C port no longer wakes the tablet | Not compared | Small | Low |
+| `0d74c15`: the video core starts again after a failure | Yes, in our own way, three times a boot | - | - |
+| `7434912` (Kkverse404): a refused encoder session no longer restarts the core and with it every film | No. Left until the encoder has run once here (`baldur-video-enc=1`, the video121 round) | Medium | Low |
+| `6664aae`: a line buffer of the HEVC encoder | Not our fault: VPU 3.3; ours has VPU 4's sizes | - | - |
+| `e91190e`: the driver judges less of a stream and leaves the rest to the firmware | No. The way out if a film is refused as "bad data" | Large | Medium |
+| `28042d8` low-latency rate control, `bbeef22` encoding up to 8K | No, after the encoder's first round | Medium | Low |
+| Bluetooth: `4e93768` (wuyi-levard) wide-band speech; `6ee1416` the controller comes up again when it fails; `bf737b4` a frame begun before a sleep is sent whole | `4e93768` needs their newer code for headsets; `6ee1416`: ours tries a failed start three times, a crash later needs a restart; `bf737b4` is not our fault, our driver stops nothing for a sleep | Medium | Low |
+| `80c0c3d` (wuyi-levard) Night Shift's white, `5e7578b` (cyq1017) the speakers' rounding, DisplayPort's extended capabilities | Right here already | - | - |
+| `8c5a351` 5K, `eb17a7c`, `94d3ce3` compression on the monitor's link | No; needs a 5K monitor | Large | Medium: the monitor only |
+| `d342011` (stmtc233): the pointer moves on while a picture waits for the GPU; `757a6e4`, `5ca2df5` rules for hangs and long compute jobs | The pointer is part of our picture; our own hang rule | Medium | Medium |
+| `c371ca1` (stmtc233) AirPlay to a Mac shows a picture; `90273fc` a start 30 s shorter | Both are changes to their system image; the start: our own order of drivers, not compared | Small to look | Low |
+| `9ecc7cc`, `c0426f8`, `67acb65`, `93fa393`, `25c95c6`, `688ca69`: Wi-Fi keys, rejoining, power | Another Wi-Fi driver (we use Ath12kWifi) | - | - |
+| Metal 4, ray tracing, mesh shaders, sparse textures | A different plug-in (TurnipMetal) | - | - |
+
+### mzakamin-hub (SM8850, our chip): UniXNU-iceland installs 7.26 to 7.29 (`61ecc9f`)
+
+| What it does | Here | Effort | Risk |
+|---|---|---|---|
+| 7.29: the speakers' tuning in the audio DSP; USB-PD 27 W; volume keys that follow the rotation; a floor for the backlight; the radio comes back after a crash in sleep; a shutdown waits 3 s at most | Not compared; the DSP's tuning needs their tablet's file | Small each | Low |
+| 7.28: launch checks and key store calls for macOS 27.3.1 (26C91); a bit map of checked pages is not used for the system's changed pages; DisplayPort 0x2200; Bluetooth's private addresses for Continuity | We are on 27.3 (26C5035r). The bit map: our fix-ups are seen working in every start. 0x2200: yes | Large for 27.3.1 | - |
+| 7.26, 7.27: AirDrop's interface, a fix for Chromium, WindowServer's surfaces without a copy, more vnodes (78,848) | AirDrop: `baldur-awdl=1`. Vnodes: 65,536 (`0106`) | - | - |
+| iceland-gpu-userland: branches `prep/wave731-gpu-and-music`, `test/auth-macos-w728` | No patch after 0214 | - | - |
+
+### The Y700 ports
+
+| Repository | What is new | Here | Effort | Risk |
+|---|---|---|---|---|
+| MiaM1ku/Y700-5th-Gen-macOS (same tablet) v0.2.9 and v0.2.10 (`cf89f02`) | `8f6ff41`: Activity Monitor shows the system's share of the processors again; a charge limit; USB devices plugged in at the start; one monitor's quirk. `8d78916`: **AirDrop's interface at full duty slows Wi-Fi**, their script holds it down | System's share: ours says 0.0 % for the same reason (`config_skip_precise_user_kernel_time`); taking it back costs a clock read at every entry into the kernel. AirDrop: ours is on (`baldur-awdl=1`): measure Wi-Fi with and without | Small | Low |
+| chenyuhao0628/legion-y700-gen4-macos toolkit 5.0 to 5.4 (`f8c46e0`) | `f03cbd2`: the display controller scales instead of the GPU, in every scaled resolution at 60 to 165 Hz; `83aa233`: pointer pictures that a newer one replaces are dropped | No: GPU | Large | Medium |
+| minghangfeng-maker/y700g5-macos (`875f363`) | Wi-Fi, Bluetooth and sound now, from the wuji and baldur code | Works here | - | - |
+| buhuisi/UniXNU-baldur (`a1f5aaa`) | iPadOS, firmware tools | Nothing to take | - | - |
+| seilent/UniXNU-tb321fu, branch `y700-unixnu-step5` (`6f5e7ad`) | Work on the Gen 3 | Not read | - | - |
+
+### Other tablets, and UniXNU
+
+| Repository | What is new | Here | Effort | Risk |
+|---|---|---|---|---|
+| UniXNU/Adreno740 (`9bf9160`) | `8518725` (PR 47): the ring is proven empty before the processor changes its page table while jobs are replayed; `b19dad6`, `5541832`: a preemption that never ends; `320bac6`, `f91b71b`: waiting for the display | No: ours is `0bd6c5e`, and it neither replays that way nor preempts | Medium | Low |
+| UniXNU/NativeMetal (`6e484f5`) | `100be55` (PR 137), above; `f1194d1` | No | Large | Medium |
+| UniXNU/UniXNU (`e839161`) | `e1a0c0b` (PR 450): generic kernel patches collected, submodules renewed | Two are new to us: an error while decrypting a page, entitlements by team | Small | Low |
+| UniXNU/GopFramebuffer (`526b52c`), UniXNU-sheng v1.0.1 (`9214e84`) | `0e2a917`, `7c485ee`, `82b9ecf`, `e734d66`: sleep, display and standby put in order | Our own display driver | - | - |
+| UniXNU/UniXNU-fuxi (`5ab6168`, 48 commits) | Cameras of an SM8550 | Ours work | - | - |
+| counhopig/xiaomipad-8pro-macos-linux (`f4e8ce2`) | **Its own guides and tests are now under MITNC-1.1 ("MIT + No Capture"): the whole licence stays with every copy, and some companies that train AI models are excluded; a file's own notice decides.** `feat/turnipmetal` was rewritten (`b827c79`) | Take nothing newer from it without a look at the licence | - | - |
+| olivezane/UniXNU-caihong (`f74e49e`) | `2f389de`: touch read by DMA, Wi-Fi's power saving, battery cycles | Touch: by the processor | Medium | Low |
+| a414339491-source/xiaomi-pad6max-macos (`568ccea`) | 1.4 W at rest, hardware encoding, NativeMetal 11 to 14 | Our rest is in `baldur-idle.md` | - | - |
+| mccding/Snapdragon8Elite-Hackintosh v0.7.5 (`7e83fa0`) | Face ID, camera processing, a boot menu | No | Large | - |
+| TongHuaQWQ/macOS-ForUke v1.0.0 (`4864aad`), K1ym/UniXNU-wuji-macos (`76fd3da`), NativeMetal-wuji (`8fb4da5`), chashaochang (`ade3784`) | First release; macOS on the sister tablet; small corrections | Nothing to take | - | - |
+
+Nothing new since the last look: J3n5en, K1ym/UniXNU-wuji, K1ym/uefi-wuji, Nothing1024, UniXNU's AdrenoMetal, ArmCpu, Ath12kWifi, QcaBluetooth, QcomIris and
+ShengUfs (main), Xianbei233, ainexur68, breezeczz, ht94911, ixame, joonhoekim, lenzhang, miaoyu114514-coder, ndq2002-source, zhangxucheng018, 5aaee9,
+daisukiKaffuChino, miner7222 (reached this time), wzfh001.

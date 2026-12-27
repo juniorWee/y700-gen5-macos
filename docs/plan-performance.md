@@ -99,6 +99,8 @@ It is a driver of our own (`package/BaldurPower/BaldurLlcc.*`), not a kernel pat
 
 ## 3. A plug-in for Photoshop and Resolve
 
+- **Status, 27 December.** Image A ran (round 107): `5 of 8 tests right`, the three expected failures (`lanes`, `kernel3`, `kernel8`) and no other; the figures are the
+  baseline in `performance.md`, "Round 107". B, C, D and Dh follow tonight.
 - **Hypothesis.** The large programs are not limited by composition but by what the compute side gets wrong or stops. The series question of rounds 84 to 98 is
   open only here: on drags all series are the same.
 - **First a benchmark for work.** The lab has nothing that measures it. One tool that uses only what macOS brings: a chain of Core Image filters on a
@@ -251,6 +253,9 @@ upright desktop on the same panel size. It would save the turn (0.95 to 1.2 ms o
   every program that is *not* a service to the two fast cores. On UniXNU-iceland it is not even compiled (`CONFIG_SCHED_EDGE` needs `__ARM_AMP__`, which their board leaves out), so their "PASS" says nothing about it.
   What it would take to go further: first measure how much time services spend on the fast cores (`proc_pid_rusage`, `ri_user_ptime` and `ri_system_ptime` against the whole, under the 20-minute load). Only if that is
   more than a few per cent: forbid the fast cores to take a service's work (the steal path in `sched_clutch.c`, by `trp_apptype`), about 40 lines behind `baldur-ecore-daemons=1`.
+- **The kernel's own checks off.** Found on 27 December (`community.md`): `validation_disables=0x11C44` on the first boot line switches off what a DEVELOPMENT kernel checks and Apple's does not. yzddmr6 got
+  16 to 18 % off every program start by leaving the assertions out. Built, not run: `images/baldur-m3-checks124-lab.img` and its control `-checks124c-`; `performance.md`, "The kernel's checks". Two rounds of 500 s,
+  so it can go before anything larger.
 - **The clock read without a trap.** yzddmr6 issue 364: 170 → 40 ns. No such patch was found in our tree; measure with a small loop first.
 - **Storage completions on their own thread.** chenyuhao0628 `5f07be9`: random reads +36 %. Ours reads 4 KiB in 55 us and 2,050 MB/s in sequence, so late in the list.
 

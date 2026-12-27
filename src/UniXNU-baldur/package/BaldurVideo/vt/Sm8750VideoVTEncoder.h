@@ -11,6 +11,7 @@
 #include <string.h>
 #include "Sm8750VideoVTWire.h"
 #include "Sm8750VideoVTContract.h"
+#include "Sm8750VideoHEVC.h"
 #include "../VideoEncGeometry.h"
 #include "../VideoEncSession.h"
 
@@ -350,6 +351,13 @@ struct EncSettings {
     else if (strncmp(p, "Main10_", 7) == 0) { profile = 2; p += 7; }
     else return false;
     if (!strcmp(p, "AutoLevel")) { level = kAutoLevel; return true; }
+    if (baldurvideo::gFix) {
+      // The low-latency rate control names every level of H.265 table A.8, 1 to 6.2. A name refused here took the profile with it.
+      static const uint8_t kLevels[] = {10, 20, 21, 30, 31, 40, 41, 50, 51, 52, 60, 61, 62};
+      for (const uint8_t l : kLevels)
+        if (p[0] == '0' + l / 10 && p[1] == '_' && p[2] == '0' + l % 10 && !p[3]) { level = sm8750video::hevc::level(l * 3u); return true; }
+      return false;
+    }
     if (!strcmp(p, "3_1")) { level = 4; return true; }
     if (!strcmp(p, "4_0")) { level = 5; return true; }
     if (!strcmp(p, "4_1")) { level = 6; return true; }
@@ -745,8 +753,8 @@ inline int supportedProperties(vtwire::Plist &p, bool hevc = false)
   const int dBoolRO = mk(vBool, vRO);
   const int dBoolRW = mk(vBool, vRW);
   const int dNumRW = mk(vNum, vRW);
-  const int dStrRW = mk(vStr, vRW);
   const int dAnyRW = p.dict(&kRW, &vRW, 1);
+  const int dStrRW = baldurvideo::gFix ? dAnyRW : mk(vStr, vRW);   // VideoToolbox has no type "String"
 
   // Exact macOS SDK VTCompressionProperties.h kVTProfileLevel_* values supported by this encoder.
   static const char *const kHevcSdkLevels[] = {

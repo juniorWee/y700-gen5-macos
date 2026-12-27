@@ -26,6 +26,11 @@ Licence: BSD-2-Clause-Patent, see LICENSE. What it is made from (all of it BSD-2
 - K1ym/UniXNU-wuji d3bea0e765e3, scripts/wuji_bt.cpp: ideas only (emptying the TX FIFO after a stopped command, 115200 as the last resort).
 - mzakamin-hub/UniXNU-iceland a059578f5718, drivers/xnu/bsd/dev/hakios_iceland_bt.c: an idea only (icebt_kick: the driver has bluetoothd started
   again) -> BtDaemons.{h,c}.
+- yzddmr6/onepluspad-2pro-macos, dev branch, 26 and 27 December 2026, drivers/soc/bluetooth/ErhaiBtHciShim.h: 547f025 (the scan's
+  duplicate filter is byte 3 of 0xfdd0 04 39, byte 13 is its priority; with percyHu1997), eb2e890 (LE Connection Update Complete stays in the
+  event mask; SilverCoastR), 5e638ed (a refused scan stop leaves the scan on; cyq1017) -> BtHciShim.h, all behind baldur-bt-fix=1.
+  Not taken: 4e93768 (wide-band speech; needs their newer SCO part), 6ee1416 (restart after a controller crash), bf737b4 (a sleep must not break
+  a frame: this driver stops nothing for a sleep).
 
 Facts only, no code: joonhoekim/tb323fu-linux 26d6c9172850 (Linux on this tablet: patch 0030, notes), Linux drivers/bluetooth/btqca.c and
 hci_qca.c, drivers/tty/serial/qcom_geni_serial.c, drivers/clk/qcom/gcc-kaanapali.c, drivers/pinctrl/qcom/pinctrl-kaanapali.c (GPL-2.0), this

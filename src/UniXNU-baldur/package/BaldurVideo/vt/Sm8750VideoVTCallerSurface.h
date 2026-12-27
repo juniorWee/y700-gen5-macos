@@ -41,12 +41,15 @@ struct Caller {
   bool locked = false;
 };
 
-inline void lock(Caller &c, uint32_t options)
+// With baldur-video-fix=1 false when IOSurface refused the lock: then nothing is read, written or unlocked. Without it always true, as before.
+inline bool lock(Caller &c, uint32_t options)
 {
-  if (!c.surface || c.locked) return;
-  deviceLockSurface(c.surface, options);
+  if (!c.surface) return !baldurvideo::gFix;
+  if (c.locked) return true;
+  if (deviceLockSurface(c.surface, options) != kIOReturnSuccess && baldurvideo::gFix) return false;
   c.lockOptions = options;
   c.locked = true;
+  return true;
 }
 
 inline void unlock(Caller &c)

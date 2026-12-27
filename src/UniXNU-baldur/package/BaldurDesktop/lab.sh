@@ -415,6 +415,38 @@ glass_pass() {
     for app in "System Settings" TextEdit Safari; do pkill -x "$app"; done
 }
 
+# baldur-lab=500: what the kernel's own work costs, for the image with the kernel's checks off (validation_disables=, docs/performance.md, "The kernel's
+# checks") and its control: forks, program starts, system calls, a pipe between two programs, fresh memory. Seven passes, all with macOS's own tools; the last
+# report has each line's median. The first says which checks are off, so that a word that never reached the kernel is seen at once.
+kernel_costs() {
+    desktop_there || return
+    sleep 60                                    # the programs that start with the desktop
+    costs=/private/var/tmp/baldur-costs.txt
+    rm -f "$costs"
+    report kernel-checks.txt 10 'sysctl kern.kern_feature_overrides vm.madvise_free_debug_sometimes kern.bootargs hw.pagesize vm.loadavg'
+    for pass in 1 2 3 4 5 6 7; do
+        report "kernel-costs-$pass.txt" 50 '
+            each() {    # a loop that did not run to its end has no time
+                if took=$(/usr/bin/time -p /bin/dash -e -c "$2" 2>&1 >/dev/null); then echo "$1: $(echo "$took" | grep "^real\|^user\|^sys" | tr "\n" " ")"
+                else echo "$1: FAILED: $(echo "$took" | head -1)"; fi
+            }
+            sysctl vm.loadavg
+            {
+                each "1000 forks" "i=0; while [ \$i -lt 1000 ]; do ( : ); i=\$((i+1)); done"
+                each "400 program starts" "i=0; while [ \$i -lt 400 ]; do /usr/bin/true; i=\$((i+1)); done"
+                each "1000000 system calls" "/bin/dd if=/dev/zero of=/dev/null bs=1 count=500000 2>/dev/null"
+                each "200000 bytes through a pipe, one by one" "[ \$(/bin/dd if=/dev/zero bs=1 count=200000 2>/dev/null | /bin/dd bs=1 2>/dev/null | wc -c) -eq 200000 ]"
+                each "8 times 256 MB of fresh memory" "for i in 1 2 3 4 5 6 7 8; do /bin/dd if=/dev/zero of=/dev/null bs=256m count=1 2>/dev/null; done"
+            } | tee -a '"$costs"
+        sleep 3
+    done
+    report kernel-medians.txt 10 "sed 's/: .*//' $costs | sort -u | while read -r what; do
+        echo \"\$what: \$(grep -F \"\$what: real \" $costs | wc -l) passes, real \$(grep -F \"\$what: real \" $costs | sed 's/.*: real //; s/ .*//' | sort -n | sed -n 4p) s, sys \$(
+            grep -F \"\$what: real \" $costs | sed 's/.* sys //; s/ .*//' | sort -n | sed -n 4p) s\"; done"
+    report kernel-load.txt 20 "dmesg | grep -a 'BALDUR Load' | tail -20 | cut -c1-600"
+    rm -f "$costs"
+}
+
 # baldur-lab=1750: the idle desktop's power, 300 s each: as it is, lower clock floors, hardly any, lower floors at 60 Hz, as it is at 60 Hz. The
 # kernel's Load and Idle lines (every 60 s) carry the battery's power; with baldur-cpuidle-ab=150 the retention state changes inside each stretch.
 heat() {
@@ -619,6 +651,9 @@ while read -r word value <&3; do
             memory_path 3<&- &
         elif [ "$value" -eq 480 ]; then
             glass_pass 3<&- &
+        elif [ "$value" -eq 500 ]; then
+            kernel_costs 3<&- &
+            bench=$!
         elif [ "$value" -eq 1750 ]; then
             heat 3<&- &
         elif [ "$value" -gt 900 ]; then

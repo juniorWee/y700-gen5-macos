@@ -45,6 +45,8 @@ struct BtHciShim {
 
   // Nothing is answered, corrected or held back; only whole frames are passed on (baldur-bt-raw=1: a host stack that speaks Qualcomm).
   bool passThrough = false;
+  // baldur-bt-fix=1: the corrections of yzddmr6/onepluspad-2pro-macos of 27 December 2026 (UPSTREAM). Off: as before.
+  bool fix = false;
 
   uint8_t txBuf[kTxBufBytes] = {};
   size_t txHave = 0;
@@ -355,6 +357,9 @@ struct BtHciShim {
       if (!hasLeFeatures || (leFeatures[5] & 0x18u) == 0u) {
         params[5] = uint8_t(params[5] & ~0x01u);
       }
+      // LE Connection Update Complete, whenever connections are reported in either form: bluetoothd's mask for sleep (0x61a7b) leaves it out and
+      // stays in force after the wake; a mouse that connects again then waits for ever for its new interval.
+      if (fix && ((params[0] & 0x01u) != 0u || (params[1] & 0x02u) != 0u)) params[0] = uint8_t(params[0] | 0x04u);
       if ((params[0] & 0x01u) != 0u) {
         if (!hasLeFeatures || (leFeatures[0] & 0x20u) != 0u) params[0] = uint8_t(params[0] | 0x40u);
         if (!hasLeFeatures || (leFeatures[1] & 0x09u) != 0u) params[1] = uint8_t(params[1] | 0x08u);
@@ -640,6 +645,10 @@ struct BtHciShim {
   {
     transSinceUs = 0;
     if (scanTrans == ScanTrans::WaitDisable) {
+      if (fix && status != 0x00u) {   // still scanning, with the old parameters
+        completeSrsScanReply(ncmd, status);
+        return;
+      }
       leScanActive = false;
       scanTrans = ScanTrans::WaitParams;
       stageSynthTx(scanParamsCmd, sizeof(scanParamsCmd));
@@ -654,7 +663,7 @@ struct BtHciShim {
         stageSynthTx(enCmd, sizeof(enCmd));
       }
     } else if (scanTrans == ScanTrans::WaitFinalEnable) {
-      leScanActive = (scanTargetEnable != 0u) && (status == 0x00u);
+      if (!fix || status == 0x00u) leScanActive = (scanTargetEnable != 0u) && (status == 0x00u);
       completeSrsScanReply(ncmd, status);
     }
   }
@@ -733,7 +742,7 @@ struct BtHciShim {
         return true;
       }
       if (plen >= 20u && params[0] == 0x04u && params[1] == 0x39u) {
-        // MultiCore wire layout: [0..1]=04 39, [9]=core0_en, [13]=dup_filter,
+        // MultiCore wire layout: [0..1]=04 39, [3]=dup_filter, [9]=core0_en, [13]=priority (0..3; taken for the filter without the fix),
         // [16]=own_addr_type, [17]=filter_policy, [18]=scanning_phys, [19]=0,
         // [20]=scan_type, [21..22]=interval, [23..24]=window, [25]=flags (when scanning_phys != 0).
         const bool core0On = (params[9] != 0u) && (params[18] != 0u) && (plen >= 26u);
@@ -742,7 +751,7 @@ struct BtHciShim {
         } else {
           const uint16_t interval = uint16_t(params[21]) | (uint16_t(params[22]) << 8);
           const uint16_t window = uint16_t(params[23]) | (uint16_t(params[24]) << 8);
-          startSrsScanTranslation(0xfdd0u, 0x39u, 1u, params[13], params[20], params[16], params[17], interval, window);
+          startSrsScanTranslation(0xfdd0u, 0x39u, 1u, params[fix ? 3 : 13], params[20], params[16], params[17], interval, window);
         }
         return true;
       }
@@ -760,7 +769,7 @@ struct BtHciShim {
       } else {
         const uint16_t interval = uint16_t(params[19]) | (uint16_t(params[20]) << 8);
         const uint16_t window = uint16_t(params[21]) | (uint16_t(params[22]) << 8);
-        startSrsScanTranslation(0xfe3au, 0u, 1u, params[11], params[18], params[14], params[15], interval, window);
+        startSrsScanTranslation(0xfe3au, 0u, 1u, params[fix ? 1 : 11], params[18], params[14], params[15], interval, window);
       }
       return true;
     }

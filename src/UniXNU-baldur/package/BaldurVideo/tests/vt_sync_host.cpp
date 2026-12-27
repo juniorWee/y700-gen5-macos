@@ -187,6 +187,11 @@ static void tiles() {
     {TileSession t;auto *f=t.dtil(1,1);t.exit(invalidated);assert(!t.emit(*f));t.once({1});}    // async, no picture yet
   }
   {TileSession t;auto *f=t.dtil(1,0);assert(t.emit(*f));t.exit(false);t.once({1});assert(t.errorReply[1]==1);} // ACK never came
+  // Its TDem was claimed and not sent, because the session ended in between: owed again with baldur-video-fix=1, never sent before.
+  for(bool fix:{true,false}){
+    baldurvideo::gFix=fix;TileSession t;auto *f=t.dtil(1,1);assert(f->completion.claimEmit());f->completion.sent(false);t.exit(false);
+    assert(t.tdem[1]==(fix?1u:0u));
+  }
   {TileSession t;auto *f=t.dtil(1,1);assert(!t.emit(*f,true));t.exit(false);t.once({1});}       // copy into the canvas failed
   {TileSession t;auto *f=t.dtil(1,0);t.clock+=stream::Completion::SyncDeadlineMs;assert(!t.emit(*f));t.exit(false);t.once({1});}
   // A full window: four published, one held, one sync, then two more admitted before the decoder fails.
@@ -201,4 +206,4 @@ static void tiles() {
   {stream::Record f;f.phase=stream::Phase::Submitted;f.completion.begin(0,9,0);assert(!stream::exitEmit(f,false,false));}
   {stream::Record f;f.phase=stream::Phase::Submitted;f.completion.begin(1,9,0);assert(!stream::exitEmit(f,false,true)&&stream::exitEmit(f,false,false));}
 }
-int main(){success(0);success(2);failures();asynchronousRegression();tiles();std::puts("V9 sync host PASS selector-release reentry ACK-before-reply single-owner cancel send-failure deadline async-window4 one-TDem-per-dtil");}
+int main(){success(0);success(2);failures();asynchronousRegression();tiles();baldurvideo::gFix=true;success(0);success(2);failures();asynchronousRegression();tiles();std::puts("V9 sync host PASS selector-release reentry ACK-before-reply single-owner cancel send-failure deadline async-window4 one-TDem-per-dtil");}

@@ -19,6 +19,7 @@ std::vector<uint8_t> backing(8192 + 115200);
 uint64_t allocSize = 115200;
 task_t lastTask = nullptr;
 unsigned live = 0, locks = 0, unlocks = 0;
+IOReturn nextLockResult = kIOReturnSuccess;
 uint32_t lockOptions = ~0u, unlockOptions = ~0u;
 struct Object : OSObject {
   IOMemoryDescriptor memory;
@@ -42,7 +43,13 @@ uint64_t surfacePlaneHeight(const OSObject *, uint32_t p) { return 240 >> p; }
 uint64_t surfacePlaneOffset(const OSObject *, uint32_t p) { return p ? 76800 : 0; }
 uint64_t surfacePlaneBytesPerRow(const OSObject *, uint32_t) { return 320; }
 uint8_t surfacePlaneCompression(const OSObject *, uint32_t) { return 0; }
-IOReturn deviceLockSurface(OSObject *, uint32_t options) { ++locks; lockOptions = options; return kIOReturnSuccess; }
+IOReturn deviceLockSurface(OSObject *, uint32_t options) {
+  ++locks;
+  lockOptions = options;
+  const IOReturn rc = nextLockResult;
+  nextLockResult = kIOReturnSuccess;
+  return rc;
+}
 IOReturn deviceUnlockSurface(OSObject *, uint32_t options) { ++unlocks; unlockOptions = options; return kIOReturnSuccess; }
 } }
 
@@ -82,6 +89,19 @@ static void callerTest() {
   release(c);
   assert(unlocks == 2);
   assert(live == 0);
+  // Refused by IOSurface: with baldur-video-fix=1 false and nothing to unlock; before, taken for locked.
+  for (bool fix : {true, false}) {
+    baldurvideo::gFix = fix;
+    const unsigned before = unlocks;
+    assert(lock(c, kLockWrite) == !fix && !c.locked);
+    for (uint32_t opts : {kLockWrite, kLockReadOnly}) {
+      assert(resolve(ownerTask, 7, c));
+      nextLockResult = kIOReturnNotFound;
+      assert(lock(c, opts) == !fix && c.locked == !fix);
+      release(c);
+    }
+    assert(live == 0 && unlocks == before + (fix ? 0 : 2));
+  }
   allocSize = backing.size();
   assert(!resolve(ownerTask, 7, c));
   assert(!c.surface && live == 0);

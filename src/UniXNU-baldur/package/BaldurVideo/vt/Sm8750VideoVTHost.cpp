@@ -41,6 +41,12 @@ struct Session {
   uint32_t native = 0, selectedCodec = 0;
   IOLock *lock = nullptr;
   bool started=false, stopping=false, invalidating=false, workerRunning=false;
+  // baldur-video-fix=1: a dinv waits here for the worker, which answers it as its last act (lastAnswers). invalidating stays false; closing: the
+  // session goes away now, nobody waits for the guest any more.
+  bool invalidatePending=false, closing=false;
+  uint64_t invalidateRequest=0;
+  sm8750video::stream::Owed owed;
+  unsigned sendTries=0;
   sm8750video::codec::Config config;
   sm8750video::hevcra::State hevcAccess{true};
   sm8750video::hevc::PocTracker hevcPoc;
@@ -169,9 +175,11 @@ bool copyFrame(Session *s,const Frame &f,sm8750video::vtsurface::Caller &c) {
   if(!f.memory || f.memory->getLength()<f.length || !f.cpu || !contract::layout(f.layout,f.length) || !contract::surface(c.layout,f.layout.width,f.layout.height,f.layout.format)){failure(s,60,kBadData);return false;}
   const IOReturn prepared=c.memory->prepare();
   if(prepared){failure(s,61,int(prepared));return false;}
-  sm8750video::vtsurface::lock(c,sm8750video::vtsurface::kLockWrite);
-  bool ok=copyToDescriptor(f,c.layout,c.memory,c.offset);
-  sm8750video::vtsurface::unlock(c);
+  bool ok=sm8750video::vtsurface::lock(c,sm8750video::vtsurface::kLockWrite);
+  if(ok){
+    ok=copyToDescriptor(f,c.layout,c.memory,c.offset);
+    sm8750video::vtsurface::unlock(c);
+  }
   const IOReturn completed=c.memory->complete();
   if(completed){failure(s,83,int(completed));ok=false;}
   if(!ok)failure(s,62,kNoMemory);
@@ -183,9 +191,11 @@ bool copyTile(Session *s,const Frame &f,Session::Tile &t) {
      !contract::placement(t.surface.layout,f.layout.format,f.layout.width,f.layout.height,t.at)){failure(s,60,kBadData);return false;}
   const IOReturn prepared=t.surface.memory->prepare();
   if(prepared){failure(s,61,int(prepared));return false;}
-  sm8750video::vtsurface::lock(t.surface,sm8750video::vtsurface::kLockWrite);
-  bool ok=copyToDescriptor(f,t.surface.layout,t.surface.memory,t.surface.offset,&t.at);
-  sm8750video::vtsurface::unlock(t.surface);
+  bool ok=sm8750video::vtsurface::lock(t.surface,sm8750video::vtsurface::kLockWrite);
+  if(ok){
+    ok=copyToDescriptor(f,t.surface.layout,t.surface.memory,t.surface.offset,&t.at);
+    sm8750video::vtsurface::unlock(t.surface);
+  }
   const IOReturn completed=t.surface.memory->complete();
   if(completed){failure(s,83,int(completed));ok=false;}
   if(!ok)failure(s,62,kNoMemory);
@@ -199,13 +209,19 @@ void releaseSurfaces(Session *s){
 }
 // The message a frame's or tile's original request and completion use.
 uint32_t replyType(const Session *s){return s->tiles?cc("dtil"):cc("dfrm");}
+// Caller holds the session lock.
+bool sendRequest(Session *s,const Writer &w,const uint8_t *b,uint64_t id,uint32_t type){
+  if(!send(s->client,w,b))return false;
+  s->owed.add(id,type);return true;
+}
 bool request(Session *s,Writer &w,const uint8_t *b,uint64_t id,uint32_t type){
   // Queue transport while holding the cancellation fence. The send callback
   // only appends to the receive queue; selector3/guest ACK runs independently.
-  IOLockLock(s->lock);const bool admitted=!s->stopping&&!s->invalidating&&!s->firstError&&s->guest.begin(id,type,nowMs());
+  IOLockLock(s->lock);const bool live=!s->stopping&&!s->invalidating&&!s->firstError;const bool admitted=live&&s->guest.begin(id,type,nowMs());
   s->replyHasSurface=false;s->replyError=kDecodeError;
-  const bool ok=admitted&&send(s->client,w,b);IOLockUnlock(s->lock);
-  if(!ok)failure(s,30,kDecodeError);return ok;
+  const bool ok=admitted&&sendRequest(s,w,b,id,type);IOLockUnlock(s->lock);
+  // A session that is being ended is no failure: its frames complete without an error.
+  if(!ok&&(live||!baldurvideo::gFix))failure(s,30,kDecodeError);return ok;
 }
 // Caller holds the session lock; exactly one original reply may be claimed.
 bool syncReply(Session *s,sm8750video::stream::Record &f,int error){
@@ -294,6 +310,31 @@ bool answerAdmission(Session *s,sm8750video::stream::Record &f,uint64_t id,bool 
   }
   return sent;
 }
+// Caller holds the session lock. A frame that ends without a picture: Asynchronous=1, FrameDropped=2. Invalidation is no error.
+// With the word a full queue is given time (half a second for all of a session's frames together): a completion that is lost hangs its caller.
+void emitDropped(Session *s,uint64_t token,const uint8_t *canvas){
+  uint8_t b[192];Writer w(b,sizeof b);const uint64_t id=s->nextRequest++;
+  const uint32_t type=completionMessage(s,w,id,int64_t(token),s->invalidatePending&&!s->firstError?0:kDecodeError,3,canvas);
+  while(!sendRequest(s,w,b,id,type)&&baldurvideo::gFix&&!s->closing&&s->sendTries++<100){IOLockUnlock(s->lock);IOSleep(5);IOLockLock(s->lock);}
+}
+// The worker's last act with baldur-video-fix=1; it holds the session lock. On the answer to dinv VideoToolbox drops the guest's session, which every
+// Demt needs, and then waits for the frames without a limit (VTDecompressionSessionInvalidate): the guest must have taken every Demt first. Before,
+// a program that closed a film with pictures still on their way hung in there; Chrome uses that thread for all its films. A guest that does not
+// answer gets two seconds, as for any other request. Here and not in the message's own thread, which holds the lock the guest's answers need.
+void lastAnswers(Session *s){
+  const uint64_t until=nowMs()+2000;
+  while(s->owed.count&&!s->closing&&nowMs()<until){
+    uint64_t deadline;clock_interval_to_deadline(100,kMillisecondScale,&deadline);
+    IOLockSleepDeadline(s->lock,&s->owed,deadline,THREAD_UNINT);
+  }
+  if(s->owed.count)baldur_video_log("vt: the guest left %u requests without an answer (closing %u)",s->owed.count,unsigned(s->closing));
+  s->owed.count=0;
+  while(s->invalidatePending){
+    Header h;h.type=cc("dinv");h.request=s->invalidateRequest;memcpy(h.uuid,s->uuid,16);
+    if(status(s->client,h,s->closeError?kDecodeError:0)||s->closing||s->sendTries++>=100)s->invalidatePending=false;
+    else{IOLockUnlock(s->lock);IOSleep(5);IOLockLock(s->lock);}
+  }
+}
 void attributes(Session *s,uint32_t codedW,uint32_t codedH);
 void worker(void *arg,wait_result_t){
   Session *s=static_cast<Session *>(arg);thread_set_thread_name(current_thread(),"baldur-video-dec");
@@ -366,16 +407,19 @@ void worker(void *arg,wait_result_t){
             uint32_t zcIova=0;int zcSlot=-1;int bindRc=0;
             if(!refusal){
               // The VPU writes the surface from here to the frame's FBD: hold IOSurface's device lock that long.
-              sm8750video::vtsurface::lock(c,sm8750video::vtsurface::kLockWrite);
-              bindRc=baldur_video_native_zerocopy_bind(s->native,c.memory,plan.offset,l.bytes,&zcIova,&zcSlot);
-              if(bindRc==sm8750video::kErrSmmu){
-                sm8750video::vtsurface::release(c);
-                failure(s,70,bindRc);break;
+              if(!sm8750video::vtsurface::lock(c,sm8750video::vtsurface::kLockWrite)){
+                refusal="lock";
+              }else{
+                bindRc=baldur_video_native_zerocopy_bind(s->native,c.memory,plan.offset,l.bytes,&zcIova,&zcSlot);
+                if(bindRc==sm8750video::kErrSmmu){
+                  sm8750video::vtsurface::release(c);
+                  failure(s,70,bindRc);break;
+                }
+                if(bindRc==1)refusal="slot-busy";
+                else if(bindRc==sm8750video::kErrNoMemory)refusal="slots-full";
+                else if(bindRc!=0)refusal="memory";
+                if(refusal)sm8750video::vtsurface::unlock(c);
               }
-              if(bindRc==1)refusal="slot-busy";
-              else if(bindRc==sm8750video::kErrNoMemory)refusal="slots-full";
-              else if(bindRc!=0)refusal="memory";
-              if(refusal)sm8750video::vtsurface::unlock(c);
             }
             if(!refusal){
               const int rrc=baldur_video_native_raw_requeue(s->native,uint32_t(freeIdx),zcIova,zcSlot);
@@ -639,16 +683,10 @@ void worker(void *arg,wait_result_t){
   const bool finish=s->finishWanted;const uint64_t finishID=s->finishRequest;s->finishWanted=false;
   // Error dispositions are sent exactly once. Invalidation instead aborts the
   // old epoch and joins; it never sends a successful late frame.
-  if(!invalidated && s->current && !s->currentAccepted && !s->currentEmitted){
-    uint8_t b[160];Writer w(b,sizeof b);w.header(cc("Demt"),FlagHostRequest,s->uuid,s->nextRequest++);
-    w.s64(cc(",frm"),int64_t(s->currentToken));w.s32(cc(",err"),kDecodeError);w.u32(cc(",inf"),3);
-    IOLockUnlock(s->lock);send(s->client,w,b);IOLockLock(s->lock);
-  }
-  if(s->tiles)for(unsigned i=0;i<sm8750video::stream::Credits;++i)if(sm8750video::stream::exitEmit(s->frames.frames[i],true,invalidated)){
-    uint8_t b[192];Writer w(b,sizeof b);
-    completionMessage(s,w,s->nextRequest++,int64_t(s->frames.frames[i].token),kDecodeError,3,s->tile[i].canvas);
-    IOLockUnlock(s->lock);send(s->client,w,b);IOLockLock(s->lock);
-  }
+  // With baldur-video-fix=1 invalidated is never true here: whatever ended the session, each accepted frame completes exactly once.
+  if(!invalidated && s->current && !s->currentAccepted && !s->currentEmitted)emitDropped(s,s->currentToken,nullptr);
+  if(s->tiles)for(unsigned i=0;i<sm8750video::stream::Credits;++i)
+    if(sm8750video::stream::exitEmit(s->frames.frames[i],true,invalidated))emitDropped(s,s->frames.frames[i].token,s->tile[i].canvas);
   // A synchronous original has exactly one reply owner on every path; never emit a second frame after a
   // Demt attempt or allow a late successful reply.
   for(auto &f:s->frames.frames)if(f.phase!=sm8750video::stream::Phase::Free&&f.completion.synchronous){
@@ -668,16 +706,8 @@ void worker(void *arg,wait_result_t){
     sm8750video::stream::completeHeldReply(s->frames.frames[i],plan,sent);
   }
   contract::RejectedFrame rejection;
-  while(s->rejected.pop(rejection))if(!invalidated){
-    uint8_t b[160];Writer w(b,sizeof b);w.header(cc("Demt"),FlagHostRequest,s->uuid,s->nextRequest++);
-    w.s64(cc(",frm"),rejection.token);w.s32(cc(",err"),kDecodeError);w.u32(cc(",inf"),3);
-    IOLockUnlock(s->lock);send(s->client,w,b);IOLockLock(s->lock);
-  }
-  if(!s->tiles)for(auto &f:s->frames.frames)if(sm8750video::stream::exitEmit(f,false,invalidated)){
-    uint8_t b[160];Writer w(b,sizeof b);w.header(cc("Demt"),FlagHostRequest,s->uuid,s->nextRequest++);
-    w.s64(cc(",frm"),int64_t(f.token));w.s32(cc(",err"),kDecodeError);w.u32(cc(",inf"),3);
-    IOLockUnlock(s->lock);send(s->client,w,b);IOLockLock(s->lock);f.phase=sm8750video::stream::Phase::Emitted;
-  }
+  while(s->rejected.pop(rejection))if(!invalidated)emitDropped(s,uint64_t(rejection.token),nullptr);
+  if(!s->tiles)for(auto &f:s->frames.frames)if(sm8750video::stream::exitEmit(f,false,invalidated)){emitDropped(s,f.token,nullptr);f.phase=sm8750video::stream::Phase::Emitted;}
   s->frames.cancel();IOLockUnlock(s->lock);
   baldur_video_native_cancel(s->native);
   if(s->frame.hasFrame())baldur_video_native_frame_release(s->native,&s->frame);
@@ -695,11 +725,11 @@ void worker(void *arg,wait_result_t){
         s->native,(unsigned long long)s->copyFrames,(unsigned long long)s->copyTotalUs,(unsigned long long)s->copyMaxUs,
         (unsigned long long)sessionIrqs,(unsigned long long)s->workerWakeups,(unsigned long long)s->zcFrames,
         (unsigned long long)s->zcRefused,s->zcLastRefusal);
-  IOLockLock(s->lock);s->native=0;s->workerRunning=false;IOLockWakeup(s->lock,&s->workerRunning,false);IOLockUnlock(s->lock);
+  IOLockLock(s->lock);s->native=0;if(baldurvideo::gFix)lastAnswers(s);s->workerRunning=false;IOLockWakeup(s->lock,&s->workerRunning,false);IOLockUnlock(s->lock);
   thread_terminate(current_thread());
 }
 void teardown(Session *s) {
-  IOLockLock(s->lock);s->invalidating=true;s->stopping=true;
+  IOLockLock(s->lock);s->invalidating=!baldurvideo::gFix;s->stopping=s->closing=true;IOLockWakeup(s->lock,&s->owed,false);
   baldur_video_native_wake();
   while(s->workerRunning)IOLockSleep(s->lock,&s->workerRunning,THREAD_UNINT);
   IOLockUnlock(s->lock);
@@ -739,13 +769,16 @@ void attributes(Session *s,uint32_t codedW,uint32_t codedH) {
 int start(Session *s,const Header &h,const uint8_t *m,uint32_t n,bool tiles) {
   IOLockLock(s->lock);const bool started=s->started||s->stopping;IOLockUnlock(s->lock);if(started)return kBadState;
   contract::FormatReport r;if(!descriptor(s->client,h,m,n,r,&s->config)||s->config.format()!=s->selectedCodec)return kUnsupported;
-  uint8_t requirements[1024];Writer w(requirements,sizeof requirements);
+  struct Room{uint8_t *p=nullptr;uint32_t n=0;~Room(){if(p)IOFree(p,n);}} room;
+  if(tiles){
+    room.n=baldurvideo::gFix?contract::kTileStartBytes:contract::kTileStartBytesBefore;
+    room.p=static_cast<uint8_t *>(IOMalloc(room.n));if(!room.p)return kNoMemory;
+  }
+  Writer w(room.p,room.n);
   if(tiles){
     Plist *p=new Plist();if(!p)return kNoMemory;
-    const int cba=contract::canvasAttributes(*p,s->config.pixelFormat());
-    const int tdr=contract::tileRequirements(*p,*sm8750video::caps::findById(s->config.codec()));
-    w.header(cc("TDsr"),0,s->uuid,0);w.plist(cc(",cba"),*p,cba);w.plist(cc(",tdr"),*p,tdr);delete p;
-    if(!w.ok())return kNoMemory;
+    const bool fits=contract::tileStart(w,s->uuid,s->config.pixelFormat(),*sm8750video::caps::findById(s->config.codec()),*p);delete p;
+    if(!fits)return kNoMemory;
   }
   const int rc=baldur_video_native_open(&s->native);if(rc)return kNotAvailableNow; // BALDUR: a core out of service is not this stream's fault either
   if(const int prc=baldur_video_native_prepare(s->native,&s->config)){
@@ -755,10 +788,12 @@ int start(Session *s,const Header &h,const uint8_t *m,uint32_t n,bool tiles) {
                                                              s->config.s.codedWidth,s->config.s.codedHeight,s->config.depth);
   s->dpbaExtRight=initAttr.extendedPixelsRight;
   s->dpbaExtBottom=initAttr.extendedPixelsBottom;
+  // Without its requirements the guest would send no tile and wait. Before baldur-video-fix=1 nobody looked whether they were sent.
+  if(tiles&&baldurvideo::gFix&&!send(s->client,w,room.p)){s->closeError=baldur_video_native_close(s->native);s->native=0;return kNoMemory;}
   s->tiles=tiles;s->started=true;s->workerRunning=true;thread_t t=nullptr;
   if(kernel_thread_start(worker,s,&t)!=KERN_SUCCESS){s->workerRunning=false;s->stopping=true;s->closeError=baldur_video_native_close(s->native);s->native=0;return kNoMemory;}
   thread_deallocate(t);
-  if(tiles)send(s->client,w,requirements);else attributes(s,s->config.s.codedWidth,s->config.s.codedHeight);
+  if(tiles){if(!baldurvideo::gFix)send(s->client,w,room.p);}else attributes(s,s->config.s.codedWidth,s->config.s.codedHeight);
   baldur_video_log("vt: %s native session %u %ux%u codec %08x profile %u level %u depth %u",tiles?"dsts tile":"dsta",
         s->native,s->config.s.width,s->config.s.height,s->config.format(),s->config.s.profile,s->config.s.level,s->config.depth);
   return 0;
@@ -915,7 +950,7 @@ int baldur_video_vthost_message(void *host,const uint8_t *m,uint32_t n,const uin
     IOLockLock(c->lock);s=find(c,h.uuid);IOLockUnlock(c->lock);
     if(!s)return -1;
     IOLockLock(s->lock);const bool expected=s->guest.matches(h.request,h.type)&&!s->guest.expired(nowMs())&&!s->stopping;IOLockUnlock(s->lock);
-    if(!expected)return -1;
+    if(!expected&&!baldurvideo::gFix)return -1;
     int32_t error=0;paramS32(m,n,cc(",err"),error);Param uuid;bool hasSurface=false;
     if(h.type==cc("Dbuf")&&!error){
       hasSurface=surfaces==1&&param(m,n,cc(",uui"),uuid)&&uuid.type==cc("=uui")&&uuid.size==16;
@@ -924,9 +959,12 @@ int baldur_video_vthost_message(void *host,const uint8_t *m,uint32_t n,const uin
     bool woke=false;
     IOLockLock(s->lock);
     if(s->guest.matches(h.request,h.type)&&!s->guest.expired(nowMs())&&!s->stopping){s->replyError=error;s->replyHasSurface=hasSurface;if(hasSurface){s->replySurfaceID=ids[0];memcpy(s->replyUuid,uuid.value,16);}s->guest.reply(h.request,h.type);woke=true;}
+    // An answer that is owed is taken even when nobody waits for it any more.
+    const bool owed=s->owed.take(h.request,h.type);
+    if(owed&&!s->owed.count)IOLockWakeup(s->lock,&s->owed,false);
     IOLockUnlock(s->lock);
     if(woke)baldur_video_native_wake();
-    return 0;
+    return owed||!baldurvideo::gFix?0:-1;
   }
   const bool sample=h.type==cc("dfrm")||h.type==cc("dtil");
   const bool fragment=(h.flags==FlagFragment&&sample);
@@ -1043,7 +1081,7 @@ int baldur_video_vthost_message(void *host,const uint8_t *m,uint32_t n,const uin
     case cc("dfin"):case cc("dtfi"):{
       s->frag.reset([](void *p,uint32_t sz){IOFree(p,sz);});
       IOLockLock(s->lock);
-      const auto decision=sm8750video::stream::finishDecision(s->started,s->invalidating,s->firstError!=0,
+      const auto decision=sm8750video::stream::finishDecision(s->started,s->invalidating||s->invalidatePending,s->firstError!=0,
         s->workerRunning,s->stopping,s->finishWanted);
       const bool schedule=decision==sm8750video::stream::FinishDecision::Schedule;
       if(schedule){s->finishWanted=true;s->finishRequest=h.request;s->finishType=h.type;}
@@ -1051,7 +1089,16 @@ int baldur_video_vthost_message(void *host,const uint8_t *m,uint32_t n,const uin
       if(schedule)baldur_video_native_wake();
       if(!schedule)status(c,h,decision==sm8750video::stream::FinishDecision::Failed?kDecodeError:kBadState);break;
     }
-    case cc("dinv"):teardown(s);status(c,h,s->closeError?kDecodeError:0);break;
+    case cc("dinv"):
+      if(!baldurvideo::gFix){teardown(s);status(c,h,s->closeError?kDecodeError:0);break;}
+      s->frag.reset([](void *p,uint32_t sz){IOFree(p,sz);});
+      {
+        IOLockLock(s->lock);s->stopping=true;const bool again=s->invalidatePending,later=!again&&s->workerRunning;
+        if(later){s->invalidatePending=true;s->invalidateRequest=h.request;}
+        IOLockUnlock(s->lock);
+        if(!later)status(c,h,again?kBadState:s->closeError?kDecodeError:0);
+      }
+      baldur_video_native_wake();break;
     case cc("-dec"):for(Session *&e:c->sessions)if(e==s)e=nullptr;destroy(s);break;
     case cc("dsup"):properties(c,h,false);break;
     case cc("dcop"):{Param p;char key[96]="";if(param(m,n,cc(",key"),p)&&plistString(p.value,p.size,key,sizeof key)&&!strcmp(key,"UsingHardwareAcceleratedVideoDecoder"))properties(c,h,true);else status(c,h,-12900);break;}

@@ -22,6 +22,8 @@
 //   baldur-bt-nvm=<id>       this board id's NVM file instead of the reported one (0: brhbtnv20.bin)
 //   baldur-bt-raw=1          no HCI shim, transport-encoding 1: for a host stack that speaks Qualcomm (QcaBluetooth's Type 0 bluetoothd)
 //   baldur-bt-delay=<s>      seconds to wait before the hardware is touched
+//   baldur-bt-fix=1          the HCI shim's corrections of 27 December 2026: a scan's duplicate filter from its own byte, LE Connection
+//                            Update Complete always in the event mask, a refused scan stop leaves the scan on (UPSTREAM)
 //   icebt_le_fast=0          leaves the connection intervals that macOS asks LE devices for (BtLeAssist.h)
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -943,6 +945,8 @@ bool prepare()
   if (PE_parse_boot_argn("baldur-bt-try", &value, sizeof value) && value >= 1 && value <= kRouteCount) d.only = int(value) - 1;
   if (PE_parse_boot_argn("icebt_le_fast", &value, sizeof value)) d.le.fast = value != 0;
   d.shim.passThrough = d.raw;
+  d.shim.fix = PE_parse_boot_argn("baldur-bt-fix", &value, sizeof value) && value;
+  if (d.shim.fix) note("baldur-bt-fix=1: the corrections of the HCI shim are on");
   d.nvm = static_cast<uint8_t *>(IOMallocZeroData(kNvmMaxBytes));
   d.stream = static_cast<uint8_t *>(IOMallocZeroData(BALDUR_BT_TTY_FIFO_BYTES));
   d.lock = IOLockAlloc();

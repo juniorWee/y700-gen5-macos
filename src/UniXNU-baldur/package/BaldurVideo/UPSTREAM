@@ -31,6 +31,21 @@ Changed for this board and kernel (the frame around the hardware sequences; the 
   - log lines "BALDUR Video:", held to 1100 lines and then one a second; each stage of the first bring-ups is written to flash before it starts
   - tests: this tablet's RSC, a busy and a silent slot, the four-stream SMMU routes, the owner's firmware file
 
+Corrections of yzddmr6/onepluspad-2pro-macos (BSD-2-Clause-Patent; dev branch, 26 and 27 December 2026; aad0393 and a75cb5c by cyq1017). All of them behind
+baldur-video-fix=1 (support/BaldurVideoFix.h), because none has run on this tablet; without the word the code does what it did:
+  - b9aef62: a session that is invalidated completes every frame first and then answers; a completion that could not be sent is owed again at
+    the end. Without it a program waits for ever: in Chrome every video stops when one is closed. New: tests/vt_dec_host_session.cpp
+  - 613ea53: the tile decoder's first message has 2048 bytes (its property list needs more than 1024): HEIC pictures made of tiles
+  - a476929: a decoder is prepared on a kernel thread of its own, not on the rest of the caller's 16 KiB stack
+  - ae66101: a sample's size is the container's; only its codec must match the session's
+  - 8a9d8e9: the option for a key frame is called EncoderForceKeyframe (VideoToolbox's own spelling)
+  - cc27f7d: every level of HEVC's table A.8 is accepted as a profile's name, and the property list says no type for it
+  - a75cb5c: a surface that IOSurface would not lock is neither read nor written, and not unlocked
+  - aad0393: a session that ended with a routed error can be closed and the core goes on
+Not taken from the same days: 7434912 (a refused encoder session no longer restarts the core and with it every film), e91190e (the driver judges
+less of a stream and leaves the rest to the firmware), 6664aae (a line buffer for VPU 3.3; VPU 4 has its own sizes here), 0d74c15 (the core starts
+again after a failure; here it already does, three times a boot), 28042d8 (low-latency rate control), bbeef22 (encoding up to 8K).
+
 Upstream's own notes follow (names, paths and checksums are those of their trees). vt/UPSTREAM is unchanged.
 -------------------------------------------------------------------------------------------------------------------------------------------------
 PianoVideo is new code for UniXNU-piano (BSD-2-Clause-Patent, LICENSE). Level 1: a read-only survey; levels 2-4 (2026-11-11): the

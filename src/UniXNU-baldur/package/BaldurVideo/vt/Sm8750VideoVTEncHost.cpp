@@ -171,7 +171,7 @@ bool readSurfaceIntoRaw(EncHostSession *s, uint32_t id, uint8_t *rawDst, uint32_
   const contract::Surface &v = c.layout;
   bool ok = false;
   if (found && enc::validEncodeSurface(v, s->geom.width, s->geom.height, s->geom.bitDepth) && !c.memory->prepare()) {
-    sm8750video::vtsurface::lock(c, sm8750video::vtsurface::kLockReadOnly);
+    if (sm8750video::vtsurface::lock(c, sm8750video::vtsurface::kLockReadOnly)) {
 #ifdef KERNEL
     struct PhysicalReadWindow {
       IOMemoryDescriptor *md;
@@ -226,6 +226,7 @@ bool readSurfaceIntoRaw(EncHostSession *s, uint32_t id, uint8_t *rawDst, uint32_
 #endif
     if (ok) surfFullRange = (v.format == cc("420f") || v.format == cc("xf20"));
     sm8750video::vtsurface::unlock(c);
+    }
     c.memory->complete();
   }
   if (!ok && s->surfaceDiagLogs < 4) {
@@ -1012,7 +1013,8 @@ int baldur_video_vtenc_message(void **sessionSlot, const enc::HostCallbacks *cb,
       enc::PlistView pv;
       if (pv.parse(fprParam.value, fprParam.size)) {
         pv.forEachDict(pv.topObject, [&](const char *k, uint64_t vr) {
-          if (!strcmp(k, "ForceKeyFrame")) { bool b = false; if (pv.asBool(vr, b)) forceKey = b; }
+          // kVTEncodeFrameOptionKey_ForceKeyFrame is the string "EncoderForceKeyframe".
+          if (!strcmp(k, baldurvideo::gFix ? "EncoderForceKeyframe" : "ForceKeyFrame")) { bool b = false; if (pv.asBool(vr, b)) forceKey = b; }
           return true;
         });
       }

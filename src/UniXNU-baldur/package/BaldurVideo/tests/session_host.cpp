@@ -506,6 +506,21 @@ static void routingTests()
   }
   p.reply({Peer::packet(Stop, 4, 1, 0)}, 0x56360004);
   CHECK(a.pump() == 0 && p.router.dropped == 2 && p.router.delivered == 2);
+  // baldur-video-fix=1: a routed session error handled by shutdown(true, true) without a pump of its own closes by STOP and CLOSE.
+  {
+    baldurvideo::gFix = true;
+    b.openSent = b.inputStarted = true;
+    p.opened = true;
+    p.activeSid = b.sessionId;
+    const unsigned stopsBefore = p.stops, closesBefore = p.closes;
+    p.reply({Peer::packet(0x04000001, 4, 1, 0)}, b.sessionId);
+    CHECK(a.pump() == 0 && b.r.error == kErrHfi && b.routedError == kErrHfi && !b.coreFatal);
+    CHECK(b.sessionRecoverable());
+    CHECK(b.shutdown(true, true) == 0 && b.r.closed && p.stops == stopsBefore + 1 && p.closes == closesBefore + 1);
+    b.openSent = b.inputStarted = b.r.closed = false;
+    b.r.error = 0;
+    baldurvideo::gFix = false;
+  }
   // At most one route per session the core admits.
   std::vector<std::unique_ptr<SelfTest<Peer>>> more;
   for (unsigned i = 2; i < vload::kMaxSessions; ++i) {

@@ -10,6 +10,7 @@
 //   baldur-video-step=2..5 (with baldur-video=2)  first, once: 2 power on and off, 3 + the firmware, 4 + its handshake, the SMMU
 //                   bank, collapse and resume, 5 one built-in H.264 picture with its SHA-256. Each ends powered off. A failure is
 //                   logged and the service is not published.
+//   baldur-video-fix=1  yzddmr6's corrections of 26 and 27 December 2026 (UPSTREAM, "Corrections"); absent: everything as before them
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
@@ -69,6 +70,9 @@ struct Args {
   uint32_t cycles, holdMs, idleMs, resumes, unload, stop, mmcxFloor, step, vt, enc;
 };
 Args gArgs;
+}  // namespace
+bool baldurvideo::gFix = false;
+namespace {
 extern "C" int baldur_video_vt_attach(bool publishNow);
 
 // baldur-video-NAME=, or upstream's spelling sm8750-video-NAME=.
@@ -94,6 +98,7 @@ void readArgs(uint32_t level)
   gArgs.step = bootArg("step", 0, 5);
   gArgs.vt = bootArg("vt", 1, 1);
   gArgs.enc = bootArg("enc", 0, 1);
+  baldurvideo::gFix = bootArg("fix", 0, 1) != 0;
   gArgs.cc = bootArg("cc", 1, 1);
   gArgs.smmu = bootArg("smmu", 2, 2);
   gArgs.carveout = bootArg("carveout", 0, 1);
@@ -1260,6 +1265,30 @@ void coreRestart()   // under gCoreLock
   if (!core.dmaHeld) core.quarantineReason = kErrNoMemory;
   note("core: new start %u of 3 after %d (%s): %s", gRestarts, was, errorName(was), core.dmaHeld ? "ready" : "FAILED, no memory");
 }
+// With baldur-video-fix=1 work runs on a kernel thread of its own and the caller waits for the result. A cold start under the system call that
+// opens a session shares its 16 KiB stack with everything above it; upstream saw "Invalid kernel stack pointer" there.
+template <typename Work> int onOwnStack(const Work &work)
+{
+  if (!baldurvideo::gFix) return work();
+  struct Call { const Work &work; int rc; bool done; } call{work, 0, false};
+  const thread_continue_t body = [](void *argument, wait_result_t) {
+    auto &c = *static_cast<Call *>(argument);
+    const int rc = c.work();
+    IOLockLock(gCoreLock);
+    c.rc = rc;
+    c.done = true;
+    IOLockWakeup(gCoreLock, &c, true);
+    IOLockUnlock(gCoreLock);
+    thread_terminate(current_thread());
+  };
+  thread_t thread = nullptr;
+  if (kernel_thread_start(body, &call, &thread) != KERN_SUCCESS) return kErrNoMemory;
+  thread_deallocate(thread);
+  IOLockLock(gCoreLock);
+  while (!call.done) IOLockSleep(gCoreLock, &call, THREAD_UNINT);
+  IOLockUnlock(gCoreLock);
+  return call.rc;
+}
 bool cleanReject(int rc)
 {
   const auto &core = gBringup;
@@ -1290,11 +1319,11 @@ extern "C" int baldur_video_native_open(uint32_t *sessionId)
   return rc;
 }
 
-extern "C" int baldur_video_native_prepare(uint32_t sid, const codec::Config *format)
+static int prepareDecoder(uint32_t sid, const codec::Config *format)
 {
   // All work here depends on the validated format, not an access unit. VT's
   // synchronous StartSession must finish it before item/window eligibility.
-  if (!baldur_video_native_ready() || !format || !codec::nativeAdmitted(*format)) return -22;
+  if (!format || !codec::nativeAdmitted(*format)) return -22;
   CoreHold hold;
   const int index = gSessions.index(sid);
   if (index < 0 || gDecoders[index] || gEncoders[index]) return -22;
@@ -1362,6 +1391,11 @@ extern "C" int baldur_video_native_prepare(uint32_t sid, const codec::Config *fo
   note("V9j eager-session input-ready session %08x status %d elapsed-us %llu before-dsta-reply 1 ETB %u",
        sid,rc,(unsigned long long)(nowUs()-prepareUs),owner->tx.r.etb);
   return nativeStatus(rc);
+}
+
+extern "C" int baldur_video_native_prepare(uint32_t sid, const codec::Config *format)
+{
+  return baldur_video_native_ready() ? onOwnStack([&] { return prepareDecoder(sid, format); }) : -22;
 }
 
 extern "C" int baldur_video_native_submit(uint32_t sid, const uint8_t *bytes, uint32_t size, uint64_t token,
@@ -2093,8 +2127,8 @@ void driverThread(void *, wait_result_t)
 {
   thread_set_thread_name(current_thread(), "baldur-video");
   const uint32_t asked = gArgs.level;
-  note("start: baldur-video=%u step=%u idle-ms=%u floor=%#x firmware-in-kernel %u bytes; Iris %#llx VIDEO_CC %#llx INTID %u streams "
-       "%#x/%#x/%#x/%#x carveout %#llx", asked, gArgs.step, gArgs.idleMs, gArgs.mmcxFloor, baldur_video_fw_len,
+  note("start: baldur-video=%u fix=%u step=%u idle-ms=%u floor=%#x firmware-in-kernel %u bytes; Iris %#llx VIDEO_CC %#llx INTID %u streams "
+       "%#x/%#x/%#x/%#x carveout %#llx", asked, unsigned(baldurvideo::gFix), gArgs.step, gArgs.idleMs, gArgs.mmcxFloor, baldur_video_fw_len,
        (unsigned long long)sm8850::kIris, (unsigned long long)sm8850::kVideoCc, kIrisIntid, sm8850::kStreams[0], sm8850::kStreams[1],
        sm8850::kStreams[2], sm8850::kStreams[3], (unsigned long long)sm8850::kCarveout);
   flushLog();

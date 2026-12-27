@@ -461,6 +461,12 @@ void testHevcSettingsAnnexBHvcCAndSbuf()
     assert(setStr("ProfileLevel", "HEVC_Main444_AutoLevel") == -12902);
     assert(setStr("ProfileLevel", "HEVC_Main_1_0") == -12902);
     assert(setStr("ProfileLevel", "HEVC_Main10_6_2") == -12902);
+    baldurvideo::gFix = true;   // every level of table A.8
+    assert(setStr("ProfileLevel", "HEVC_Main_7_0") == -12902 && setStr("ProfileLevel", "HEVC_Main_1_00") == -12902);
+    assert(setStr("ProfileLevel", "HEVC_Main_1_0") == 0 && st.toHfiParams().level == sm8750video::hevc::level(30));
+    assert(setStr("ProfileLevel", "HEVC_Main_4_1") == 0 && st.toHfiParams().level == sm8750video::hevc::level(123));
+    assert(setStr("ProfileLevel", "HEVC_Main10_6_2") == 0 && st.toHfiParams().level == sm8750video::hevc::level(186));
+    baldurvideo::gFix = false;
     assert(setStr("ProfileLevel", "HEVC_Main10_5_1") == 0);
     assert(st.bitDepth == 10 && st.toHfiParams().profile == 2 && st.toHfiParams().bitDepth == 10 &&
            st.toHfiParams().level == sm8750video::hevc::level(153));

@@ -1172,6 +1172,7 @@ public:
     };
     if (recoverCleanup) {
       if (!sessionRecoverable()) return abortCleanup(r.error ? r.error : kErrHfi);
+      if (baldurvideo::gFix) routedError = 0;   // else the first pump() below returns it again and the whole core restarts
     } else if (failClosed && r.error) {
       return abortCleanup(r.error);
     }

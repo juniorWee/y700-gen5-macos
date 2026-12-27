@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2026 OnePlus Pad 2 Pro macOS Port Contributors.
-// Minimal host-only IOKit/XNU shims for compiling and running vt/Sm8750VideoVTEncHost.cpp
-// under ASan+UBSan in tests/vt_enc_host_session.cpp.
+// Minimal host-only IOKit/XNU shims for compiling and running vt/Sm8750VideoVTEncHost.cpp and vt/Sm8750VideoVTHost.cpp
+// under ASan+UBSan in tests/vt_enc_host_session.cpp and tests/vt_dec_host_session.cpp.
 #pragma once
 #include <chrono>
 #include <condition_variable>
@@ -20,6 +20,11 @@ using IOOptionBits = uint32_t;
 using task_t = void *;
 using thread_t = void *;
 using thread_continue_t = void (*)(void *, wait_result_t);
+using boolean_t = int;
+using vm_offset_t = uintptr_t;
+using vm_size_t = uintptr_t;
+using addr64_t = uint64_t;
+using IOByteCount = uint64_t;
 
 constexpr IOReturn kIOReturnSuccess = 0;
 constexpr IOReturn kIOReturnNotFound = -536870160;
@@ -28,6 +33,7 @@ constexpr int THREAD_UNINT = 0;
 constexpr IOOptionBits kIODirectionOut = 2;
 constexpr IOOptionBits kIODirectionInOut = 3;
 constexpr IOOptionBits kIOMapAnywhere = 1;
+constexpr IOOptionBits kIOMemoryMapperNone = 0x800;
 
 static void *const kernel_task = nullptr;
 
@@ -46,6 +52,12 @@ inline void IOLockSleep(IOLock *l, void *, int)
   l->cv.wait_for(ul, std::chrono::milliseconds(5));
   ul.release();
 }
+constexpr uint32_t kMillisecondScale = 1000000;
+inline void clock_interval_to_deadline(uint32_t n, uint32_t scale, uint64_t *t)
+{
+  *t = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()) + uint64_t(n) * scale;
+}
+inline int IOLockSleepDeadline(IOLock *l, void *event, uint64_t, int how) { IOLockSleep(l, event, how); return 0; }
 inline void IOLockWakeup(IOLock *l, void *, bool) { l->cv.notify_all(); }
 inline void IOSleep(uint32_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 inline void IOLog(const char *, ...) {}
@@ -101,6 +113,7 @@ public:
   uint64_t getLength() const { return len; }
   IOReturn prepare(IOOptionBits = 0) { return kIOReturnSuccess; }
   IOReturn complete(IOOptionBits = 0) { return kIOReturnSuccess; }
+  addr64_t getPhysicalSegment(IOByteCount, IOByteCount *, IOOptionBits) { return 0; }
   IOMemoryMap *createMappingInTask(task_t, uint64_t, IOOptionBits, uint64_t off = 0, uint64_t mapLen = 0)
   {
     auto *m = new IOMemoryMap();

@@ -7,7 +7,7 @@ says "debugging"). Package `package/BaldurVideo`, archive `libBaldurVideo.a`, bu
 argument says otherwise.
 
 The code is for H.264, HEVC, VP9 and AV1, up to 16 sessions; what works is said above. Encoding is in the package and switched off; it was corrected on
-27 December and has never run (last section).
+27 December and has never run ("Video for sandboxed programs and the encoder").
 
 ## Where it comes from, and the licence
 
@@ -27,6 +27,7 @@ BSD-2-Clause-Patent, the TrustZone client MIT, and **`VideoGeometry.h` is GPL-2.
 | `baldur-video-idle-ms=1500` | sleep this long after the last picture |
 | `baldur-video-enc=1` | offers the encoders too (untested here) |
 | `baldur-video-plugin=0` | leaves out the plug-in for programs in a sandbox (kernel 121; shown when absent) |
+| `baldur-video-fix=1` | the corrections of 26 and 27 December from yzddmr6's tree (kernel 124, not run yet; absent: as before): last section |
 | `baldur-lab-video=1` | with `baldur-lab=900`: the test round for all of this, `video_round` in `lab.sh` |
 | `baldur-video-delay=<s>`, `-cycles`, `-hold-ms`, `-resumes`, `-stop`, `-mmcx-floor`, `-cc`, `-smmu`, `-carveout`, `-repeat`, `-samples` | upstream's; also as `sm8750-video-...` |
 
@@ -48,7 +49,7 @@ The driver provides that class. What this needs:
 - **A program asks once.** One that asked before the driver started keeps decoding in software until it is started again. As the last of the late
   drivers it starts about 110 s after macOS (`baldur-drivers-late=50` and the pauses of the others); once proven it should start early.
 - Programs with a sandbox of their own that does not allow this class (yzddmr6 names Chrome, Firefox and App Store programs) need a plug-in in
-  `/System/Library/Video/Plug-Ins`. Kernel 121 has it, not run yet: last section.
+  `/System/Library/Video/Plug-Ins`. Kernel 121 has it, not run yet: "Video for sandboxed programs and the encoder".
 
 ## Power
 
@@ -177,3 +178,24 @@ keeps the answer, and the result would mean nothing. `baldur-film-test` makes a 
 (`--encode`), reads two films back with the software decoder and compares every picture (`--compare`), measures watts while a command runs (`--meter`), and tests the HDR formats and
 a movie layer (`--layers`). **`avconvert` copies a film that already has the wanted codec and size**, so an HEVC source would pass without any encoder; the
 round therefore starts from H.264 and from 4K, and `--compare` calls a copied film a failure. On this Mac all of it passes with Apple's hardware.
+
+## Corrections of 27 December, `baldur-video-fix=1`
+
+Status 2026-12-27: **built (kernel 124) and tested on the Mac, never run on the tablet.** From yzddmr6/onepluspad-2pro-macos, whose driver this one comes from; the patch is
+`work/drivers/video/patches/0001-baldur-video-fix.patch`, the commits stand in `UPSTREAM`. Without the word every path is the old one.
+
+| What went wrong | What the word does |
+|---|---|
+| A program that closed a film while pictures were on their way hung for ever; in Chrome all other films stopped with it, because one thread closes them all | `dinv` (VideoToolbox's "end this session") first completes every frame, waits until the program has taken them, two seconds at most, and answers then |
+| HEIC pictures made of tiles did not decode in hardware | The first message to the program has room for its property list (2048 bytes, 1024 were too few) |
+| The first film after a start brings the whole video core up on what is left of the calling program's 16 KiB kernel stack | It happens on a kernel thread of its own |
+| A film whose container names another size than the stream was refused | Only the codec has to match |
+| An editor's request for a key frame was not seen; HEVC levels below 3.1 and above 5.2 were refused as encoder settings | The right name; all thirteen levels |
+| A surface that IOSurface would not lock was written all the same | It is left alone, and the picture reported as failed |
+| A session that had ended with an error could take the core with it when it was closed | It closes, the core goes on |
+
+The first of these was reworked after a review by a second model (GPT-6.3 Astra, 27 December): in yzddmr6's form a program that does not answer, answers twice, or drops the session while it waits
+could still leave a caller hanging, and a full message queue lost the last pictures. New here: every answer is matched to its own request, the wait has an end, a full queue is tried again for half a second.
+`tests/vt_dec_host_session.cpp` has a case for each.
+
+The round: `performance.md`, "The community's fixes of 27 December".

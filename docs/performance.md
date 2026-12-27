@@ -788,6 +788,25 @@ of `plan-performance.md`, item 3: the base the others are compared with.
 
 Tests on the Mac: `scripts/run-host-tests.sh work_math`; built with `-DWORK_SPOILER` the tool falsifies one result (`BALDUR_WORK_SPOIL=<test>`), and all eight checks saw it.
 
+### Round 107 (27 December): image A, the baseline
+
+`baldur-m3-pluginA-lab.img` (kernel 119, the series in use, the old heat rule, ten minutes of `--steady` from 120 s), started at 29 °C of battery. **Verdict `5 of 8 tests
+right; WRONG: lanes, kernel3, kernel8`: exactly the three expected today**, and nothing else. The driver's part therefore passed; the three are what images B and D are for.
+
+| Test | First round | Minutes 2 to 10, steady |
+| --- | --- | --- |
+| `coreimage` | 1,110 ms (the shaders compiled) | 672 to 728 ms, right |
+| `mps` | 9,710 ms | 9,418 to 9,709 ms, right, every value exact |
+| `lanes` | WRONG: `written for 32 lanes 4096`, and `lanes_matrix does not compile: unsupported AIR/LLVM intrinsic: air.simdgroup` | 8 to 10 ms, the same |
+| `faces` | 3,998 ms | 4,054 to 4,926 ms, right, boxes sharing 100 % |
+| `film` | 11,173 ms: 60 pictures decoded in hardware in 423 ms, halved in 302, encoded in 10,447 (the processors), 51.0 dB | 9,618 to 11,706 ms, right |
+| `slices` | 3,274 ms, 345,055 million steps/s | 3,143 to 3,331 ms, right |
+| `kernel3`, `kernel8` | WRONG: `nm_v2_wait_fence failed`, 163,720 and 249,352 threads never ran: the hang rule restarted the GPU | left out from then on |
+
+GPU speed 98 to 104 % of the first round's throughout; 10 to 13 W; battery 30.7 → 36.7 °C in ten minutes, GPU 72 to 74 °C, CPU up to 95 °C with the heat rule
+switching between nominal and moderate every few seconds (`BALDUR Platform: thermal:`), the GPU at L18 (1200 MHz) most of the time and L16 under the cap. What the next
+images have to beat: `coreimage` 680 ms, `mps` 9.5 s, `faces` 4.4 s, `film` 10.2 s, `slices` 3.2 s; and `lanes`, `kernel3`, `kernel8` right.
+
 ## Images B, C and D (built 26 December, not run)
 
 Lab images for item 3 of `plan-performance.md`, each one change further than the last. Everything here comes from the sources, from host tests and from the
@@ -1234,6 +1253,50 @@ holds for `pluginA-lab` to `pluginD-lab` as well: `work.txt`, `work-kernel.txt` 
 - **The first round against `pluginA-lab`:** add up the eight times of each. It is a fair comparison only for a first start on both sides: `shader-lab`'s first run ever, and `pluginA-lab` before any
   other round of the benchmark with the old plug-in (tag `6000dd666e98`, for example `workbench-lab`), since what that one compiled is still on the tablet's disk. Everyday use has filled a part of
   it already: `shader-lab` says how many it took from the cache, `pluginA-lab` cannot. The kernels differ too, 123 and 119. `before` and `after` in one start have none of these doubts.
+
+## The community's fixes of 27 December (not run)
+
+What was new in the other ports on 27 December is in `community.md`, "What is new, 2026-12-27". Three things were taken, each behind a word, in kernel 124. Built and tested on the Mac only;
+**no round has been run.** Without the words the kernel does what 123 does. Images by `local/scripts/sync124-lab.sh`; every round cool, under 35 °C, monitor off; nobody has to touch the tablet but in the last one.
+
+### The kernel's checks
+
+macOS runs here on a DEVELOPMENT kernel (it needs one for its boot arguments), and that kernel checks itself: every assertion, the bookkeeping of read-write locks, on every
+unmapped page a walk through all its mappings, and every second page given back with `MADV_FREE` is erased at once. yzddmr6 built a kernel without the assertions: a fork 3.19 → 2.61 ms, a program start 5.94 → 5.00 ms, 16
+to 18 % (SM8750, medians of seven). Apple has a switch for the same, `validation_disables`, read when the kernel starts: the checks are patched out of the code, not skipped. It has to stand on the
+**first** boot line, 922 of 1000 characters today, 950 with it. `0x11C44` is (`osfmk/kern/debug.h:342-363`):
+
+| Bit | Off with it |
+|---|---|
+| 0x4 | the walk through a page's mappings at every unmap |
+| 0x40, 0x10000 | the times with interrupts masked and with preemption off (their modes are 0 already; now the test for the mode goes, too) |
+| 0x400 | checks of the performance counters |
+| 0x800 | every `assert()` and the read-write locks' debugging |
+| 0x1000 | erasing pages given back with `MADV_FREE` |
+
+What it costs: a damaged structure that stops the tablet today, with a panic naming the place, goes on unseen, as on every Mac. So a lab image for hunting a crash is started without the word.
+
+Rounds: `images/baldur-m3-checks124-lab.img` and its control `images/baldur-m3-checks124c-lab.img`, 500 s each, back to back, then the first once more. They differ in the word only.
+
+| Report | What to read |
+|---|---|
+| `kernel-checks.txt` | `kern.kern_feature_overrides` is 72772 (0x11C44) in one image and 0 in the control. Anything else: the word did not arrive, the round means nothing |
+| `kernel-medians.txt` | the median of seven passes: 1000 forks, 400 program starts, a million system calls, a pipe byte by byte, 2 GB of fresh memory. `real` is the figure, `sys` says where it comes from; fewer than seven passes in a line: that line is worth nothing |
+| `kernel-costs-1.txt` to `-7.txt` | each pass; `FAILED` where a loop did not run to its end |
+| `kernel-load.txt` | the clocks must be the same in both |
+
+Passes with 5 % or more on the forks and the starts, nothing slower by more than 2 %, and no new line in the kernel's log. Then the word goes into the day image's first line. Under 5 %: leave it out, the checks are worth more.
+
+### Video corrections
+
+`baldur-video-fix=1`: eight corrections, listed in `baldur-video.md`. Image `images/baldur-m3-video124-lab.img`: the words and the Metal plug-in of the video round above with this one, without `baldur-torch=2`
+(room on the line: 1017 characters). Control: the video round itself, so run that first. Passes when every report passes that passed there, and the kernel's `start:` line says `fix=1`. What the
+word is for has to be tried by hand once: in Chrome, two videos in two tabs, close one, the other plays on; a photo from an iPhone (HEIC) opens in Preview.
+
+### Bluetooth corrections
+
+`baldur-bt-fix=1`: three corrections, listed in `baldur-bluetooth.md`. Image `images/baldur-m3-bt124-lab.img`, 460 s. Passes when `bluetooth.txt` says what it says in the control `checks124c`, and the log has
+`baldur-bt-fix=1: the corrections of the HCI shim are on`. What it is for needs the owner and a Bluetooth mouse: pair it, let the tablet sleep, wake it, move the mouse; the pointer must be as smooth as before the sleep.
 
 ## Open and next
 

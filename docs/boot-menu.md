@@ -191,7 +191,7 @@ A failed R4 with `fastboot boot` does not yet mean that it fails from `boot_b`: 
 | **R4**, starts 1 and 2 | macOS each time, as it should be | logs 103 and 104. No word about the counter: with an empty one macOS starts as well |
 | **R4**, start 3 | **no result**: OKAY at 01:18:44, then no Android and no kernel log | see below |
 | **R4**, start 4 | **not done**: the tablet was not in fastboot any more | |
-| **R5** | **not done** | the image for it exists: `baldur-m3-meas117c-lab.img` (900 s) writes the word |
+| **R5**, 27 December | **no result**: the word was written (`BALDUR Lab: next start: Android` at second 944 of round 107, kernel 119), then Android ran for a minute, and `fastboot boot twin.img` gave macOS | as written above: on this way Android lies between the write and the read, and a bad result proves nothing. The word can only be judged after the write to `boot_b`, or in an attended R3 |
 | R3, the picture | not done: needs somebody at the tablet | |
 
 The log's last line says `R1=FAIL`. That was the script: it did not expect the blanks in front of the line from `/proc/iomem`. The values are good and the script is corrected.

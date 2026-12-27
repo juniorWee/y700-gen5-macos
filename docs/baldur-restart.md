@@ -73,6 +73,34 @@ So the third start of the counter test did start macOS, and macOS restarted on t
 The same log has 21 resets out of Android by `tools/to-fastboot.sh`. All arrived in fastboot, 20 of them with SuperSpeed off after 4.6 s and one (01:11:53) after 10.8 s, as if
 it had needed one start more without losing the port. One restart of macOS, 25 December 23:20, is not counted above: the port stayed away for 253 s. Not looked into.
 
+## The power chip's own log of the failed run (read 27 December)
+
+When the owner held the power key two days later, Android came up (`bootreason` "reboot") and `owner-back.sh` read the ring (`logs/pon105.txt`, 58 entries, oldest
+first). It holds, in this order: at least seven starts by **SMPL** (sudden momentary power loss), each with the same faults, `UVLO` on both power chips (bus 0 SID 1 and
+bus 1 SID 7) and `PMIC_RB`, each ending in `OFF` and the next SMPL; then one start that got through (`Waiting on PS_HOLD`, `Warm Reset Count: 0`, `PON Successful`); then
+`Reset Trigger: PS_HOLD`, `Reset Type: HARD_RESET`, `PON Trigger: KPDPWR_N`, `HARD_RESET`, and the start that wrote the file.
+
+What it settles and what it does not:
+
+- **Suspect 2 is the one.** macOS's own hard reset is not in the ring any more: seven SMPL blocks of eight entries pushed it out, so the boot loader found no "reset type 7"
+  entry, set no hard-reset mark, saw the cable, and chose charger mode. No warm reset was needed for that, and none is in the ring.
+- **The supply fell at least seven times**, not twice: the USB port is too slow to count the power chip's cycles. Both chips report under-voltage at once, so it is one
+  supply that fails, the one in front of both. A full battery should have carried the system across a lost USB input; that it did not points at the battery's own path
+  (its switch, protection or connector) or at the charger's power path being reconfigured by the hard reset, with the cable's renegotiation as the trigger. The
+  ring cannot say which: that needs the input, battery and system voltages on a scope across a reset, which this lab cannot do.
+- **What the ring does not prove.** It has no clock, so the blocks are tied to the failed run by their place after the last good start only. The final `PS_HOLD` hard
+  reset and the `KPDPWR_N` start fit the owner's long press, but the trigger names the start, not who asked for the reset before it. `Warm Reset Count: 28672` is
+  `0x7000`: a structured value, so the field's decoding is to be checked before it is called noise. `PON Successful` says the power chip sequenced; which branch the
+  boot loader took is read from what came up (the charger device), not from this log.
+- **Next time the tablet comes back from this state**, read with the ring also `/sys/class/power_supply/*/uevent` (battery and input voltages, health, input limits,
+  charging state), `/sys/class/typec/*` and the charger's own debugfs entries, and `dmesg` for `pon`, `uvlo`, `smpl`, `vbus`: `owner-back.sh` takes only the ring and
+  pstore today.
+- **`off-mode-charge` is off since 27 December** (`fastboot oem off-mode-charge 0`, the owner's decision): that removes the trap, not the cause. A warm reset in place of the
+  hard one (patch 0002, `baldur-reset=1`) may keep the rails up across the restart and so avoid the cascade, but it is an experiment, not a proven fix: whether the
+  firmware offers it, and what of the hypervisor's, the storage controller's and the display's state survives, is to be seen in an attended round.
+
+A review of this reading by GPT 6.3 Astra (27 December) added the qualifications in the third and fourth points.
+
 ## How the boot loader decides
 
 Read out of this tablet's own files: `abl_a` (`LinuxLoader.efi`) and `uefi_a` (`ChargerExDxe.efi`, `PmicDxe.efi`). Addresses are file offsets. What LTBox put into `efisp`
@@ -173,7 +201,8 @@ Not checked: no kernel was linked with them, and neither ran on the tablet.
 
 ## Open
 
-- `pon105.txt`: did the supply fail, how often, and was there a warm reset in between?
+- ~~`pon105.txt`: did the supply fail, how often, and was there a warm reset in between?~~ Read on 27 December: at least seven times, no warm reset (the section above).
+- Why a full battery does not carry the system across the lost input after a hard reset: the battery's path or the charger's power path. Needs the voltages, not logs.
 - Does the firmware offer `SYSTEM_RESET2`? The first start with 0001 and 0002 answers it.
 - What keeps the tablet busy for 35 s and 18 s between the port losses. In test 55 the owner saw it vibrate and light up every few seconds.
 - Whether it also happens with the battery below 100 % or without a charger. No restart with a battery reading in its log was made that way.

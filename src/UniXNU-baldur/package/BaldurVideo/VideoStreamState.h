@@ -4,6 +4,7 @@
 // Single-writer ownership model shared by the firmware pump and host tests.
 #pragma once
 #include <stdint.h>
+#include "support/BaldurVideoFix.h"
 namespace sm8750video { namespace stream {
 constexpr unsigned Credits = 8, Inputs = 2, Raws = 64;
 // Reply to at most four dfrm requests ahead of their Demt acknowledgements.
@@ -48,7 +49,8 @@ struct Completion {
   bool claimEmit() {if(emitAttempted||replied)return false;emitAttempted=true;return true;}
   // The request failed back to the caller, whose own error path completes it.
   void forgo() {emitAttempted=true;}
-  void sent(bool ok) {emitSent=ok;if(!ok)failed=true;}
+  // With baldur-video-fix=1 a completion that could not be sent may be claimed again when the session ends.
+  void sent(bool ok) {emitSent=ok;if(!ok)failed=true;if(baldurvideo::gFix)emitAttempted=ok;}
   bool needsErrorEmit() const {return !synchronous&&!emitSent;}
   bool ack() {if(!emitSent||acknowledged||replied)return false;acknowledged=true;return true;}
   // An error reply is the sole completion owner if emission never began.
@@ -161,5 +163,17 @@ struct Guest {
   bool expired(uint64_t now) const {return type&&!replied&&now>=deadline;}
   void clear(){request=deadline=0;type=0;replied=false;}
   void cancel(){clear();stopped=true;}
+};
+// What the guest was asked and has not answered: one Dbuf or completion at a time while pictures come, the last completions at the end. An answer
+// counts once and only for its own request.
+struct Owed {
+  static constexpr unsigned Capacity = 2 + 2 * Credits;
+  struct { uint64_t id = 0; uint32_t type = 0; } entry[Capacity];
+  unsigned count = 0;
+  bool add(uint64_t id,uint32_t type) {if(count==Capacity)return false;entry[count].id=id;entry[count++].type=type;return true;}
+  bool take(uint64_t id,uint32_t type) {
+    for(unsigned i=0;i<count;++i)if(entry[i].id==id&&entry[i].type==type){entry[i]=entry[--count];return true;}
+    return false;
+  }
 };
 } }
