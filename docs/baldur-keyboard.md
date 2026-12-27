@@ -152,6 +152,16 @@ meant for the 26 keys hit the nine (`你`, a page of digits), so the insertion p
 docked, and with them the lift. The tool now takes `--nine on|off` and `--chinese on|off` as well, and the test sets all three before it opens the page and gives them back
 after. Runs again in the thirteenth night queue; what is measured then is the insertion points and the keys, since the lift itself is seen.
 
+**Round 152 (28 December, 05:24): the test passes whole.** `osk-lift-lab` with the keyboard set docked, 26 keys, English before the page; 622 s, no panic. The page
+opens with the insertion point at 0; the tap at 500,1600 brings the keyboard and puts it after 3,220 (line 57); the kernel: `Lift: 800 rows up, the keyboard has 800: 58
+pictures in 196 ms, at most 8 ms apart`; a tap at 500,500 of the lifted glass gives another line (2,593); the tap at 500,800, the place in the lifted picture where the
+first one was, gives 3,220 again: the picture is up by the keyboard's 800 rows, and the fingers land where they see. `n`, `i`, space, return add four characters and move
+the point to 3,224; the key on the keyboard switches to the window making room (`room: the window went up by 0 and is lower by 313`, the kernel `0 rows up .. 43
+pictures in 200 ms`); four keys more, 3,228; the key again lifts (`528 rows up, the keyboard has 800: 30 pictures in 178 ms`, less now that the line is lower in the
+window); hidden, `0 rows up .. 49 pictures in 203 ms`. The pictures: the page lifted over the docked keyboard with the typed letters in line 57, later the page back
+down with them. The keys test after it typed 7 and 16 characters as it should. The keyboard's own choices (floating, nine keys, Chinese) were given back at the end.
+What the lab cannot judge is how it feels: `baldur-osk-lift` goes into the everyday image after the owner has seen it once.
+
 ## Files
 
 `package/BaldurGopDisplay`: `PanelLiftMessage.h` (what the two sides say to each other), `PanelLift.h` (geometry, clock, bands, fingers; no kernel headers,
