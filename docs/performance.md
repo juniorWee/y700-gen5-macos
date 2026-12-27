@@ -1491,6 +1491,12 @@ The first run of the control (kernel 124's first start) was skipped by the queue
 (room on the line: 1017 characters). Control: the video round itself, so run that first. Passes when every report passes that passed there, and the kernel's `start:` line says `fix=1`. What the
 word is for has to be tried by hand once: in Chrome, two videos in two tabs, close one, the other plays on; a photo from an iPhone (HEIC) opens in Preview.
 
+**Round 126 (27 December): passes.** `video124-lab`, 900 s, no panic; the kernel's start line says `baldur-video=2 fix=1`. Every report says what it said in round 115:
+Safari 1,628 pictures in 56 s, 0 dropped (9.0 W while the film played); the sandbox's clips `hardware 1`, every one `ok`; formats 540 and 543 right (0.002 and 0.000 away);
+the encoder 230 and 233 pictures a second in 8 and 10 bit (241 and 239 before, the same within the run's spread), 60 in and 60 out; the 720p export 4.37 s; the 4K
+export 37.2 s, as slow as before (the scaler, not this word); `video-after` all `ok`. So the eight corrections break nothing that was measured, and `baldur-video-fix=1`
+goes into the day image. What they are for (two videos in Chrome, a HEIC picture in Preview) is still the owner's hand test.
+
 ### Bluetooth corrections
 
 `baldur-bt-fix=1`: three corrections, listed in `baldur-bluetooth.md`. Image `images/baldur-m3-bt124-lab.img`, 460 s. Passes when `bluetooth.txt` says what it says in the control `checks124c`, and the log has
