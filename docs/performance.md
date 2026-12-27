@@ -1722,10 +1722,15 @@ at 172 s). Two drags of the wide window: by a finger 650/651/651 and 650/648/648
 4.8 and 4.7 % later than 1/120 s, 14 of 1,222 (1.1 %) later than 1/60 s, longest 61 ms (the two 60 ms gaps every program drag has); swap to the panel 6.0 to 6.8 ms, once
 7.4. The four acceptance numbers of round 144 are met (finger ≥ 150 a second with ≤ 5 % late, program ≥ 140 with ≤ 10 %, ≤ 2 % past 16.67 ms, swap ≤ 7 ms but for the one
 7.4). WindowServer's commit time: mean 350 us, none over 8 ms in 12,800 commits (round 144, with the profiler: 446 us and 24). Passes in tiles 9,291, in system memory
-560,325 (round 144: 9,303 and 552,286). The counting line, once in the 6 min window: `signatures=256/256 made=490 dropped=234 to_tiles=5 to_sysmem=1 retries=34
-passes=50772 tiles_asked=8781 restarts=0`: five signatures went to tiles, one came back, 34 look-backs, 8,781 of 50,772 passes asked for tiles, no restart; but the table
-of 256 was full, 490 signatures made and 234 dropped, the oldest first, so a signature that comes back after a long time learns again (two passes of about 1.3 ms, cheap,
-but a day of use will show how often). The GPU at 1200 MHz and 92 % busy in the second drag at 65.5 C (round 144 with the profiler: 82 and 91 C). 23 pictures, clean.
+560,325 (round 144: 9,303 and 552,286). The counting line, 13 times in the round's log (the plug-in report of the 6 min holds the last of them), the last at 436 s:
+`signatures=256/256 made=554 dropped=298 to_tiles=5 to_sysmem=1 retries=36 passes=55288 tiles_asked=9432 restarts=0`: five signatures went to tiles, one came back, 36
+look-backs, 9,432 of 55,288 passes asked for tiles, no restart. The table of 256 was full before the first drag: 277 signatures made in the first 36 s of the desktop (183
+of them in the 10 s before the drag), 162 in the first drag, 50 switching windows between the drags, and one in the second drag's 19,900 passes. So signatures come from
+new content on the screen, not from dragging, and what varies is the number of draws of the light passes (round 118 saw 17 lengths of one light pass with the same
+shaders); the two heavy passes (16 and 6 draws) never change theirs. Dropping costs nothing for a light signature, which runs in system memory with or without a record;
+a heavy one is dropped only after 256 others have come and gone, and learns again in about five passes (three frames in flight), 8 ms once. In this round `to_tiles` is 5
+in 55,288 passes, first learning included, and the second drag learnt nothing again. The GPU at 1200 MHz and 92 % busy in the second drag at 65.5 C (round 144 with the
+profiler: 82 and 91 C). 23 pictures, clean.
 
 **Round 151 (28 December, 05:03): 900 s of animations, nothing wrong.** `day108-anim-lab`, no panic, no GPU recovery to 945 s, 40 pictures, clean. The animations
 against round 98, the last 900 s round of this test: the same or better in every line: the window comes at 171.7 a second (168.4 then), shrinks at 158.5 (125.6), the
@@ -1735,9 +1740,11 @@ sheet comes and goes at 162 and 152 (167 and 155), into and out of the Dock 113 
 151 to 154 with 4.6 to 5.9 %. Commit times: mean 304 us over 36,352 commits, 70 over 8 ms (the animations' own gaps: Mission Control, full screen, the notifications).
 
 **day108 is the everyday image from round 151 (28 December, 05:20).** The rule by the record on the everyday series, without the profiler, keeps round 144's gain (the
-drag at 160 pictures a second instead of 132) and loses nothing of day107's rounds. Open: the table of signatures fills in minutes of drags (for the everyday series: a
-larger table, or a coarser signature); the real monitor beside the panel and twenty sleep cycles (the owner); the first day of use. The way back is `nm-fbf-gmem=0` on the
-first line, or day107.
+drag at 160 pictures a second instead of 132) and loses nothing of day107's rounds. The full table of signatures is not a reason to change it (the everyday series'
+judgement, docs/plan-performance.md item 4): a coarser signature would put the 16-draw heavy pass with a 24-draw light one (by powers of two) or with 77 light passes of
+0.11 ms (without the count), and since the rule takes the shorter of two times the heavy one would stay in system memory, 1.6 ms a frame lost; a table of 1,024 (48 KB,
+about 1 us a commit) is worth a build only when a day's log shows `to_tiles` more often than once in 500 passes (round 150: once in 11,000). Open: the real monitor beside
+the panel and twenty sleep cycles (the owner); the first day of use. The way back is `nm-fbf-gmem=0` on the first line, or day107.
 
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
