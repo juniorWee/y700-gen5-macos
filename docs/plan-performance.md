@@ -157,6 +157,12 @@ covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`
 - **Change.** `native-metal-v2-ffi/src/lib.rs:10761-10840`: print the flags. `emitter.cpp:81`: a timestamp behind each draw of a pass over 2 million pixels, with scissor and shader number.
 - **Expected.** If (a) and tiles hold, the pass falls to 1 ms or less and glass to about 5 ms a picture, near 165 a second (estimate). If none holds, item 5 is the answer.
 - **Risk.** Low; RAM boots with the profiler, never daily use. Each armed submit waits for the GPU.
+- **Status, 27 December (rounds 116 to 119, `performance.md` "Rounds 116 to 119").** (a) holds: the large draws run at the bus, 0.095 to 0.150 ns a pixel, with or without
+  reads; the gaps are 0.5 % of the pass, so (b) is out and the drain-less round changes nothing; reads cost what blends cost, so (c) is out and the overlap round changes nothing.
+  Tiles win the one pass they were meant for, 2.97 → 1.34 ms for the 16-draw pass, and lose everywhere else, because every pass in tiles loads the whole linear target (0.7 ms):
+  the finger's pass 0.82 → 0.94 ms, the small passes 0.1 to 0.4 → 0.9 ms. The drag's pictures a second did not move in any round. So the rule "tiles only above so many covered
+  pixels a pixel of the target" is the next build (`nm-fbf-gmem=2`, twice the target), with compressed full-screen targets as the other lever; and the finger's pass is 80 % one
+  draw, WindowServer repainting the whole backdrop, which is item 5's question, not this one's.
 
 ## 5. macOS told to draw less
 

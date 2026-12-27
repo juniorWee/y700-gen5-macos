@@ -212,7 +212,8 @@ collect() {
         coarse="/System/Library/Desktop Pictures/.wallpapers/Sonoma Horizon/Sonoma Horizon.heic"
         report steps.txt 90 "$steps --picture $fine --picture '$coarse' --gpu"
         # And once more with somebody looking over its shoulder; six times, so that it is still at it for the last look.
-        report steps-samples.txt.gz 90 "{ $steps --picture $fine --picture $fine --picture $fine --picture $fine --picture $fine --picture $fine & sleep 1
+        # The program's stderr stays inside the braces: outside it would land before the gzip data and the file would not unpack (rounds 116 to 119).
+        report steps-samples.txt.gz 90 "{ $steps --picture $fine --picture $fine --picture $fine --picture $fine --picture $fine --picture $fine 2>&1 & sleep 1
             /private/var/ngpu/bin/baldur-threads 3 0
             for p in baldur-steps VTDecoderXPCService; do sample \$p 3 2 -mayDie -file /dev/stdout 2>&1; done; wait; } | gzip -1"
     fi

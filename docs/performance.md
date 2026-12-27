@@ -1238,6 +1238,41 @@ Reading and writing one pixel is 8 bytes: at 85 GB/s 0.094 ns, 0.54 ms for the w
 `bar` counts the barriers the encoder itself put before a draw. On this chip each of them drains too (patch 0039 of the series), and `nm-fbfetch-drain=0` does not take them
 away. A reading draw with `bar=1` or more therefore keeps most of its gap in the `d` image, and that is no argument against b: the gap in `pass45` is the price either way.
 
+### Rounds 116 to 119 (27 December): memory it is, and tile memory cuts the large pass in half but taxes every other
+
+All four ran back to back on kernel 120, each 480 s, the GPU at 940 MHz on average during the second drag in every one (capped at 1100 to 1200 by heat,
+the same in all), the window 1400 x 900 points. The drag itself did not change: 525 to 532 pictures in 4 s in every round, 158 to 159 steps a second,
+7 or 8 pictures later than 1/60 s. `prof-glass-2.txt` has 250 to 625 passes a round. Medians of the passes on the whole target (3040 x 1904):
+
+| Pass | `pass45` | `pass45g` (tile memory) | `pass45d` (no drains) | `pass45s` (overlap) |
+|---|---|---|---|---|
+| 16 draws, the program moves the window | 2,965 us | **1,341 us** | 2,895 us | 2,997 us |
+| 6 draws, the finger | 822 us | 940 us | 815 us | 793 us |
+| 1 draw | 22 us | 891 us (GMEM; 12 where it stayed SYSMEM) | 17 us | 19 us |
+| 10 draws | 137 us | 809 us | 141 us | 128 us |
+| 22 draws | 194 us | 846 us | 202 us | 164 us |
+| 31 to 36 draws | 387 to 454 us | 989 to 1,033 us | 384 to 453 us | 343 to 408 us |
+
+**Where the time goes.** In the 16-draw pass the six large draws (3.9 to 5.8 Mpx each, `blends` or `reads`) take 300 to 575 us each, 0.095 to 0.150 ns a pixel,
+and the ten small ones 3 to 26 us; the gaps are 8 to 18 us in all, 0.5 % of the pass. In the finger's 6-draw pass one draw is 80 % of it: draw 0, the
+whole target (5.79 Mpx) with `blends`, 630 to 660 us, 0.11 ns a pixel, the same in every round; its shader was made before the reports began, so its name is not
+in them. The reading draws cost no more a pixel than the blending ones (0.14 against 0.14 ns).
+
+**By the table above: a, memory.** The large draws run at the bus (0.094 ns a pixel for 8 bytes at 85 GB/s), with or without `reads`, on a `linear` target. `g` proves it:
+the same 16-draw pass is 2.2 times shorter in tile memory. b is out: the gaps are nothing, and `d` changes nothing. c is out: `reads` costs what `blends` costs,
+and `s` changes nothing (the drag's late pictures were fewest there, 47 to 50 against 57 to 113, within the rounds' spread).
+
+**Why `nm-fbf-gmem=1` is not the answer as it stands.** Every pass in tile memory first loads the whole linear target, 650 to 850 us for two tiles (`load=` in
+`sums`), and stores it back: a pass of one draw goes from 22 to 891 us, the finger's from 822 to 940, the many passes of 10 to 36 small draws from 0.1 to 0.4 ms
+to 0.8 to 1.0 ms. Only a pass whose draws cover the target about twice over gains. What would gain everywhere: a target that is compressed (`ubwc`, so that
+the load and the draws move fewer bytes), or a load of only the tiles the pass's draws touch; and for the finger's pass, draw 0 is WindowServer's choice to
+repaint the whole backdrop, which no plug-in word changes. **Next:** `nm-fbf-gmem=2`, tile memory only for passes whose summed draw area is at least twice the
+target (the 16-draw pass gains 1.6 ms, the others keep SYSMEM), measured by the same four reports; and the `ubwc` question for the full-screen targets.
+Neither word goes into the everyday image yet.
+
+A small fault of the reports: `steps-samples.txt.gz` of all four rounds begins with a line of a program's stderr (`IOServiceMatchingfailed for:
+AppleM2ScalerParavirtDriver`) before the gzip data, so it does not unpack; the step in `lab.sh` has to keep stderr out of the file.
+
 A pass can have two causes; then the shares say which comes first. A gain counts when it is more than 10 % of the pass in both halves (program and finger) at the same
 GPU clock. `s` and `d` only count when the photographs of the round are right (`s`) or when nobody means to keep it (`d`).
 
