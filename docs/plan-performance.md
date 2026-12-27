@@ -190,6 +190,18 @@ covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`
     word 0014, 0015, 0016), then the day check, the drag round without the profiler and the 900 s round on the candidate before it replaces day107. What they watch is
     listed at the end of the round's section; the drag round passes at 150 a second by a finger with at most 5 % late, 140 and 10 % by the program, the swap at most 7 ms
     (GPT-6.3 Astra's numbers). A monitor beside the panel and sleep cycles need the owner.
+  - **The everyday series, 28 December: `patches/nmdayg`, built as `work/nmdayg`, not run.** nmday's 0001 to 0009 unchanged, then 0010 (nmgmem 0008), 0011 (0013), 0012 (0015),
+    0013 (0016) and 0014, which is new. nmgmem 0014 (`nm-fbf-spm`) is not needed and not in it. Every header says what differs; 0013's answers the points to watch.
+    - *What the port found.* The everyday base (9a11129) is 51 upstream patches older than round 144's. There the barriers that `nm-fbf-gmem` puts into system-memory passes, and a fence inside
+      a tile, invalidate the colour and depth caches without a clean: what the draws before them left there is lost. Round 144's base has upstream's 0156 against that. 0014 brings 0156's
+      barrier, only with the words 2, 3 and 4. `nm-fbf-gmem=1` has the fault on this base, in nmday too: do not use it there.
+    - *Also in 0014.* The records start again after a GPU recovery; the first look back of a signature comes at a time of its own; one line in WindowServer's unified log at most every 10 s,
+      `nmv2-pass-emit-fbf signatures=14/256 made= dropped= to_tiles= to_sysmem= retries= passes= tiles_asked= restarts=` (`plug-in.txt` of the lab has it). For the day check: `dropped` 0,
+      `to_tiles` + `to_sysmem` small against `retries`, `restarts` 0 without a recovery.
+    - *Checked on the Mac.* Without the word the 878 command streams of the emitter's tests are nmday's, word for word. With it, a full-screen pass with a fence, with the light barrier and
+      with neither gives the same packets as round 144's series, in tiles and in system memory.
+    - *Not checked.* Anything on the tablet: times and pictures on the older base first of all, then a recovery, sleep, a second display, a day's signatures.
+    - *For nmday itself.* 0156 also cleans before a compute or blit barrier into a colour target behind a draw. The plug-in in daily use does not; that is a change for every picture and wants its own round.
 
 ## 5. macOS told to draw less
 

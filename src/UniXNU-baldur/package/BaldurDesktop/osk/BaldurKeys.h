@@ -15,6 +15,7 @@ void baldurKeysToTop(void);                                 // until it is hidde
 bool baldurKeysLifted(void);                                // no window: the whole picture is up instead (BaldurLift.h)
 void baldurKeysKeep(CGRect mark);                           // then: what must not be cut off (desktop, from the top left)
 void baldurKeysLift(bool lift);                             // the user's choice between the two, kept
+void baldurKeysFloat(bool floating);                        // floating or docked, as the key on the keyboard chooses; a test docks it (--float off)
 bool baldurKeysWhere(const char *key, CGPoint *middle);     // for a test: where a key of the docked keyboard is on the glass, in the display's pixels
 void baldurKeysDigits(void);                                // shown for a code: it starts with the digits
 void baldurKeysHide(void);

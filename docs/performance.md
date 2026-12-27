@@ -1671,7 +1671,7 @@ baldur-bt-fix=1: the corrections of the HCI shim are on`, then `level 2, route a
 as in round 125: the driver up with the same firmware, the control's state On, no device connected. So the word reaches the kernel and the corrections are in force without harm;
 what they do for a mouse after a sleep needs the owner (above). Then `baldur-bt-fix=1` goes into the next everyday image.
 
-## The everyday image day107 (28 December, built; its check round ran once)
+## The everyday image day107 (28 December; the everyday image since round 146)
 
 Built by `local/scripts/d107.sh` from kernel 126's package and the plug-in `work/nmday` (the series in use with nmhdr 0008 and nmshader 0009, round 120):
 `images/baldur-m3-day107.img`, 72.2 MB. Its words against day106: on the first boot line, which the kernel reads and which had room (992 of 1023 characters),
@@ -1689,6 +1689,14 @@ it should be and the picture not lifted; the seven reports of a day check. But t
 `GpuHang: rule 2` line and the `Lift: .. ready` line (50.0 s in round 140) fell before it. The words stand on the first line (`check-image`), and each was proven in its own
 round on this kernel (rounds 123, 124 and 129), but this round has not shown them in force. `lab.sh` now copies the kernel's log at 30 s in every mode (`dmesg-early.txt`);
 `day107-check-lab` is rebuilt on that package and runs again in the ninth night queue. day107 itself is unchanged: an everyday image carries no lab script.
+
+**Round 146 (28 December, 03:55): passes; day107 is the everyday image.** `day107-check-lab` on the package of 03:17, 602 s, no panic. The lab's copy of the kernel log at
+38 s begins at 43.5 s and holds the lines round 141 had lost: `GpuHang: rule 2: 30 s while the GPU works, 0.5 s while it does not` (44.5 s), `Lift: /dev/baldurlift ready ..
+until the user chooses the picture is not lifted` (49.6 s), `Video: start: baldur-video=2 fix=1` (76.3 s), `Memory: 20 s by the work` on; the 15 pictures show the desktop, the
+reports are round 141's (the one crash file is `CacheDeleteExtension`'s, in both rounds and in day106's). For `validation_disables` the kernel prints nothing: the word is on
+the first line (`check-image`) and was proven on this kernel in rounds 123 and 124 by `kern.kern_feature_overrides`, which only the 500 s round reports; the system report
+will carry `kern.bootargs` and that sysctl from the next package on, so a day check shows the first line's words itself. day107 is the everyday image from here and the
+candidate for `boot_b`'s twin, which waits for the RAM tests' R4 (docs/boot-menu.md).
 
 ## Open and next
 

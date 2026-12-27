@@ -1323,6 +1323,16 @@ void baldurKeysShow(CGPoint finger, bool hasFinger) {
     __atomic_store_n(&gShown, true, __ATOMIC_RELAXED);
     carry();
 }
+void baldurKeysFloat(bool floating) {       // from the command line, for a test that needs the docked keyboard (round 145); the key on the keyboard does the same
+    if (gFloating == floating || gSystem.locked()) return;
+    gFloating = floating;
+    [gStore setBool:gFloating forKey:@"Floating"];
+    if (!__atomic_load_n(&gShown, __ATOMIC_RELAXED)) return;       // the next show takes it
+    gTop = false;
+    refresh();
+    gLog("keyboard: %s, %.0f x %.0f", gFloating ? "floating" : "docked", gPanel.frame.size.width, gPanel.frame.size.height);
+    if (gChanged) gChanged();
+}
 void baldurKeysLift(bool lift) {
     if (gWish == lift) return;
     const bool before = wishes();

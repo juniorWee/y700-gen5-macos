@@ -134,6 +134,15 @@ of up to 60 s for TextEdit), 622 s, no panic, the kernel's `Lift: .. ready` line
 would not have been found either. The tool now takes the bundle's own name (`TextEdit.app`) and its identifier as well, and the test prints whether a TextEdit process exists after
 the wait, so that the next round says which it was: a program not found, or an `open` that opened nothing. It runs in the ninth night queue.
 
+**Round 145 (28 December, 03:42): the test runs through; the keyboard came floating, so nothing was lifted.** `osk-lift-lab`, 622 s, no panic. TextEdit is found now (pid 766, the
+window sized to the desktop, the page of 120 lines in it, 6852 characters), the tap low in the page brings the keyboard (`tap 1: AXTextArea .. -> SHOW`, the insertion point
+after 3220), and every later state has an insertion point. But the kernel printed no `rows up` line, the second tap on the glass gave another line (826, then 1510 at 500,800
+where 3220 was due), and the panel's pictures show why: the keyboard came as the floating one, narrower than the panel and off its lower edge, over the page, which stayed
+where it was. The keyboard lifts the picture only when docked (`BaldurKeys.m`, `lift = gShown && !gMode.nine && !gMode.floating ..`), and floating is what the user chose last
+and the keyboard remembers. The keys of the test are the docked layout's places (`--where`), so they hit other keys of the floating one: `vu` went into line 27, and a tap
+on the globe switched to the nine-key layout. The round proves nothing about the lift, and the test has to dock the keyboard first (and give the choice back after), as it
+does with the lift's choice. Next round after that.
+
 ## Files
 
 `package/BaldurGopDisplay`: `PanelLiftMessage.h` (what the two sides say to each other), `PanelLift.h` (geometry, clock, bands, fingers; no kernel headers,

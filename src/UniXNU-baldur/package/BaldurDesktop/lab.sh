@@ -176,7 +176,7 @@ soak() {   # seconds of the whole test
 
 collect() {
     [ "$lab" -gt 900 ] && [ "$work" -eq 0 ] && report soak.txt 5 "cat $note"
-    report system.txt 20 'uptime; sw_vers; sysctl kern.bootsessionuuid hw.memsize vm.swapusage vm.loadavg kern.boottime; date; vm_stat; df -h; mount
+    report system.txt 20 'uptime; sw_vers; sysctl kern.bootsessionuuid hw.memsize vm.swapusage vm.loadavg kern.boottime kern.bootargs kern.kern_feature_overrides; date; vm_stat; df -h; mount
         pmset -g; pmset -g batt; ifconfig -a; ls -la /Library/GPUBundles /private/var/tmp/NMAdrenoMetal.cache | head -40
         ls -la /System/Library/Frameworks/CoreImage.framework/Versions/A/Headers/CIKernelMetalLib.h
         ls /private/var/tmp/NMAdrenoMetal.cache/air-v3 2>/dev/null | wc -l; launchctl list | grep -v "^-.0"'
@@ -280,8 +280,10 @@ lifted_keyboard() {
     i=0; while [ $i -lt 120 ]; do i=$((i + 1)); echo "line $i of a page that is longer than the screen is high"; done >$text
     chmod 666 $text; chown "$user" $text                                    # TextEdit opens no file that is root's (round 128: nothing came up)
     before=$($as_user defaults read org.baldur.osk Lift 2>/dev/null)        # what is chosen here must not stay chosen
+    floating=$($as_user defaults read org.baldur.osk Floating 2>/dev/null)  # round 145: the keyboard came floating, as last chosen, and a floating keyboard lifts nothing
     {
         $osk --lift on
+        $osk --float off
         $as_user open -a TextEdit $text
         for i in $(seq 1 30); do [ "$($as_user $tool --characters TextEdit 2>/dev/null)" != "TextEdit does not run" ] && break; sleep 2; done   # its first start compiles shaders
         pgrep -l -x TextEdit || echo 'no TextEdit process'                  # round 140: not found by its name; the tablet's macOS is in Chinese, and the tool now looks at the bundle too
@@ -301,6 +303,7 @@ lifted_keyboard() {
         log show --last 3m --info --debug --style compact --predicate 'subsystem == "org.baldur.osk"' | tail -60
     } >$says 2>&1
     case $before in 0) $osk --lift off ;; 1) $osk --lift on ;; *) $as_user defaults delete org.baldur.osk Lift ;; esac
+    case $floating in 0) $osk --float off ;; 1) $osk --float on ;; *) $as_user defaults delete org.baldur.osk Floating ;; esac
     pkill -x TextEdit
     report lift.txt 10 "cat $says"
     rm -f $says $text
