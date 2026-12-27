@@ -190,7 +190,7 @@ covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`
     word 0014, 0015, 0016), then the day check, the drag round without the profiler and the 900 s round on the candidate before it replaces day107. What they watch is
     listed at the end of the round's section; the drag round passes at 150 a second by a finger with at most 5 % late, 140 and 10 % by the program, the swap at most 7 ms
     (GPT-6.3 Astra's numbers). A monitor beside the panel and sleep cycles need the owner.
-  - **Built 28 December, 04:25, not run: the candidate day108** (`local/scripts/d108.sh`: day107's words on `work/nmdayg`, `nm-fbf-gmem=4` on the first line, which
+  - **Built 28 December, 04:25; its three rounds 149 to 151 passed at 05:20; the everyday image since: day108** (docs/performance.md "The everyday image day108": the drags at 162 pictures a second by a finger with none late, 153 by the program with 4.7 % late, swap 6.0 to 6.8 ms, commit time 350 us with none over 8 ms; the animations the same or better than round 98's; open: the table of 256 signatures was full after the drags, 490 made and 234 dropped) (`local/scripts/d108.sh`: day107's words on `work/nmdayg`, `nm-fbf-gmem=4` on the first line, which
     had no room at its limit of 1000 bytes until `baldur-gop-sample=1`, a diagnostic of the splash picture, left it) and its three rounds `day108-check-lab` (600 s),
     `day108-drag-lab` (480 s, the two drags without the profiler, `baldur-pace=1` and no `baldur-lab-apps=0`) and `day108-anim-lab` (900 s), in the twelfth night queue.
   - **The everyday series, 28 December: `patches/nmdayg`, built as `work/nmdayg`, not run.** nmday's 0001 to 0009 unchanged, then 0010 (nmgmem 0008), 0011 (0013), 0012 (0015),

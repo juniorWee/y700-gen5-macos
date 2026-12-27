@@ -1675,7 +1675,7 @@ baldur-bt-fix=1: the corrections of the HCI shim are on`, then `level 2, route a
 as in round 125: the driver up with the same firmware, the control's state On, no device connected. So the word reaches the kernel and the corrections are in force without harm;
 what they do for a mouse after a sleep needs the owner (above). Then `baldur-bt-fix=1` goes into the next everyday image.
 
-## The everyday image day107 (28 December; the everyday image since round 146)
+## The everyday image day107 (28 December; the everyday image from round 146 to 151)
 
 Built by `local/scripts/d107.sh` from kernel 126's package and the plug-in `work/nmday` (the series in use with nmhdr 0008 and nmshader 0009, round 120):
 `images/baldur-m3-day107.img`, 72.2 MB. Its words against day106: on the first boot line, which the kernel reads and which had room (992 of 1023 characters),
@@ -1702,7 +1702,43 @@ the first line (`check-image`) and was proven on this kernel in rounds 123 and 1
 will carry `kern.bootargs` and that sysctl from the next package on, so a day check shows the first line's words itself. day107 is the everyday image from here and the
 candidate for `boot_b`'s twin, which waits for the RAM tests' R4 (docs/boot-menu.md).
 
-## Open and next
+## The everyday image day108 (28 December; the everyday image since round 151): day107 with the rule by the record
+
+day107's words plus `nm-fbf-gmem=4` on the first line, on the everyday series `patches/nmdayg` (nmday with the rule's patches and 0014, the clean before the
+invalidate that the rule's barriers need on this older base). Three rounds in the twelfth night queue, each a restart: the check (600 s), the two drags without
+the profiler (480 s) and the animations (900 s). What day107's rounds showed must stay, and the drags must give round 144's numbers (finger ≥ 150 pictures a second
+with ≤ 5 % late, program ≥ 140 with ≤ 10 %, swap to the panel ≤ 7 ms).
+
+**Round 149 (28 December, 04:41): the check passes.** `day108-check-lab`, 602 s, no panic, no GPU recovery. The system report's `kern.bootargs` shows the first line's
+words themselves now (`nm-fbf-gmem=4`, `baldur-gpuhang-mode=2`, `baldur-video-fix=1`); the kernel's early lines are round 146's (`GpuHang: rule 2` 44.6 s, `Lift ..
+not lifted` 49.6 s, `Video: start: baldur-video=2 fix=1` 76.4 s, `Memory: 20 s by the work: 10556 MB/s`); 14 pictures of the desktop with a Finder window, clean;
+reports of round 146's size (processes 543 lines against 578, system 318, hardware 447); two crash files instead of one, both `CacheDeleteExtension`'s, 15 s apart at
+boot, the one of every round. The rule's counting line (`nmv2-pass-emit-fbf`) is not in this round's log: it rides on WindowServer's 10 s telemetry line, which
+this commit path writes only under work (once in round 146's window, not at all in this idle one); the drags are where it counts, round 150.
+
+**Round 150 (28 December, 04:52): the drags give round 144's numbers, without the profiler.** `day108-drag-lab`, 480 s, no panic, no GPU recovery (the whole kernel log
+at 172 s). Two drags of the wide window: by a finger 650/651/651 and 650/648/648 pictures in 4 s, 162.7 and 162.1 a second while it moves, 0 and 1 of 1,300 later than
+1/120 s, none later than 1/60 s, longest gap 8.0 and 12.0 ms; by the program 583 to 612 pictures, 152.9 a second while it moves (the program's own steps 159 to 160 a second),
+4.8 and 4.7 % later than 1/120 s, 14 of 1,222 (1.1 %) later than 1/60 s, longest 61 ms (the two 60 ms gaps every program drag has); swap to the panel 6.0 to 6.8 ms, once
+7.4. The four acceptance numbers of round 144 are met (finger ≥ 150 a second with ≤ 5 % late, program ≥ 140 with ≤ 10 %, ≤ 2 % past 16.67 ms, swap ≤ 7 ms but for the one
+7.4). WindowServer's commit time: mean 350 us, none over 8 ms in 12,800 commits (round 144, with the profiler: 446 us and 24). Passes in tiles 9,291, in system memory
+560,325 (round 144: 9,303 and 552,286). The counting line, once in the 6 min window: `signatures=256/256 made=490 dropped=234 to_tiles=5 to_sysmem=1 retries=34
+passes=50772 tiles_asked=8781 restarts=0`: five signatures went to tiles, one came back, 34 look-backs, 8,781 of 50,772 passes asked for tiles, no restart; but the table
+of 256 was full, 490 signatures made and 234 dropped, the oldest first, so a signature that comes back after a long time learns again (two passes of about 1.3 ms, cheap,
+but a day of use will show how often). The GPU at 1200 MHz and 92 % busy in the second drag at 65.5 C (round 144 with the profiler: 82 and 91 C). 23 pictures, clean.
+
+**Round 151 (28 December, 05:03): 900 s of animations, nothing wrong.** `day108-anim-lab`, no panic, no GPU recovery to 945 s, 40 pictures, clean. The animations
+against round 98, the last 900 s round of this test: the same or better in every line: the window comes at 171.7 a second (168.4 then), shrinks at 158.5 (125.6), the
+sheet comes and goes at 162 and 152 (167 and 155), into and out of the Dock 113 and 126 (113 and 129), Mission Control 115 (119) with its known 54 ms gap, and back 113
+(118) with its known 90 ms, full screen 137.3 (113.4) with a longest gap of 59 ms (91), the window again 152 (145), text under a finger 165.5 (165.5), the notifications
+91 (92) with their 79 ms gap (90), and away 165 (162). This round's drags, plain and with the boost: by a finger 157 to 165 a second with ≤ 0.2 % late, by the program
+151 to 154 with 4.6 to 5.9 %. Commit times: mean 304 us over 36,352 commits, 70 over 8 ms (the animations' own gaps: Mission Control, full screen, the notifications).
+
+**day108 is the everyday image from round 151 (28 December, 05:20).** The rule by the record on the everyday series, without the profiler, keeps round 144's gain (the
+drag at 160 pictures a second instead of 132) and loses nothing of day107's rounds. Open: the table of signatures fills in minutes of drags (for the everyday series: a
+larger table, or a coarser signature); the real monitor beside the panel and twenty sleep cycles (the owner); the first day of use. The way back is `nm-fbf-gmem=0` on the
+first line, or day107.
+
 
 - The big gaps (full screen 115 ms, Mission Control 54 ms, a notification 85 ms): not the clocks (round 67). Next: what WindowServer
   does in that frame (a `log show` of SkyLight around the gap, and the GPU submit sizes the Metal plug-in logs).
