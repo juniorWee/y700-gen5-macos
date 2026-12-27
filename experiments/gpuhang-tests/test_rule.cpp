@@ -41,6 +41,30 @@ int main() {
         for (int i = 0; i < 24; ++i) CHECK(h.look(7, kWorking) == BGH_GO_ON);
         CHECK(h.look(8, kWorking) == BGH_GO_ON && h.s.looks == 1);
     }
+    {   // With the default cap the job lives at 29.5 s and hangs at 30 s.
+        Gpu g;
+        for (int i = 0; i < 59; ++i) CHECK(g.look(7, kWorking) == BGH_GO_ON);
+        CHECK(g.look(7, kWorking) == BGH_GO_ON);
+        CHECK(g.look(7, kWorking) == BGH_HUNG_WORKING);
+    }
+    {   // With baldur-gpuhang-long=10 the job lives at 9.5 s and hangs at 10 s.
+        Gpu g;
+        g.s.working_us = 10000000;
+        for (int i = 0; i < 19; ++i) CHECK(g.look(7, kWorking) == BGH_GO_ON);
+        CHECK(g.look(7, kWorking) == BGH_GO_ON);
+        CHECK(g.look(7, kWorking) == BGH_HUNG_WORKING);
+    }
+    {   // After a recovery the next job still gets the 10 s from the word.
+        Gpu g;
+        g.s.working_us = 10000000;
+        for (int i = 0; i < 20; ++i) CHECK(g.look(7, kWorking) == BGH_GO_ON);
+        CHECK(g.look(7, kWorking) == BGH_HUNG_WORKING);
+        bgh_rest(&g.s);
+        CHECK(g.s.working_us == 10000000);
+        for (int i = 0; i < 20; ++i) CHECK(g.look(7, kWorking) == BGH_GO_ON);
+        CHECK(g.look(7, kWorking) == BGH_HUNG_WORKING);
+        CHECK(g.s.working_us == 10000000);
+    }
     {   // The deliberate hang (baldur-gpuhang): the command processor waits, nothing behind it works. The second look decides.
         Gpu g;
         CHECK(g.look(7, kCpOnly) == BGH_GO_ON);
