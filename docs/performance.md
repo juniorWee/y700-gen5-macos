@@ -742,6 +742,48 @@ So mode 2 now comes within 1 to 3 % of the fixed clock: that is the counter's ga
 after this round by mistake: its reader looked for a `dmesg*.gz` report and the lab writes `dmesg.txt`, so it did not see the lines above. Steps 2 and 3
 (`mem118-2`, `mem118-3`) run in the fourth queue with a reader that sees both.
 
+### Rounds 133 and 134 (28 December): steps 2 and 3, the slices switch on and stay on; the cores gain, mode 1 loses
+
+`mem118-2-lab` (`baldur-llcc=2`) and `mem118-3-lab` (`=3`), kernel 123, 882 s each, no panic, no SError, the restart the lab's own at 880 s, run in the fourth night
+queue after its video and glass rounds, the battery at 33 to 35 °C. The kernel's lines (`dmesg.txt` at 239 s; the ring begins at 44.4 s and the cache's lines come at 44.43):
+
+| Line | `=2` (round 133) | `=3` (round 134) |
+|---|---|---|
+| `level N at 11 ms`, `4 banks said, 4 used`, the five slices `before:` off | there | there |
+| `writing slice N` then `slice N is ON: status .., before 00000002, after 0 us` | 1, 18, 31 | 1, 9, 11, 18, 31 |
+| `after:` | 1 (`00af0001`), 18, 31 `ON`; 9 and 11 off | all five `ON` |
+| `90 s later:` | 18 (`00020001`) and 31 (`00130001`) `ON` | 9 (`000e0001`), 11, 18, 31 `ON` |
+| `iceland-gpu: traffic tagged for the system cache's slice 9: 09249249 02492500`, `reached registers, checked 65` | not there (`checked 63`) | there |
+
+So Gunyah let every write through, the slices are on within the microsecond and still on after 90 s, and the GPU's tag was written. `memory-1.txt` and `memory-2.txt`
+(the two halves), several cores unless said otherwise, against round 122 (`=1`, this test's baseline):
+
+| Value | Round 122 (`=1`) | Round 133 (`=2`) | Round 134 (`=3`) |
+|---|---|---|---|
+| read, mode 1 (no request) | 44.2 / 50.1 GB/s | 37.9 / 41.7 (−14 / −17 %) | 41.6 / 41.8 (−6 / −17 %) |
+| read, mode 2 (by the work) | 64.9 / 63.7 | 61.4 / 65.5 (−5 / +3 %) | **69.6 / 68.1 (+7 / +7 %)** |
+| read, mode 3 (the highest) | 65.5 / 65.2 | 69.8 / 69.7 (+7 / +7 %) | 69.5 / 68.8 (+6 / +6 %) |
+| write, mode 2 | 27.9 / 27.7 | 27.3 / 28.1 | 29.3 / 28.7 (+5 / +4 %) |
+| copy, mode 2 | 38.1 / 38.0 | 37.3 / 40.4 | 40.4 / 40.3 (+6 / +6 %) |
+| one access, 24 MiB, mode 2 | 94.8 / 86.0 ns | 75.9 / 42.1 | **42.9 / 37.2 (−55 / −57 %)** |
+| one access, 24 MiB, mode 3 | 85.0 / 80.4 | 36.7 / 33.1 | 37.1 / 38.4 |
+| one access, 128 MiB, mode 2 | 150.4 / 149.8 | 157.1 / 149.7 | 153.2 / 143.9 |
+| one access, 256 KiB and 4 MiB, every mode | 7.1 to 7.5; 10.6 to 10.8 | the same (4 MiB 8.8 to 10.7) | the same |
+
+The glass window (`drag-wide-2.txt`): moved by the program 131.2 pictures a second in round 122, 132.3 in 133, **135.9** in 134 with 7.3 % of them later than 1/120 s where
+there were 17.4; under a finger 131.9, 131.0, **134.3**; the program's own steps 159 to 160 a second in all three. Mode 880 takes no photographs, so whether anything on the
+screen went stale is for the owner's eyes.
+
+By the rule above: step 2's slices are on, the window makes no fewer pictures, and in modes 2 and 3 nothing is worse by 5 % in both halves; **mode 1 is**: read 14 to 17 %
+less in both halves, write 11 to 13, copy 16. Mode 1 asks for nothing and leaves the clock to the counter, and the counter stands at the memory, behind the cache: what the
+cache now answers it never sees, so it asks for less. Modes 2 and 3 ask by the work and the cores' clocks and do not suffer, and the day images run mode 2 (`debug.baldur_mem`
+is 2 after every benchmark). Step 3 against step 2: nothing worse by 5 % in both halves (the 24 MiB access in mode 3, 33 → 38 ns, in one half only), mode 2 better by 13 and
+4 %, the window 3 to 4 % more pictures and far fewer late ones. So **`=3` is the level to keep, and worth keeping** (mode 2 reads 7 % better in both halves, one access of
+24 MiB in half the time). Two things before the word goes into an everyday image: the counter's blind spot (count where the cache sees the traffic, or add the slices' hits;
+until then mode 1 is 6 to 17 % slower than without the word), and the round with the screen off and on again that this section asks for, since nobody knows whether the
+slices and the GPU's tag survive a sleep. Nobody has looked at the screen under the cache yet either. Small fault: `steps-samples.txt.gz` of both rounds does not unpack
+(the stderr line before the gzip data, as in rounds 116 to 119): these images carry the package of 27 December, and the fix in `lab.sh` is in the package of 28 December.
+
 ## The work benchmark (2026-12-26)
 
 `baldur-workbench` (package/BaldurWorkbench, in `/private/var/ngpu/bin`) does what Photoshop or DaVinci Resolve ask of the graphics driver, with nothing but
@@ -1234,6 +1276,17 @@ from about 120 s, between the test's read after 60 s and its read before the rep
 panic: run 2 at `0x8b0000000` written in 175 ms, `a changed word is noticed`, 0 of 34048 pages differ at once (145 ms), after 60 s (123 ms) and before the reports (174 ms, this
 time whole in the log), `tested 133 MiB at 0x8b0000000: ok` twice. Two of three.
 
+**Round 130 (28 December, 00:45): no result; the ring had lost the test's first lines, and the later ones never came.** `memvideo-lab` (kernel 126, the video
+image's words and plug-in with `baldur-more-memory=1`, `baldur-shots=0`, no encoder), 900 s, no panic, the restart the lab's own at 945 s of the kernel's clock. The
+video round under it ran as in round 126: Safari 1,628 pictures in 56 s, 0 dropped; `video test: all ok` from the sandbox, `layers: all ok`, `video-after` all ok;
+the encoder's two tests say `no hardware encoder`, as they must without `baldur-video-enc=1`, and the exports ran on the processors (90 s for 20 s of film). But the
+kernel log holds not one `MoreMemory` line. The flash ring of 1 MiB begins at 47.9 s this time (the video round writes more than the others; in round 127 it began at
+44.5 s), so the test's first lines, at 44.6 s in round 127, are gone; and of the lines a running test prints later, `read after 60 s` at about 104 s and `read before
+the reports` at 814 s, there is none, not in `log show` either. So the test either stopped in its first second (`left alone` with a reason, `NOT noticed`, pages wrong
+at once) or never began, and nothing says which: the round proves nothing for or against. `lab.sh`'s video round now writes `memory-kernel.txt`, the `MoreMemory`
+lines read at 38 s of the test while the ring still has them; `memvideo2-lab` is the same image on that package (`local/scripts/memvideo-lab.sh memvideo2`) and runs
+in the seventh night queue. Still two of three.
+
 ## The 45 % pass, draw by draw
 
 Item 4 of [plan-performance.md](plan-performance.md). Round 88 left one full-screen pass of the glass window at 2.7 to 3.6 ms, 2.9 in the middle: 6 draws
@@ -1338,6 +1391,39 @@ system memory has the light barrier and depends on the drain before each reading
 
 A pass can have two causes; then the shares say which comes first. A gain counts when it is more than 10 % of the pass in both halves (program and finger) at the same
 GPU clock. `s` and `d` only count when the photographs of the round are right (`s`) or when nobody means to keep it (`d`).
+
+### Rounds 131 and 132 (28 December): the cover rule moves the right passes, and every pass whose draws have no scissor
+
+`pass45g3-lab` (`nm-fbf-gmem=3`) and `pass45g2-lab` (`=2`), kernel 126, 480 s each, no panic; the GPU 745 to 754 MHz on average in the second drag (943 in rounds 116
+to 119, so every pass runs a little longer here, and the comparison is within the round). From `prof-glass-2.txt` (1,447 and 1,918 passes), the passes on the whole
+target, medians, the count in brackets:
+
+| Pass | `cover=` | `=3` (round 131) | `=2` (round 132) | In `pass45` (round 116) |
+|---|---|---|---|---|
+| 16 draws, the heavy one | 4.7 to 12.8 | **GMEM 1,366 us** (57) | GMEM 1,309 (91) | SYSMEM 2,965 |
+| 6 draws, the finger's large one | 4.4 to 6.0 | **GMEM 1,273 us** (62) | GMEM 1,275 (63) | SYSMEM 2,925 |
+| 7 to 20 draws, the backdrop repaint with the frame | 2.3 to 2.6 | SYSMEM 700 to 800 | GMEM 940 to 1,010 | SYSMEM 725 |
+| 10 draws | 3.0 to 7.6 | GMEM 817 (62), beside SYSMEM 236 (63) with a cover of 1 | GMEM 834 | SYSMEM 137 |
+| 22, 25, 28 draws | 4.0 | GMEM 851 to 865, beside SYSMEM 200 to 405 | GMEM 865 to 887 | SYSMEM 194 |
+| 31 to 36 draws | 3.1 to 35 | GMEM 1,031 (110), beside SYSMEM 333 (50) | GMEM 1,048 (125) | SYSMEM 387 to 454 |
+| 1, 3, 4 draws | none, or 1.0 | SYSMEM 16, 123, 170 | the same | the same |
+| smaller targets (841 x 354 and the like) | 3.7 to 6.9 | GMEM 172 (319), beside SYSMEM 8.6 (241) | GMEM 164 | SYSMEM |
+
+The two passes the rule was built for go to tiles and gain what rounds 116 to 119 promised (1.3 and 1.3 ms against 2.9 and 2.9), and the backdrop pass stays in system memory
+with 3 and goes to tiles with 2, where it loses 0.2 ms, as the logs said it would. But the rule also moved every pass of 10 to 36 small draws: their `cover=` is 4, 7.6, 34 or
+35, one target a draw, because a draw without a scissor counts as the whole target, and those draws are small (the 35-draw pass draws for 322 us in tiles, where the load alone is
+643 and the end 154). Each of them loses 0.4 to 0.7 ms, and a picture has more of them than of the heavy ones, so what the heavy pass gained the others spent. Nor is the scissor a
+measure where there is one: in the backdrop pass a `reads` draw with a scissor of 2648 x 1616 takes 7 us, and the pass's 2.58 is one draw, the full-target `blends` at 0.12 ns a
+pixel. The drag: under a finger 131.8 and 131.1 a second with 3 (131.6 and 131.0 in `pass45`), 127.0 and 125.8 with 2, with 35 to 38 % of the pictures later than 1/120 s
+(12 to 14 % in `pass45`); by the program 141.4 and 123.0 with 3, 126.7 and 138.1 with 2, against 130.4 and 130.6. **So 3 is a draw and 2 a loss; neither word goes into the
+everyday image.**
+
+What is known when a draw is encoded (scissor, vertex count, shader) does not tell a heavy draw from a light one: the full-target `blends` of 18 vertices takes 720 us and the
+frame's `blends` of 168 vertices 30 us, both without a scissor of their own. What tells them apart is the measurement the plug-in already makes. **Next: tiles by the record.**
+The profiler's two timestamps a pass stay on for WindowServer's passes on the full target (cheap, unlike the per-draw ones); each pass gets a signature (target size, draw count,
+its shaders in order); a pass whose signature last measured more than 1.5 ms in system memory goes to tiles, and comes back when its time in tiles was not shorter. The 16-draw
+and the large 6-draw passes qualify at once, the backdrop pass (0.8 ms) and the many-draw passes (0.2 to 0.5) never. Whether the drag's pictures a second move at all when only
+those two go remains the open question; the finger's drag has 12 to 18 % of its pictures late under every rule so far.
 
 ### System memory against tiles
 

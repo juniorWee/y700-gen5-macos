@@ -11,7 +11,7 @@ been built or run.** Where a gain is called an estimate, nobody has measured it 
 | Limit | What is known | Source |
 |---|---|---|
 | **Heat rule** | From 40.5 °C of battery the GPU is held at 902 MHz, from 42.5 at 826, of 1200. In rounds 84 to 98 that rule, not the GPU's own heat (56 to 82 °C), held 53 of 99 busy looks. One round fell to 500 MHz, with the GPU at 62 °C and the battery at 44.5. Drags take 9 to 14 W, the idle desktop 3.9 | `performance.md`, "The thermal rules"; `IcelandGpuPower.cpp:1606-1642`; `baldur-idle.md` |
-| **Memory path** | One access costs 138 to 170 ns, under Android 90. One core reads 41 to 54 GB/s, under Android 70. The system cache in front of the memory is never switched on | `baldur-memory-clock.md`; no code in `src/` activates a slice |
+| **Memory path** | One access costs 138 to 170 ns, under Android 90. One core reads 41 to 54 GB/s, under Android 70. The system cache in front of the memory was never switched on; since 28 December the lab switches every slice on (rounds 133 and 134), the everyday image not yet | `baldur-memory-clock.md`; `performance.md`, "Rounds 133 and 134" |
 | **Frosted glass** | 7 ms of GPU a picture, so 132 a second instead of 165. One full-screen framebuffer-fetch pass is 45 % of it | `performance.md`, round 88 |
 | **Large programs** | No test of one. Known: wrong results from kernels with SIMD groups, a GPU restart after a dispatch of 0.5 to 1.5 s, at most 4 GiB of GPU memory a program, no argument buffers | `review-2026-12-25.md` part B; `NativeAdrenoSubmit.cpp:1801-1861` |
 | **Monitor** | Every picture copied by the processors: 2.9 to 3.7 ms at 4K, 2 GB/s | `baldur-dp.md`, round 74 |
@@ -65,7 +65,7 @@ count for more than a higher clock. A calculation from three rounds, whose clock
 ## 2. The memory path
 
 **Built on 26 December; the first round ran on 27 December (round 106):** the counter counts and its averages are plausible, its 2 ms peak is wrong (above the bus), and the
-cache's lines were lost to the kernel's ring, now 1 MiB. The three `baldur-lab=880` images are built; the first ran on 27 December (round 122) and passed: the counter is usable, and mode 2 of the benchmark reads 64 to 65 GB/s with several cores against 65 for the fixed clock (46.6 before). Steps 2 and 3 (the cache's slices) run in the fourth night queue. How it is used, what to read and when to stop: `performance.md`, "The memory path".
+cache's lines were lost to the kernel's ring, now 1 MiB. The three `baldur-lab=880` images are built; the first ran on 27 December (round 122) and passed: the counter is usable, and mode 2 of the benchmark reads 64 to 65 GB/s with several cores against 65 for the fixed clock (46.6 before). Steps 2 and 3 (the cache's slices) ran on 28 December (rounds 133 and 134): every slice switches on and stays on, the GPU's tag is written; with `=3` mode 2 of the benchmark reads 7 % more, one access of 24 MiB takes half the time and the glass window makes 3 to 4 % more pictures; mode 1 (no request) loses 6 to 17 %, because the counter stands behind the cache and misses its hits. `=3` is the level to keep; before an everyday image: the counter's blind spot and a round with the screen off and on. How it is used, what to read and when to stop: `performance.md`, "The memory path", "Rounds 133 and 134".
 It is a driver of our own (`package/BaldurPower/BaldurLlcc.*`), not a kernel patch as written below.
 
 ### 2a. The bandwidth counter counts, and is refused
@@ -165,7 +165,9 @@ covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`
   the small 6-draw pass (2.3 to 2.6 times the target) 0.73 → 0.87 ms, the passes of many small draws 0.1 to 0.4 → 0.9 ms; the large 6-draw pass (4.4 to 6 times) 2.9 → 1.26 ms. The drag's pictures a second did not move in any round. So the rule "tiles only above so many covered
   pixels a pixel of the target" is the next build (`nm-fbf-gmem=2`, twice the target), with compressed full-screen targets as the other lever; and the finger's pass is 80 % one
   draw, WindowServer repainting the whole backdrop, which is item 5's question, not this one's.
-  Built 27 December, not run: `nm-fbf-gmem=2` and `=3` (at least 2.0 and 3.0 times the target), images `pass45g2-lab` and `pass45g3-lab`; the logs speak for 3 (`performance.md`, same section).
+  `nm-fbf-gmem=2` and `=3` (at least 2.0 and 3.0 times the target) ran on 28 December as rounds 132 and 131: the two heavy passes go to tiles and halve, but so does every pass of
+  many small draws without a scissor (one target a draw by the rule), each losing 0.4 to 0.7 ms; the finger's drag stays at 131 a second with 3 and falls to 126 with 2. Neither word
+  goes into the everyday image. Next: tiles by the record, a pass's signature and its last measured time (`performance.md`, "Rounds 131 and 132").
 
 ## 5. macOS told to draw less
 
@@ -225,7 +227,7 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
 - **Change.** The method of UniXNU-iceland (`iceram_more`, `patches/xnu-12377/0014`) and mccding (`ae01ac7`, `55b5bfa`): add the runs behind a word and test every page before macOS gets it. First
   only read and compare a pattern (one start), then hand over the smaller run, then both.
 - **Measured by.** `hw.memsize`, the page test's line, a night of use without a panic; swap figures with a large document.
-- **Status, 2026-12-27.** `baldur-more-memory` in kernel 123; the first image `images/baldur-m3-mem123-lab.img` with `=1` (tests, gives nothing) ran as round 121 and passed: the 133 MiB at `0x8b0000000` hold their contents for 13 minutes under macOS, `tested .. ok` twice, no panic (`performance.md`, "Round 121"). Two clean rounds of three: round 127 on kernel 124 the same, no page wrong ("Round 127"); the third (`memvideo-lab`, a film under the test, kernel 126) runs in the fourth night queue; `=2` waits for all three. **The 759 MiB run is
+- **Status, 2026-12-27.** `baldur-more-memory` in kernel 123; the first image `images/baldur-m3-mem123-lab.img` with `=1` (tests, gives nothing) ran as round 121 and passed: the 133 MiB at `0x8b0000000` hold their contents for 13 minutes under macOS, `tested .. ok` twice, no panic (`performance.md`, "Round 121"). Two clean rounds of three: round 127 on kernel 124 the same, no page wrong ("Round 127"); the third (`memvideo-lab`, a film under the test, kernel 126) ran as round 130 and gave no result: the ring had lost the test's first lines and no later one came ("Round 130"); `memvideo2-lab`, the same with the lab's early copy of the lines, runs in the seventh night queue; `=2` waits for all three. **The 759 MiB run is
   out:** its first 96 MiB are `lcp_dare_region`, which the hypervisor lends to protected owners. The 133 MiB run has no other owner. So item 9 is 133 MiB for now (1 %), and 796 (6 %) if the 663 MiB
   behind the reservation are ever taken as a run of their own. Owners, log lines and the rule from `=1` to `=2` to `=3`: `performance.md`, "More memory".
 - **Expected.** 7 % more memory with both runs, 1 % with the smaller alone. It helps when memory is short and otherwise not at all.

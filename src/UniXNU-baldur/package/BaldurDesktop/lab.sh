@@ -622,6 +622,9 @@ video_round() {
         $me $film --long $d/film.mov 70 '$clips/2-hevc-1080p.mov'; $me $film --long $d/avc.mov 20 '$clips/1-h264-720p.mov'
         $me $film --long $d/4k.mov 20 '$clips/4-hevc-4k-10bit.mov'"
     driver_lines video-state-kernel.txt
+    # The memory test's first lines (baldur-more-memory, 44 s of the kernel's clock) while the ring still has them: this round writes so much that the
+    # ring of 1 MiB had lost the first seconds by the end (round 130), and the lines that would have followed were not there to say why.
+    report memory-kernel.txt 15 "dmesg | grep -a 'BALDUR MoreMemory' | cut -c1-500"
 
     # A film in Safari for 60 s. The page itself says how many pictures were shown and dropped; the desktop's watts beside it.
     cat >"$d/film.html" <<'PAGE'
