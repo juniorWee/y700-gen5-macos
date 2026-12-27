@@ -222,7 +222,7 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
 - **Change.** The method of UniXNU-iceland (`iceram_more`, `patches/xnu-12377/0014`) and mccding (`ae01ac7`, `55b5bfa`): add the runs behind a word and test every page before macOS gets it. First
   only read and compare a pattern (one start), then hand over the smaller run, then both.
 - **Measured by.** `hw.memsize`, the page test's line, a night of use without a panic; swap figures with a large document.
-- **Status, 2026-12-27.** Written and tested on the Mac, not run: `baldur-more-memory` in kernel 123, first image `images/baldur-m3-mem123-lab.img` with `=1` (tests, gives nothing). **The 759 MiB run is
+- **Status, 2026-12-27.** `baldur-more-memory` in kernel 123; the first image `images/baldur-m3-mem123-lab.img` with `=1` (tests, gives nothing) ran as round 121 and passed: the 133 MiB at `0x8b0000000` hold their contents for 13 minutes under macOS, `tested .. ok` twice, no panic (`performance.md`, "Round 121"). One clean round of three; the second runs on kernel 124 tonight, the third has to carry a load and is not built yet; `=2` waits for all three. **The 759 MiB run is
   out:** its first 96 MiB are `lcp_dare_region`, which the hypervisor lends to protected owners. The 133 MiB run has no other owner. So item 9 is 133 MiB for now (1 %), and 796 (6 %) if the 663 MiB
   behind the reservation are ever taken as a run of their own. Owners, log lines and the rule from `=1` to `=2` to `=3`: `performance.md`, "More memory".
 - **Expected.** 7 % more memory with both runs, 1 % with the smaller alone. It helps when memory is short and otherwise not at all.

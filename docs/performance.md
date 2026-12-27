@@ -1183,6 +1183,27 @@ That is little for this risk. It pays only together with the 663 MiB (6 %).
 Method: UniXNU-iceland (mzakamin-hub, `iceram_more` and `outside-memtest`); mccding (`ae01ac7`, `55b5bfa`) for the rule that a missing table means no, and for the drivers that need a change of their own (here the USB
 controller's address table, which now ends at the page where the run ends).
 
+### Round 121 (27 December): the first clean round of `=1`
+
+`mem123-lab` on kernel 123, booted from RAM, 902 s, the restart at 900 s the lab's own (`PSCI SYSTEM_RESET` at 948 s of the kernel's clock). The kernel log came from
+the flash (`logs/m3-log121/*/msgbuf.txt`; with `baldur-lab=900` no `dmesg.txt.gz` is written), 23 `MoreMemory` lines, read against the table above:
+
+| Line | Found |
+|---|---|
+| `level 1 at 101 ms, the log is on the flash` | there |
+| the firmware's map | free from `0x880000000` to `0x8af6f0000` and from `0x8b0000000` to `0x8b8500000` |
+| run 1, 759 MiB at `0x880000000` | left alone: its first 96 MiB belong to `lcp_dare_region`, which the hypervisor lends to protected owners |
+| run 2, 133 MiB at `0x8b0000000` | no other owner, free in the firmware's map; written in 175 ms |
+| `a changed word is noticed` | there |
+| read at once | 34048 of 34048 pages, 0 differ, 145 ms |
+| read after 60 s | 34048 of 34048 pages, 0 differ, 119 ms, then **`tested 133 MiB at 0x8b0000000: ok`** at 104 s |
+| read before the reports | the line itself is torn by a socket dump the kernel wrote into the ring at the same moment; the **`tested 133 MiB at 0x8b0000000: ok`** at 814 s that follows is printed only after 0 pages differed |
+| `next:` as the last line | no: the last lines are the lab's restart |
+
+No panic (the two `gPanicBase` lines at 43 s are the usual ones of every start). So the run at `0x8b0000000` holds its contents for 13 minutes under a running macOS,
+and nobody else writes there. One clean round of the three that step 1 asks for; the second is `mem124-lab` (the same words on kernel 124, the 1 MiB ring) in the
+third night queue; the third has to carry a load (a film in the video image's words), and is not built yet. Step 2 (`=2`, macOS gets the pages) waits for all three.
+
 ## The 45 % pass, draw by draw
 
 Item 4 of [plan-performance.md](plan-performance.md). Round 88 left one full-screen pass of the glass window at 2.7 to 3.6 ms, 2.9 in the middle: 6 draws
