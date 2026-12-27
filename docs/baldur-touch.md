@@ -36,6 +36,11 @@ shows it. Build 87 tries it in the lab image first.
 
 **State 2026-12-23: host tests only, not yet run on the tablet.**
 
+## The on-screen keyboard
+
+While the picture is lifted above the keyboard the driver splits the fingers: those on the keyboard go to it alone, those above it to the row that is
+seen there. See `docs/baldur-keyboard.md`.
+
 ## The lock screen
 
 The password field of the lock screen takes keys only from keyboards macOS trusts. Ours typed nothing into it, neither as an `IOHIDUserDevice`

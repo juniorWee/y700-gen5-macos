@@ -46,7 +46,7 @@ struct Session {
   bool invalidatePending=false, closing=false;
   uint64_t invalidateRequest=0;
   sm8750video::stream::Owed owed;
-  unsigned sendTries=0;
+  uint64_t retryUntil=0;   // a full queue is tried again until then (deliver)
   sm8750video::codec::Config config;
   sm8750video::hevcra::State hevcAccess{true};
   sm8750video::hevc::PocTracker hevcPoc;
@@ -115,9 +115,9 @@ bool send(Client *c, const Writer &w, const uint8_t *b) {
   else failure(nullptr,20,kDecodeError);
   return ok;
 }
-bool status(Client *c, const Header &h, int error) {
+bool status(Client *c, const Header &h, int error, bool say = true) {
   uint8_t b[128]; Writer w(b,sizeof b);w.header(h.type,FlagReply,h.uuid,h.request);w.s32(cc(",err"),error);
-  if (error || h.type == cc("dsta") || h.type == cc("dinv"))
+  if (say && (error || h.type == cc("dsta") || h.type == cc("dinv")))
     baldur_video_log("vt: reply %c%c%c%c request %llu status %d",int(h.type>>24),int((h.type>>16)&255),int((h.type>>8)&255),int(h.type&255),h.request,error);
   return send(c,w,b);
 }
@@ -223,14 +223,25 @@ bool request(Session *s,Writer &w,const uint8_t *b,uint64_t id,uint32_t type){
   // A session that is being ended is no failure: its frames complete without an error.
   if(!ok&&(live||!baldurvideo::gFix))failure(s,30,kDecodeError);return ok;
 }
+// For what a session still has to say when it ends; only its worker may call it, and holds the session lock (given up while it waits). A lost reply or
+// completion hangs its caller, so with baldur-video-fix=1 a full queue is tried again, for two seconds a session and two more for dinv's answer.
+template <typename Send> bool deliver(Session *s,Send attempt){
+  for(;;){
+    if(attempt())return true;
+    if(!baldurvideo::gFix||s->closing)return false;
+    if(!s->retryUntil)s->retryUntil=nowMs()+2000;
+    if(nowMs()>=s->retryUntil){baldur_video_log("vt: the guest does not empty its queue, a message is lost");return false;}
+    IOLockUnlock(s->lock);IOSleep(5);IOLockLock(s->lock);
+  }
+}
 // Caller holds the session lock; exactly one original reply may be claimed.
-bool syncReply(Session *s,sm8750video::stream::Record &f,int error){
+bool syncReply(Session *s,sm8750video::stream::Record &f,int error,bool last=false){
   const bool success=!error&&!s->stopping&&!s->invalidating&&!s->firstError;
   const uint64_t id=f.completion.claimReply(success,nowMs());
   if(!id)return false;
   uint8_t b[128];Writer w(b,sizeof b);w.header(replyType(s),FlagReply,s->uuid,id);
   w.s32(cc(",err"),success?0:(error?error:kDecodeError));w.u32(cc(",inf"),0);
-  return send(s->client,w,b);
+  return last?deliver(s,[&]{return send(s->client,w,b);}):send(s->client,w,b);
 }
 // Demt (,frm and the Dbuf surface's UUID) or a tile's TDem (,til and its canvas's UUID; 26C5035r host 0x1972099d0).
 uint32_t completionMessage(const Session *s,Writer &w,uint64_t id,int64_t token,int error,uint32_t info,const uint8_t *uuid){
@@ -311,29 +322,31 @@ bool answerAdmission(Session *s,sm8750video::stream::Record &f,uint64_t id,bool 
   return sent;
 }
 // Caller holds the session lock. A frame that ends without a picture: Asynchronous=1, FrameDropped=2. Invalidation is no error.
-// With the word a full queue is given time (half a second for all of a session's frames together): a completion that is lost hangs its caller.
 void emitDropped(Session *s,uint64_t token,const uint8_t *canvas){
   uint8_t b[192];Writer w(b,sizeof b);const uint64_t id=s->nextRequest++;
   const uint32_t type=completionMessage(s,w,id,int64_t(token),s->invalidatePending&&!s->firstError?0:kDecodeError,3,canvas);
-  while(!sendRequest(s,w,b,id,type)&&baldurvideo::gFix&&!s->closing&&s->sendTries++<100){IOLockUnlock(s->lock);IOSleep(5);IOLockLock(s->lock);}
+  deliver(s,[&]{return sendRequest(s,w,b,id,type);});
 }
+#ifndef BALDUR_VIDEO_LAST_ANSWERS_MS
+#define BALDUR_VIDEO_LAST_ANSWERS_MS 10000
+#endif
 // The worker's last act with baldur-video-fix=1; it holds the session lock. On the answer to dinv VideoToolbox drops the guest's session, which every
 // Demt needs, and then waits for the frames without a limit (VTDecompressionSessionInvalidate): the guest must have taken every Demt first. Before,
 // a program that closed a film with pictures still on their way hung in there; Chrome uses that thread for all its films. A guest that does not
-// answer gets two seconds, as for any other request. Here and not in the message's own thread, which holds the lock the guest's answers need.
+// answer gets ten seconds; nobody but this thread and that caller waits. Not in the message's own thread: it holds the lock the answers need.
 void lastAnswers(Session *s){
-  const uint64_t until=nowMs()+2000;
+  const uint64_t until=nowMs()+BALDUR_VIDEO_LAST_ANSWERS_MS;
   while(s->owed.count&&!s->closing&&nowMs()<until){
     uint64_t deadline;clock_interval_to_deadline(100,kMillisecondScale,&deadline);
     IOLockSleepDeadline(s->lock,&s->owed,deadline,THREAD_UNINT);
   }
   if(s->owed.count)baldur_video_log("vt: the guest left %u requests without an answer (closing %u)",s->owed.count,unsigned(s->closing));
   s->owed.count=0;
-  while(s->invalidatePending){
-    Header h;h.type=cc("dinv");h.request=s->invalidateRequest;memcpy(h.uuid,s->uuid,16);
-    if(status(s->client,h,s->closeError?kDecodeError:0)||s->closing||s->sendTries++>=100)s->invalidatePending=false;
-    else{IOLockUnlock(s->lock);IOSleep(5);IOLockLock(s->lock);}
-  }
+  if(!s->invalidatePending)return;
+  Header h;h.type=cc("dinv");h.request=s->invalidateRequest;memcpy(h.uuid,s->uuid,16);
+  s->retryUntil=0;
+  deliver(s,[&,say=true]()mutable{const bool first=say;say=false;return status(s->client,h,s->closeError?kDecodeError:0,first);});
+  s->invalidatePending=false;
 }
 void attributes(Session *s,uint32_t codedW,uint32_t codedH);
 void worker(void *arg,wait_result_t){
@@ -690,7 +703,7 @@ void worker(void *arg,wait_result_t){
   // A synchronous original has exactly one reply owner on every path; never emit a second frame after a
   // Demt attempt or allow a late successful reply.
   for(auto &f:s->frames.frames)if(f.phase!=sm8750video::stream::Phase::Free&&f.completion.synchronous){
-    syncReply(s,f,kDecodeError);f.phase=sm8750video::stream::Phase::Emitted;
+    syncReply(s,f,kDecodeError,true);f.phase=sm8750video::stream::Phase::Emitted;
   }
   // A held async dfrm still needs a deferred reply with ,inf to unblock VT's
   // synchronous RPC. On invalidation reply with error + ,inf=0 and suppress
@@ -702,7 +715,7 @@ void worker(void *arg,wait_result_t){
     const auto plan=sm8750video::stream::heldCleanupPlan(invalidated,kDecodeError);
     uint8_t b[128];Writer w(b,sizeof b);w.header(replyType(s),FlagReply,s->uuid,req);
     w.s32(cc(",err"),plan.error);w.u32(cc(",inf"),plan.info);
-    IOLockUnlock(s->lock);const bool sent=send(s->client,w,b);IOLockLock(s->lock);
+    const bool sent=deliver(s,[&]{return send(s->client,w,b);});
     sm8750video::stream::completeHeldReply(s->frames.frames[i],plan,sent);
   }
   contract::RejectedFrame rejection;
@@ -717,7 +730,7 @@ void worker(void *arg,wait_result_t){
   s->zcReady=false;s->zcDbufPending=false;s->zcDbufToken=0;s->zcDbufFrameIdx=-1;
   for(unsigned i=0;i<sm8750video::stream::Credits;++i)s->frameDbufSent[i]=false;
   for(auto &in:s->inputs)if(in.bytes){IOFree(in.bytes,in.allocBytes);in={};}
-  if(finish){Header h;h.type=s->finishType;h.request=finishID;memcpy(h.uuid,s->uuid,16);status(s->client,h,kDecodeError);}
+  if(finish){Header h;h.type=s->finishType;h.request=finishID;memcpy(h.uuid,s->uuid,16);IOLockLock(s->lock);deliver(s,[&,say=true]()mutable{const bool first=say;say=false;return status(s->client,h,kDecodeError,first);});IOLockUnlock(s->lock);}
   baldur_video_log("vt: worker close session %u status %d pending0 cancelled %u high-water %u worker-joined-next 1",
         s->native,s->closeError,s->frames.cancelled,s->frames.highWater);
   const uint64_t sessionIrqs=baldur_video_native_irq_count()-irqStart;
@@ -1096,7 +1109,7 @@ int baldur_video_vthost_message(void *host,const uint8_t *m,uint32_t n,const uin
         IOLockLock(s->lock);s->stopping=true;const bool again=s->invalidatePending,later=!again&&s->workerRunning;
         if(later){s->invalidatePending=true;s->invalidateRequest=h.request;}
         IOLockUnlock(s->lock);
-        if(!later)status(c,h,again?kBadState:s->closeError?kDecodeError:0);
+        if(!later&&(!again||h.request!=s->invalidateRequest))status(c,h,again?kBadState:s->closeError?kDecodeError:0);   // the same one twice: one answer
       }
       baldur_video_native_wake();break;
     case cc("-dec"):for(Session *&e:c->sessions)if(e==s)e=nullptr;destroy(s);break;

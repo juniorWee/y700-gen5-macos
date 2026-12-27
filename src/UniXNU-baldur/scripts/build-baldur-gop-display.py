@@ -1509,7 +1509,7 @@ def main():
     stage_flags = []
     for source in (device / 'package/BaldurGopDisplay/GopDisplayStart.cpp', device / 'package/BaldurGopDisplay/GopDisplaySupport.cpp',
                    device / 'package/BaldurGopDisplay/PanelTurn.cpp', device / 'package/BaldurGopDisplay/PanelScan.cpp',
-                   device / 'package/BaldurGopDisplay/PanelPace.cpp',
+                   device / 'package/BaldurGopDisplay/PanelPace.cpp', device / 'package/BaldurGopDisplay/PanelLiftNode.cpp',
                    device / 'package/BaldurGopDisplay/PanelHold.cpp',
                    device / 'package/BaldurGopDisplay/QuietStart.cpp',
                    output / 'GopDisplayTraits.cpp'):

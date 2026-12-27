@@ -12,7 +12,7 @@
 typedef enum {
     OskText, OskNine, OskSpace, OskReturn, OskDelete, OskArrow, OskEscape, OskTab, OskCopy, OskPaste,      // these send something
     OskModifier,                                                                                         // code: an OskMod
-    OskPage, OskGlobe, OskLayout, OskFloat, OskDismiss, OskSplit, OskChoose, OskRetype, OskMore,              // these change the keyboard
+    OskPage, OskGlobe, OskLayout, OskFloat, OskLift, OskDismiss, OskSplit, OskChoose, OskRetype, OskMore,     // these change the keyboard
     OskCandidates, OskList,                                                                              // areas that scroll
 } OskKind;
 typedef enum { OskShift, OskControl, OskOption, OskCommand, OskMods } OskMod;
@@ -26,7 +26,12 @@ typedef struct {
     uint16_t code;                  // OskNine: the digit; OskModifier: OskMod; OskPage: OskPageName; else the virtual key code
     const char *label, *flick;      // flick: the small symbol, typed by a swipe down on the key
 } OskKey;
-typedef struct { bool chinese, nine, composing; OskPageName page; bool floating; } OskMode;     // floating: 26 keys, as a block
+typedef struct {
+    bool chinese, nine, composing;
+    OskPageName page;
+    bool floating;                  // 26 keys, as a block
+    bool lifts;                     // docked: there is a key for the way in which the text stays visible (BaldurLift.h)
+} OskMode;
 typedef struct {
     OskKey key[64];
     int count, keys;                // the first keys are the keys; the row above comes last, because it changes while fingers are down
@@ -68,6 +73,7 @@ static inline void osk_bar(OskBoard *b, OskMode m) {
         return;
     }
     const bool few = m.nine || (!m.floating && b->width < 1000);    // no room for all; the space bar moves the cursor up and down as well
+    const bool lifts = m.lifts && !b->block && !few;
     const double w = m.nine ? (right - left) / 11 : fmin(62, (right - left) / 13.5);
     double x = left;
     const struct { uint8_t kind; uint16_t code; const char *label; } first[] = {{OskEscape, 0x35, "esc"}, {OskTab, 0x30, NULL},
@@ -75,7 +81,7 @@ static inline void osk_bar(OskBoard *b, OskMode m) {
     for (int i = 0; i < 7; ++i, x += w) OSK_BAR(x, w, first[i].kind, first[i].code, first[i].label);
     static const uint16_t arrow[] = {0x7b, 0x7d, 0x7e, 0x7c};       // left, down, up, right
     const double free = x;
-    x = m.nine ? x : right - (few ? 4.4 : 6.4) * w;
+    x = m.nine ? x : right - ((few ? 4.4 : 6.4) + lifts) * w;
     if (!b->block && x - free > 60) b->grip = (OskRect){fmax(free + 6, b->width / 2 - 80), 0, 0, OskBar - OskLineGap / 2};
     if (b->grip.w == 0 && b->grip.h > 0) b->grip.w = fmin(x - 6 - b->grip.x, 160);
     for (int i = 0; i < 4; ++i) {
@@ -83,6 +89,7 @@ static inline void osk_bar(OskBoard *b, OskMode m) {
         OSK_BAR(x, w, OskArrow, arrow[i], NULL);
         x += w;
     }
+    if (lifts) OSK_BAR(right - 3 * w, w, OskLift, 0, NULL);
     if (m.nine) OSK_BAR(right - 2 * w, w, OskLayout, 0, NULL);
     else OSK_BAR(right - 2 * w, w, OskFloat, 0, NULL);
     if (m.nine) OSK_BAR(right - w, w, OskDismiss, 0, NULL);

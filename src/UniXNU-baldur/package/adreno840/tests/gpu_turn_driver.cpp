@@ -89,7 +89,7 @@ constexpr uint64_t kPicture=23166976;                      // of an IOSurface: 3
 static IOMemoryDescriptor *surface(uint64_t bytes=kPicture)
 {auto *d=new IOMemoryDescriptor;d->bytes=bytes;d->physical_base=fixture.next_physical;fixture.next_physical+=2*bytes+0x10000;++fixture.imports_live;return d;}
 static int give(void *s,unsigned panel=0,uint32_t flags=0,uint64_t offset=0,uint64_t stride=12160)
-{static const uint64_t panels[3]={0xfc800000,0xba000000,0xbc000000};return baldur_gputurn_submit(s,offset,stride,3040,1904,90,panels[panel],7616,flags);}
+{static const uint64_t panels[3]={0xfc800000,0xba000000,0xbc000000};return baldur_gputurn_submit(s,offset,stride,3040,1904,90,panels[panel],7616,0,flags);}
 static void complete() {fencemem[1]=gTurnJob.fence;cp.regs[0x0806]=p->ring.writePointer();}       // the command processor has read all and written the fence
 static uint32_t translated(NativeAdrenoVm *vm,uint64_t iova,uint64_t out[5]) {return vm->occupant(iova,out);}
 
@@ -158,8 +158,19 @@ int main()
         // Not finished in time, then finished.
         CHECK(baldur_gputurn_wait(2000)==0 && !g.waiters && give(s[1])==1);
         complete();CHECK(baldur_gputurn_wait(2000)==1 && give(s[1])==0);complete();CHECK(baldur_gputurn_state(nullptr,nullptr)==1);
+        // A part of the picture beside something else: 800 rows cut off above, 800 left free in front of it (PanelLift.h, turned by 270).
+        const auto part=[&](uint32_t skip,uint32_t rows,uint32_t from) {return baldur_gputurn_submit(s[0],uint64_t(skip)*12160,12160,3040,rows,270,0xba000000,7616,from,0);};
+        CHECK(part(800,1104,3200)==0);
+        uint64_t picture=0,panel=0;
+        for(auto &x:gTurnJob.picture)if(x.key==s[0])picture=x.iova;
+        for(auto &x:gTurnJob.panel)if(x.physical==0xba000000)panel=x.iova;
+        const uint32_t m=baldur_gputurn::build({picture+800*12160,panel+3200,12160,7616,3040,1104,270,uint64_t(0x100000000)+TurnState::TimesAt+gTurnJob.slot*64},want);
+        CHECK(picture && panel && m && !std::memcmp(static_cast<uint8_t *>(gTurnJob.commands.mapping())+gTurnJob.slot*4096,want,m*4));
+        complete();CHECK(baldur_gputurn_state(nullptr,nullptr)==1);
+        CHECK(part(800,1120,3200)==1 && part(800,1104,3216)==1 && part(800,1104,7680)==1 && part(816,1104,3200)==1);
+        CHECK(!gTurnJob.dead && part(800,1104,0)==0);complete();CHECK(baldur_gputurn_state(nullptr,nullptr)==1);
         puts("ok  a busy driver, layouts the engine cannot read, a picture that is late");
-        CHECK(baldur_gputurn_submit(s[0],0,12160,3040,1904,90,0xbe000000,7616,0)==-1 && give(s[0])==-1);
+        CHECK(baldur_gputurn_submit(s[0],0,12160,3040,1904,90,0xbe000000,7616,0,0)==-1 && give(s[0])==-1);
     }
     {   // Taken away: the driver has gone, or restarted the GPU.
         bring();

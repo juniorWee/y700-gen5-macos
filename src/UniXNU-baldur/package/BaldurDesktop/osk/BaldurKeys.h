@@ -12,9 +12,17 @@ void baldurKeysShow(CGPoint finger, bool hasFinger);        // finger: the small
 bool baldurKeysWide(void);                                  // it takes the whole width, at the bottom (BaldurRoom.h)
 CGRect baldurKeysFrame(double *top);                        // from the top left; top: the menu bar's lower edge
 void baldurKeysToTop(void);                                 // until it is hidden: the field at the bottom cannot be moved
+bool baldurKeysLifted(void);                                // no window: the whole picture is up instead (BaldurLift.h)
+void baldurKeysKeep(CGRect mark);                           // then: what must not be cut off (desktop, from the top left)
+void baldurKeysLift(bool lift);                             // the user's choice between the two, kept
+bool baldurKeysWhere(const char *key, CGPoint *middle);     // for a test: where a key of the docked keyboard is on the glass, in the display's pixels
 void baldurKeysDigits(void);                                // shown for a code: it starts with the digits
 void baldurKeysHide(void);
 bool baldurKeysShown(void);
 bool baldurKeysAt(CGPoint p);
 // Every report, also while hidden: a finger that is down already when the keyboard appears must not type.
 void baldurKeysTouches(const CGPoint at[OskSlots], const OskContact contact[OskSlots]);
+void baldurKeysPrepareLift(void (*fingers)(const uint8_t *report, long bytes), void (^typed)(void));     // before baldurKeysPrepare; without it there is only the window
+    // fingers: the reports of those on the lifted keyboard, for baldurKeysGlass(); typed: some time after a key, when what is being typed into may have
+    // left the part of the picture that can be seen
+void baldurKeysGlass(const CGPoint at[OskSlots], const OskContact contact[OskSlots]);       // at: as if the picture were where it always is

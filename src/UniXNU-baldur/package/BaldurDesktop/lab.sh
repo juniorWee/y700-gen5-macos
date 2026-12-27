@@ -266,16 +266,57 @@ earlier() {
         (eventMessage CONTAINS[c] \"display\" || eventMessage CONTAINS[c] \"resolution\") && NOT eventMessage CONTAINS[c] \"brightness\"' | tail -c 3000000 | gzip -1"
 }
 
+# The keyboard below the lifted picture (docs/baldur-keyboard.md), with taps nobody makes: a tap low in a page of text brings it; a tap on the glass has to
+# reach the line that is seen there (the insertion point says so: twice the same number); keys type; its own key changes to the window and back. Every
+# state stays long enough for a picture of the panel (baldur-shots=5). The text is ours, and only numbers are reported.
+lifted_keyboard() {
+    osk="$as_user /private/var/ngpu/bin/baldur-osk"
+    text=/private/var/tmp/lift.txt
+    says=/private/var/tmp/lift-says.txt
+    tap() { echo "tap $1 $2 60" >/dev/baldurpace; sleep "$3"; }
+    key() { at=$($osk --where "$1"); [ -n "$at" ] && tap "${at% *}" "${at#* }" "$2"; }      # its place is worked out from the layout, not read from the keyboard
+    state() { echo "$1: $($as_user $tool --characters TextEdit)"; }
+    i=0; while [ $i -lt 120 ]; do i=$((i + 1)); echo "line $i of a page that is longer than the screen is high"; done >$text
+    chmod 666 $text
+    before=$($as_user defaults read org.baldur.osk Lift 2>/dev/null)        # what is chosen here must not stay chosen
+    {
+        $osk --lift on
+        $as_user open -a TextEdit $text
+        sleep 8
+        $as_user $tool --fill TextEdit
+        sleep 2
+        state 'opened'
+        tap 500 1600 22;    state 'a tap at 500 1600, the keyboard comes'
+        tap 500 500 4;      state 'a tap at 500 500 of the glass, another line'
+        tap 500 800 4;      state 'at 500 800, with 800 rows of keyboard the same place in the picture as the first'
+        key n 1; key i 1; key space 1; key return 3; state 'n, i, space, return'
+        key lift 22;        state 'the key on the keyboard: the window makes room'
+        key n 1; key i 1; key space 1; key return 3; state 'n, i, space, return'
+        key lift 8;         state 'lifted again'
+        key hide 8;         state 'hidden'
+        dmesg | grep -a 'BALDUR Lift' | tail -40
+        log show --last 3m --info --debug --style compact --predicate 'subsystem == "org.baldur.osk"' | tail -60
+    } >$says 2>&1
+    case $before in 0) $osk --lift off ;; 1) $osk --lift on ;; *) $as_user defaults delete org.baldur.osk Lift ;; esac
+    pkill -x TextEdit
+    report lift.txt 10 "cat $says"
+    rm -f $says $text
+}
+
 # Screens and keys, with a monitor that is only pretended (baldur-dp-pretend=60) and a film of the lock screen: which modes macOS offers and takes, whether
 # the page in System Settings changes them, whether the lock screen's keyboard types at all, and what flickers for one picture only.
 screens_and_keys() {
     desktop_there && console_user || return
     as_user="launchctl asuser $uid sudo -H -u $user"
     tool=/private/var/ngpu/bin/baldur-screens
-    for i in $(seq 1 30); do [ "$($as_user $tool --list 2>/dev/null | grep -c '^screen')" -ge 2 ] && break; sleep 5; done   # the pretended monitor comes later
+    wait=30
+    [ "$lab" -eq 620 ] && [ -c /dev/baldurlift ] && [ -c /dev/baldurpace ] && lifted_keyboard && wait=1       # takes longer than the pretended monitor
+    for i in $(seq 1 $wait); do [ "$($as_user $tool --list 2>/dev/null | grep -c '^screen')" -ge 2 ] && break; sleep 5; done   # the pretended monitor comes later
     report screens.txt 20 "$as_user $tool --list"
-    report screens-try.txt 90 "$as_user $tool --try"
-    report screens-page.txt 110 "$as_user $tool --page 'PRETEND 4K'"
+    if [ "$wait" -ne 1 ] || [ "$($as_user $tool --list 2>/dev/null | grep -c '^screen')" -ge 2 ]; then
+        report screens-try.txt 90 "$as_user $tool --try"
+        report screens-page.txt 110 "$as_user $tool --page 'PRETEND 4K'"
+    fi
     report screens-log.txt.gz 60 "log show --last 4m --info --style compact --predicate '(process == \"WindowServer\" && eventMessage CONTAINS \"Display:\") ||
         process CONTAINS \"DisplaysExt\"' | tail -c 2000000 | gzip -1"
     pkill -x 'System Settings'
@@ -440,9 +481,12 @@ kernel_costs() {
             } | tee -a '"$costs"
         sleep 3
     done
-    report kernel-medians.txt 10 "sed 's/: .*//' $costs | sort -u | while read -r what; do
-        echo \"\$what: \$(grep -F \"\$what: real \" $costs | wc -l) passes, real \$(grep -F \"\$what: real \" $costs | sed 's/.*: real //; s/ .*//' | sort -n | sed -n 4p) s, sys \$(
-            grep -F \"\$what: real \" $costs | sed 's/.* sys //; s/ .*//' | sort -n | sed -n 4p) s\"; done"
+    report kernel-medians.txt 10 'sed "s/: .*//" '"$costs"' | sort -u | while read -r what; do
+        for figure in real sys; do
+            grep -F "$what: real " '"$costs"' | sed "s/.* $figure //; s/ .*//" | sort -n |
+                awk -v what="$what, $figure" "{ v[NR] = \$1 } END { if (NR) printf \"%s: %.2f s, the median of %d passes\\n\", what, (v[int((NR + 1) / 2)] + v[int(NR / 2) + 1]) / 2, NR }"
+        done
+    done'
     report kernel-load.txt 20 "dmesg | grep -a 'BALDUR Load' | tail -20 | cut -c1-600"
     rm -f "$costs"
 }

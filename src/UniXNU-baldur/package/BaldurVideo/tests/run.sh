@@ -34,7 +34,7 @@ for t in ${@:-$all}; do
     bringup_host|load_host) std=c++20; extra="$out/QcomMdt.o" ;;
     vt_surface_host) pre="-I$out/stubs" ;;
     vt_enc_host_session) pre="-I$out/stubs"; extra="$here/vt/Sm8750VideoVTEncHost.cpp" ;;
-    vt_dec_host_session) pre="-I$out/stubs"; extra="$here/vt/Sm8750VideoVTHost.cpp" ;;
+    vt_dec_host_session) pre="-I$out/stubs -DBALDUR_VIDEO_LAST_ANSWERS_MS=2000"; extra="$here/vt/Sm8750VideoVTHost.cpp" ;;
   esac
   if xcrun clang++ -std=$std $flags $pre $inc "$here/tests/$t.cpp" $extra -o "$out/$t" 2> "$out/$t.build" && "$out/$t" > "$out/$t.log" 2>&1; then
     echo "ok    $t: $(tail -1 "$out/$t.log" | cut -c1-120)"

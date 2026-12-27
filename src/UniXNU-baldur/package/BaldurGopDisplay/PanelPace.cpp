@@ -2,8 +2,8 @@
 // How evenly the pictures reach the panel, for a program that measures it (package/BaldurDesktop/pace/baldur-smooth.m). Only with baldur-pace=1.
 // /dev/baldurpace, root only. Reading gives a line for each picture since the last read, "microseconds waited apart": when it was handed to the panel,
 // how long after macOS had handed it over, whether a thread of its own turned it (baldur-turn-async); it ends when there are no more and never waits.
-// "lost N" stands for pictures nobody read in time. Writing "tap X Y MS" puts a finger there (pixels of macOS's picture), "drag X Y X2 Y2 MS"
-// moves it from the one place to the other and back until the time is over: BaldurTouch.cpp.
+// "lost N" stands for pictures nobody read in time. Writing "tap X Y MS" puts a finger there (pixels of the glass: of macOS's picture unless that is
+// lifted, PanelLift.h), "drag X Y X2 Y2 MS" moves it from the one place to the other and back until the time is over: BaldurTouch.cpp.
 // Times only: neither what the pictures show nor where a real finger is.
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>

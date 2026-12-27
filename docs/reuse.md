@@ -60,7 +60,7 @@ State on this tablet: **works**; **partly** (see README); **unproven** (runs, bu
 | `BaldurIdle` | Processor retention by PSCI, GPU at rest with a dark panel | kernel patch 0115; `BaldurPlatform` | `baldur-cpuidle` 0 to 4, `baldur-gpuidle` | partly: runs, saving not measured; level 4 dangerous; the first sleep did not end | BSD-2-Clause-Patent |
 | `BaldurMacos27Services` | Not hardware: what macOS expects and this board lacks (key store, AES, first Ethernet interface, a software GPU as fallback), and the start of everything else | UniXNU's components | `aks`, `baldur-soft-gpu` | works | BSD-2-Clause-Patent |
 | `BaldurSoftMetal` | Metal plug-in without a GPU, enough for WindowServer to start | none | | works | BSD-2-Clause-Patent |
-| `BaldurDesktop` | User space: menu bar program, on-screen keyboard, rotation, settings for a slow start | `BaldurGopDisplay`, `BaldurHaptics` | | works | BSD-2-Clause-Patent; `LICENSE.y700-gen3-macos` |
+| `BaldurDesktop` | User space: menu bar program, on-screen keyboard (`docs/baldur-keyboard.md`), rotation, settings for a slow start | `BaldurGopDisplay`, `BaldurHaptics` | `baldur-osk-lift` 0, 1 | works; the lifted picture is **not run on the tablet yet** | BSD-2-Clause-Patent; `LICENSE.y700-gen3-macos` |
 | `BaldurWorkbench` | User space: `baldur-workbench`, a benchmark for work on the graphics driver, every result compared with the processors' | none | `baldur-lab-work` | **not run on the tablet yet** | BSD-2-Clause-Patent |
 | `BaldurLab` | Test help: pictures of the panel and reports into the log area, restart after some seconds | `BaldurGopDisplay` | `baldur-lab`, `baldur-shots` | works | BSD-2-Clause-Patent |
 

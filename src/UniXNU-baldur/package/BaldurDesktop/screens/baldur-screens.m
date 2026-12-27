@@ -6,7 +6,9 @@
 //   baldur-screens --page [NAME]      opens Displays in System Settings, chooses the screen NAME there, then presses what looks like a size, one after
 //                                     the other, and says what became of the mode. Prints the page's controls, not the sidebar (it has the owner's name)
 //   baldur-screens --rate HZ          the main screen's mode of the same size with that refresh rate (baldur-modes=1 offers more than one)
-//   baldur-screens --characters APP   how many characters the text in front of that program has, for a test of a keyboard. Not which
+//   baldur-screens --characters APP   how many characters the text in front of that program has, for a test of a keyboard, and after how many the insertion
+//                                     point is. Not which
+//   baldur-screens --fill APP         that program's window as large as the desktop, for a test that has to know where its text is
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 
@@ -214,14 +216,37 @@ static int page(const char *name)
     return !pressed;
 }
 
+static int fill(const char *name)
+{
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if (![app.localizedName isEqualToString:@(name)]) continue;
+        AXUIElementRef e = AXUIElementCreateApplication(app.processIdentifier);
+        id window = attribute(e, kAXFocusedWindowAttribute);
+        const NSRect all = NSScreen.screens.firstObject.frame, room = NSScreen.screens.firstObject.visibleFrame;
+        CGPoint at = {NSMinX(room), NSMaxY(all) - NSMaxY(room)};
+        CGSize size = room.size;
+        id where = CFBridgingRelease(AXValueCreate(kAXValueTypeCGPoint, &at)), large = CFBridgingRelease(AXValueCreate(kAXValueTypeCGSize, &size));
+        const AXError moved = window ? AXUIElementSetAttributeValue((__bridge AXUIElementRef)window, kAXPositionAttribute, (__bridge CFTypeRef)where) : kAXErrorNoValue;
+        const AXError sized = window ? AXUIElementSetAttributeValue((__bridge AXUIElementRef)window, kAXSizeAttribute, (__bridge CFTypeRef)large) : kAXErrorNoValue;
+        printf("%s: moved %d, sized %d, to %.0f x %.0f points\n", name, moved, sized, size.width, size.height);
+        CFRelease(e);
+        return moved || sized;
+    }
+    printf("%s does not run\n", name);
+    return 1;
+}
+
 static int characters(const char *name)
 {
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         if (![app.localizedName isEqualToString:@(name)]) continue;
         AXUIElementRef e = AXUIElementCreateApplication(app.processIdentifier);
         id focus = attribute(e, kAXFocusedUIElementAttribute), value = focus ? attribute((__bridge AXUIElementRef)focus, kAXValueAttribute) : nil;
-        printf("%s: %s, %lu characters%s\n", name, [attribute((__bridge AXUIElementRef)focus, kAXRoleAttribute) UTF8String] ?: "nothing has the focus",
-               [value isKindOfClass:NSString.class] ? (unsigned long)[value length] : 0ul, app.active ? "" : ", not in front");
+        id range = focus ? attribute((__bridge AXUIElementRef)focus, kAXSelectedTextRangeAttribute) : nil;
+        CFRange at = {-1, 0};
+        if (range && CFGetTypeID((__bridge CFTypeRef)range) == AXValueGetTypeID()) AXValueGetValue((__bridge AXValueRef)range, kAXValueTypeCFRange, &at);
+        printf("%s: %s, %lu characters, insertion point after %ld%s\n", name, [attribute((__bridge AXUIElementRef)focus, kAXRoleAttribute) UTF8String] ?: "nothing has the focus",
+               [value isKindOfClass:NSString.class] ? (unsigned long)[value length] : 0ul, (long)at.location, app.active ? "" : ", not in front");
         CFRelease(e);
         return 0;
     }
@@ -238,7 +263,8 @@ int main(int argc, char **argv)
         if (argc == 2 && !strcmp(argv[1], "--try")) return tryAll();
         if (argc >= 2 && !strcmp(argv[1], "--page")) return page(argc > 2 ? argv[2] : NULL);
         if (argc == 3 && !strcmp(argv[1], "--characters")) return characters(argv[2]);
-        fputs("usage: baldur-screens --list | --try | --page [NAME] | --characters APP\n", stderr);
+        if (argc == 3 && !strcmp(argv[1], "--fill")) return fill(argv[2]);
+        fputs("usage: baldur-screens --list | --try | --page [NAME] | --characters APP | --fill APP\n", stderr);
         return 2;
     }
 }

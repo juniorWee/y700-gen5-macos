@@ -150,11 +150,12 @@ int turnState()
 }
 }
 
-/* 0: given to the GPU. 1: not now. -1: never again. flags: 1, the GPU looks into the processors' caches when it
+/* 0: given to the GPU. 1: not now. -1: never again. panel_offset: bytes, where in every line of the panel the picture begins; height is then less
+ * than a line holds (PanelLift.h: a part of a picture beside something else). flags: 1, the GPU looks into the processors' caches when it
  * reads the picture. Not the default: the picture was written by the GPU, so memory has it, while the caches may still hold the lines of an older
  * picture from the last time the processors turned one out of the same surface. */
 extern "C" int baldur_gputurn_submit(void *surface,uint64_t offset,uint64_t stride,uint32_t width,uint32_t height,uint32_t turn,uint64_t panel,
-    uint32_t panel_stride,uint32_t flags)
+    uint32_t panel_stride,uint32_t panel_offset,uint32_t flags)
 {
     TurnState &t=gTurnJob;
     if(t.dead)return -1;
@@ -163,7 +164,8 @@ extern "C" int baldur_gputurn_submit(void *surface,uint64_t offset,uint64_t stri
     IOMemoryDescriptor *memory=surface?OSDynamicCast(IOMemoryDescriptor,static_cast<OSObject *>(surface)):nullptr;
     const uint64_t picture_bytes=memory?memory->getLength():0;
     const uint64_t panel_bytes=(uint64_t(panel_stride)*width+4095)&~UINT64_C(4095);
-    if(!memory || !picture_bytes || (picture_bytes&4095) || (panel&4095) || (offset&63) || stride>UINT32_MAX || !height ||
+    if(!memory || !picture_bytes || (picture_bytes&4095) || (panel&4095) || ((offset|panel_offset)&63) || stride>UINT32_MAX || !height ||
+        panel_offset>panel_stride || (panel_stride-panel_offset)/4<height ||
         offset>picture_bytes || (picture_bytes-offset)/height<stride || picture_bytes>kTurnStep || panel_bytes>kTurnStep ||
         !baldur_gputurn::usable({UINT64_C(1)<<32,UINT64_C(1)<<32,uint32_t(stride),panel_stride,width,height,turn,UINT64_C(1)<<32}))
         return turnUnfit(picture_bytes,offset,stride,width,height,panel,panel_stride);
@@ -224,7 +226,7 @@ extern "C" int baldur_gputurn_submit(void *surface,uint64_t offset,uint64_t stri
         t.slot=(t.slot+1)%TurnState::Slots;
         uint32_t *const words=reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(t.commands.mapping())+t.slot*TurnState::SlotBytes);
         static_assert(baldur_gputurn::kWords*4<=TurnState::SlotBytes,"the commands fit");
-        const uint32_t count=baldur_gputurn::build({from->iova+offset,to->iova,uint32_t(stride),panel_stride,width,height,turn,
+        const uint32_t count=baldur_gputurn::build({from->iova+offset,to->iova+panel_offset,uint32_t(stride),panel_stride,width,height,turn,
             t.commands_iova+TurnState::TimesAt+t.slot*64},words);
         if(!count)later=true;                /* usable() has said yes above */
         else {

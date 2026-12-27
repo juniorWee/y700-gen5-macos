@@ -61,6 +61,13 @@ static bool markOf(AXUIElementRef field, CGPoint finger, OskBox *mark) {
     return true;
 }
 
+bool baldurRoomMark(AXUIElementRef field, CGPoint finger, CGRect *mark) {
+    OskBox m;
+    if (!markOf(field, finger, &m)) return false;
+    *mark = CGRectMake(m.x, m.y, m.w, m.h);
+    return true;
+}
+
 static AXUIElementRef CF_RETURNS_RETAINED windowOf(AXUIElementRef field) {
     CFTypeRef window = NULL;
     if (AXUIElementCopyAttributeValue(field, kAXWindowAttribute, &window) == kAXErrorSuccess && CFGetTypeID(window) == AXUIElementGetTypeID()) return (AXUIElementRef)window;

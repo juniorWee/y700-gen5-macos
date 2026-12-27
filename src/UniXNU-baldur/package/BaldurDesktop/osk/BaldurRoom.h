@@ -33,6 +33,7 @@ static inline bool osk_same_box(OskBox a, OskBox b) {
 #import <ApplicationServices/ApplicationServices.h>
 // field: what has the focus (or NULL); finger: where the tap was (or CGPointZero). none: called when the field cannot be brought above the keyboard.
 void baldurRoomMake(AXUIElementRef field, CGPoint finger, CGRect keyboard, double top, void (*log)(const char *, ...), void (^none)(void));
+bool baldurRoomMark(AXUIElementRef field, CGPoint finger, CGRect *mark);      // only what has to stay visible: for the other way, BaldurLift.h
 void baldurRoomBack(void (*log)(const char *, ...));
 void baldurRoomTest(pid_t pid, CGRect keyboard, double top, void (*log)(const char *, ...));     // the window as if its last line had the focus
 #endif

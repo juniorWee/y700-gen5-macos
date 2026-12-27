@@ -10,7 +10,9 @@
 // screen's reports) and PostEvent (what is typed); com.apple.private.hid.client.event-dispatch, to type on the lock screen.
 //
 // CLI:
-//   baldur-osk --probe | --once | --show | --hide | --toggle | --auto on|off | --keyboard own|apple [--stderr]
+//   baldur-osk --probe | --once | --show | --hide | --toggle | --auto on|off | --keyboard own|apple | --lift on|off | --where KEY [--stderr]
+//   --lift: how what is typed into stays visible: the whole picture goes up (BaldurLift.h), or its window (BaldurRoom.h). Also a key on the keyboard.
+//   --where: for a test, where a key of the docked keyboard is, in the display's pixels: a letter, space, return, delete, lift, hide
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
@@ -33,6 +35,7 @@
 #include <unistd.h>
 #import "BaldurKeys.h"
 #import "BaldurLock.h"
+#include "BaldurLift.h"
 #include "BaldurOskFocus.h"
 #include "BaldurOskPolicy.h"
 #include "BaldurRoom.h"
@@ -340,6 +343,7 @@ static AXUIElementRef gSystem;
 static OskTouch gTouch;
 static bool gOnKeyboard;                    // this touch began on the keyboard
 static unsigned gTap;                       // the newest one; looks for an older one are dropped
+static CGPoint gFieldAt;                    // where the finger was in the field that is typed into, for one that does not say where it is; 0, 0: not known
 
 static CGPoint desktopPoint(double u, double v) {
     const CGDirectDisplayID display = CGMainDisplayID();
@@ -487,6 +491,15 @@ static AXError focused(CGPoint p, CFTypeRef *found, int errors[4], int *asked) {
 // Main thread; the keyboard is on the screen. field: what is typed into; finger: CGPointZero without one.
 static void makeRoom(AXUIElementRef field, CGPoint finger) {
     if (gApple || !gLook || !field || !baldurKeysShown() || !baldurKeysWide()) return;
+    if (baldurKeysLifted()) {
+        CFRetain(field);
+        dispatch_async(gLook, ^{ @autoreleasepool {
+            CGRect mark;
+            if (baldurKeysShown() && baldurRoomMark(field, finger, &mark)) dispatch_async(dispatch_get_main_queue(), ^{ baldurKeysKeep(mark); });
+            CFRelease(field);
+        } });
+        return;
+    }
     double top = 0;
     const CGRect keyboard = baldurKeysFrame(&top);
     if (keyboard.origin.y < top + 40) return;       // it is at the top already
@@ -497,14 +510,14 @@ static void makeRoom(AXUIElementRef field, CGPoint finger) {
         CFRelease(field);
     } });
 }
-static void makeRoomForFocus(void) {        // the keyboard was opened by hand
+static void makeRoomForFocus(void) {        // the keyboard was opened by hand, or something about it has changed
     if (gApple || !gLook) return;
     const pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     dispatch_async(gLook, ^{ @autoreleasepool {
         CFTypeRef found = NULL;
         if (focusOf(front, &found) != kAXErrorSuccess) return;
         if (!takesText((AXUIElementRef)found)) { CFRelease(found); return; }
-        dispatch_async(dispatch_get_main_queue(), ^{ makeRoom((AXUIElementRef)found, CGPointZero); CFRelease(found); });
+        dispatch_async(dispatch_get_main_queue(), ^{ makeRoom((AXUIElementRef)found, baldurKeysLifted() ? gFieldAt : CGPointZero); CFRelease(found); });
     } });
 }
 
@@ -552,6 +565,7 @@ static void look(unsigned tap, CGPoint p, bool first, bool last) {      // on gL
                 setKeyboard(answer == OskShow, &p);
                 if (code && !gApple) baldurKeysDigits();
             }
+            gFieldAt = other && !baldurKeysLifted() ? CGPointZero : p;      // that window may have moved, and goes back
             if (answer != OskHide) makeRoom(element, p);
         }
         if (element) CFRelease(element);
@@ -610,6 +624,14 @@ static void touchReport(void *context, IOReturn result, void *sender, IOHIDRepor
     }
 }
 
+static void glassReport(const uint8_t *report, long bytes) {      // the same from the display driver: the fingers on a lifted keyboard, which macOS does not get
+    OskContact contact[OskSlots];
+    if (!osk_contacts(contact, report, bytes)) return;
+    CGPoint at[OskSlots] = {{0, 0}};
+    for (int s = 0; s < OskSlots; ++s) if (contact[s].down) at[s] = desktopPoint(contact[s].x, contact[s].y);
+    baldurKeysGlass(at, contact);
+}
+
 static bool openTouchScreen(void) {     // for our own keys, and to know where a tap was
     static bool open;
     if (open) return true;
@@ -650,6 +672,7 @@ static void onNotify(const char *name, dispatch_block_t then) {
 static void byHand(bool show) {         // it stays that way until the user or a hardware keyboard changes it
     __atomic_add_fetch(&gTap, 1, __ATOMIC_RELAXED);
     gOurs = false;
+    gFieldAt = CGPointZero;
     setKeyboard(show, NULL);
     if (show) makeRoomForFocus();
     note("by hand -> %s", show ? "SHOW" : "HIDE");
@@ -707,7 +730,7 @@ int main(int argc, char **argv) {
         gLog = os_log_create(APP_ID, "osk");
         tb_osk_init(&gPolicy);
         bool doProbe = false, doOnce = false, doShow = false, doHide = false, doToggle = false;
-        int automatic = -1, apple = -1;
+        int automatic = -1, apple = -1, lift = -1;
         for (int i = 1; i < argc; ++i) {
             if (!strcmp(argv[i], "--stderr")) gStderr = true;
             else if (!strcmp(argv[i], "--probe")) doProbe = true;
@@ -717,17 +740,23 @@ int main(int argc, char **argv) {
             else if (!strcmp(argv[i], "--toggle")) doToggle = true;
             else if (!strcmp(argv[i], "--auto") && i + 1 < argc) automatic = !strcmp(argv[++i], "on");
             else if (!strcmp(argv[i], "--keyboard") && i + 1 < argc) apple = !strcmp(argv[++i], "apple");
-            else {
-                fprintf(stderr, "usage: baldur-osk [--probe|--once|--show|--hide|--toggle|--auto on|off|--keyboard own|apple] [--stderr]\n");
+            else if (!strcmp(argv[i], "--lift") && i + 1 < argc) lift = !strcmp(argv[++i], "on");
+            else if (!strcmp(argv[i], "--where") && i + 1 < argc) {
+                CGPoint p;
+                if (!baldurKeysWhere(argv[++i], &p)) return 1;
+                return printf("%.0f %.0f\n", p.x, p.y) < 0;
+            } else {
+                fprintf(stderr, "usage: baldur-osk [--probe|--once|--show|--hide|--toggle|--auto on|off|--keyboard own|apple|--lift on|off|--where KEY] [--stderr]\n");
                 return 2;
             }
         }
 
         if (!loadUaBackend()) note("Accessibility Keyboard: %s", gUa.error);
 
-        if (automatic >= 0 || apple >= 0) {
+        if (automatic >= 0 || apple >= 0 || lift >= 0) {
             if (automatic >= 0) CFPreferencesSetAppValue(CFSTR("AutoShow"), automatic ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
             if (apple >= 0) CFPreferencesSetAppValue(CFSTR("AppleKeyboard"), apple ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
+            if (lift >= 0) CFPreferencesSetAppValue(CFSTR("Lift"), lift ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
             CFPreferencesAppSynchronize(CFSTR(APP_ID));
             notify_post(PREFS_NOTIFY);
             return 0;
@@ -771,7 +800,9 @@ int main(int argc, char **argv) {
         [NSApplication sharedApplication];
         NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
         gApple = readApplePref();
+        baldurKeysPrepareLift(glassReport, ^{ makeRoomForFocus(); });
         baldurKeysPrepare(note, ^{
+            __atomic_add_fetch(&gTap, 1, __ATOMIC_RELAXED);     // a look that is still to come must not bring it back
             gOurs = false;
             if (gLook) dispatch_async(gLook, ^{ @autoreleasepool { baldurRoomBack(note); } });
         }, ^{       // a window that had moved for it gets its place back, and moves again if it still has to
@@ -790,7 +821,7 @@ int main(int argc, char **argv) {
         onNotify(SHOW_NOTIFY, ^{ byHand(true); });
         onNotify(HIDE_NOTIFY, ^{ byHand(false); });
         onNotify(ROOM_NOTIFY, ^{        // for a test: notifyutil -p org.baldur.osk.room-test
-            if (gApple || !gLook || !baldurKeysShown()) return;
+            if (gApple || !gLook || !baldurKeysShown() || baldurKeysLifted()) return;
             double top = 0;
             const CGRect keyboard = baldurKeysFrame(&top);
             const pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
@@ -800,6 +831,8 @@ int main(int argc, char **argv) {
         onNotify(KEYS_NOTIFY, ^{ keysTest(); });
         onNotify(PREFS_NOTIFY, ^{
             const bool apple = readApplePref(), shown = keyboardShown();
+            const bool lift = readPref(CFSTR("Lift"), true);
+            if (lift == readPref(CFSTR("Lift"), false)) baldurKeysLift(lift);       // else nobody has chosen yet
             if (apple == gApple) return;
             if (shown) setKeyboard(false, NULL);        // the other one takes its place
             gApple = apple;

@@ -357,9 +357,9 @@ struct BtHciShim {
       if (!hasLeFeatures || (leFeatures[5] & 0x18u) == 0u) {
         params[5] = uint8_t(params[5] & ~0x01u);
       }
-      // LE Connection Update Complete, whenever connections are reported in either form: bluetoothd's mask for sleep (0x61a7b) leaves it out and
+      // LE Connection Update Complete, whenever connections are reported in any of the three forms: bluetoothd's mask for sleep (0x61a7b) leaves it out and
       // stays in force after the wake; a mouse that connects again then waits for ever for its new interval.
-      if (fix && ((params[0] & 0x01u) != 0u || (params[1] & 0x02u) != 0u)) params[0] = uint8_t(params[0] | 0x04u);
+      if (fix && ((params[0] & 0x01u) | (params[1] & 0x02u) | (params[5] & 0x01u)) != 0u) params[0] = uint8_t(params[0] | 0x04u);
       if ((params[0] & 0x01u) != 0u) {
         if (!hasLeFeatures || (leFeatures[0] & 0x20u) != 0u) params[0] = uint8_t(params[0] | 0x40u);
         if (!hasLeFeatures || (leFeatures[1] & 0x09u) != 0u) params[1] = uint8_t(params[1] | 0x08u);

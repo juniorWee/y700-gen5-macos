@@ -6,7 +6,9 @@
 #include <IOKit/IOKitLib.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <notify.h>
+#include <sys/sysctl.h>
 #include "HardwareGpu.h"
+#include "PanelLiftMessage.h"
 #include "PanelProfile.h"
 #include "TorchSwitch.h"
 #include "rotate/Portrait.h"
@@ -174,6 +176,13 @@ static BOOL portraitPossible(void) {
     return [there isEqual:@YES];
 }
 
+// Whether the kernel can put the keyboard below a lifted picture (docs/baldur-keyboard.md): -1 no, else whether it does so until somebody has chosen.
+static int liftIsStandard(void) {
+    struct BaldurLiftReady ready;
+    size_t bytes = sizeof ready;
+    return sysctlbyname("debug.baldur_lift", &ready, &bytes, NULL, 0) || bytes != sizeof ready ? -1 : ready.standard != 0;
+}
+
 // The battery's service (package/BaldurPlatform). Its charge limit is macOS's own setting; "rest at this charge" is ours.
 static NSDictionary *battery(void) {
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
@@ -202,7 +211,7 @@ static BOOL somethingPlays(void) {
 @interface BaldurMenu : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong) NSStatusItem *item;
 @property(strong) NSMenu *angles;
-@property(strong) NSMenuItem *automatic, *floating, *apple, *bySensor, *portrait, *white, *torch;
+@property(strong) NSMenuItem *automatic, *floating, *apple, *lift, *bySensor, *portrait, *white, *torch;
 @property(strong) NSMenu *sounds, *clicks;
 @property(strong) NSMenuItem *charge, *chargeState, *rest;
 @property(strong) NSMenu *minutes;
@@ -229,6 +238,8 @@ static BOOL somethingPlays(void) {
 - (BOOL)keyboardIsAutomatic { return [self keyboardSetting:@"AutoShow" otherwise:YES]; }
 - (BOOL)keyboardIsApple { return [self keyboardSetting:@"AppleKeyboard" otherwise:NO]; }
 - (void)apple:(id)sender { (void)sender; [self run:@"baldur-osk" args:@[@"--keyboard", self.keyboardIsApple ? @"own" : @"apple"]]; }
+- (BOOL)keyboardLifts { return [self keyboardSetting:@"Lift" otherwise:liftIsStandard() > 0]; }
+- (void)lift:(id)sender { (void)sender; [self run:@"baldur-osk" args:@[@"--lift", self.keyboardLifts ? @"off" : @"on"]]; }
 - (void)automatic:(id)sender { (void)sender; [self run:@"baldur-osk" args:@[@"--auto", self.keyboardIsAutomatic ? @"off" : @"on"]]; }
 - (BOOL)buttonWanted { return ![NSUserDefaults.standardUserDefaults boolForKey:@"KeyboardButtonHidden"]; }
 - (void)showButton {
@@ -338,6 +349,8 @@ static BOOL somethingPlays(void) {
     [self showTorch];
     self.automatic.state = self.keyboardIsAutomatic ? NSControlStateValueOn : NSControlStateValueOff;
     self.apple.state = self.keyboardIsApple ? NSControlStateValueOn : NSControlStateValueOff;
+    self.lift.hidden = liftIsStandard() < 0 || self.keyboardIsApple;
+    self.lift.state = self.keyboardLifts ? NSControlStateValueOn : NSControlStateValueOff;
     for (NSMenuItem *entry in self.sounds.itemArray) entry.state = entry.tag == self.sound ? NSControlStateValueOn : NSControlStateValueOff;
     for (NSMenuItem *entry in self.clicks.itemArray) entry.state = entry.tag == self.click ? NSControlStateValueOn : NSControlStateValueOff;
     self.white.state = self.whiteIsD65 ? NSControlStateValueOn : NSControlStateValueOff;
@@ -410,6 +423,8 @@ static BOOL somethingPlays(void) {
     [menu addItemWithTitle:say(@"Show or Hide Keyboard", @"显示/隐藏屏幕键盘") action:@selector(keyboard:) keyEquivalent:@""].target = self;
     self.automatic = [menu addItemWithTitle:say(@"Keyboard Opens in Text Fields", @"点输入框时自动弹出键盘") action:@selector(automatic:) keyEquivalent:@""];
     self.automatic.target = self;
+    self.lift = [menu addItemWithTitle:say(@"Lift the Picture above the Keyboard", @"键盘弹出时整个画面上移") action:@selector(lift:) keyEquivalent:@""];
+    self.lift.target = self;
     self.apple = [menu addItemWithTitle:say(@"Use Apple's Accessibility Keyboard", @"使用苹果的辅助功能键盘") action:@selector(apple:) keyEquivalent:@""];
     self.apple.target = self;
     self.floating = [menu addItemWithTitle:say(@"Keyboard Button on the Screen", @"屏幕上的键盘按钮") action:@selector(floating:) keyEquivalent:@""];

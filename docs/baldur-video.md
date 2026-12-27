@@ -186,7 +186,7 @@ Status 2026-12-27: **built (kernel 124) and tested on the Mac, never run on the 
 
 | What went wrong | What the word does |
 |---|---|
-| A program that closed a film while pictures were on their way hung for ever; in Chrome all other films stopped with it, because one thread closes them all | `dinv` (VideoToolbox's "end this session") first completes every frame, waits until the program has taken them, two seconds at most, and answers then |
+| A program that closed a film while pictures were on their way hung for ever; in Chrome all other films stopped with it, because one thread closes them all | `dinv` (VideoToolbox's "end this session") first completes every frame, waits until the program has taken them, ten seconds at most, and answers then |
 | HEIC pictures made of tiles did not decode in hardware | The first message to the program has room for its property list (2048 bytes, 1024 were too few) |
 | The first film after a start brings the whole video core up on what is left of the calling program's 16 KiB kernel stack | It happens on a kernel thread of its own |
 | A film whose container names another size than the stream was refused | Only the codec has to match |
@@ -195,7 +195,8 @@ Status 2026-12-27: **built (kernel 124) and tested on the Mac, never run on the 
 | A session that had ended with an error could take the core with it when it was closed | It closes, the core goes on |
 
 The first of these was reworked after a review by a second model (GPT-6.3 Astra, 27 December): in yzddmr6's form a program that does not answer, answers twice, or drops the session while it waits
-could still leave a caller hanging, and a full message queue lost the last pictures. New here: every answer is matched to its own request, the wait has an end, a full queue is tried again for half a second.
+could still leave a caller hanging, and a full message queue lost the last pictures. New here: every answer is matched to its own request, the wait has an end, a full queue is tried again for two seconds.
+What stays: a program that empties its queue for none of that time hangs itself, as without the word.
 `tests/vt_dec_host_session.cpp` has a case for each.
 
 The round: `performance.md`, "The community's fixes of 27 December".

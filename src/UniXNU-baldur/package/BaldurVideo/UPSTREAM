@@ -42,6 +42,9 @@ baldur-video-fix=1 (support/BaldurVideoFix.h), because none has run on this tabl
   - cc27f7d: every level of HEVC's table A.8 is accepted as a profile's name, and the property list says no type for it
   - a75cb5c: a surface that IOSurface would not lock is neither read nor written, and not unlocked
   - aad0393: a session that ended with a routed error can be closed and the core goes on
+Ours, on top of b9aef62, after a review by a second model (GPT-6.3 Astra): each answer of the guest is matched to its own request, dinv is answered
+after ten seconds even if the guest stays silent, once, and also when the session is dropped meanwhile; what a session still has to say when it ends
+is tried again for two seconds if the queue is full; a tile session whose first message cannot be sent does not start.
 Not taken from the same days: 7434912 (a refused encoder session no longer restarts the core and with it every film), e91190e (the driver judges
 less of a stream and leaves the rest to the firmware), 6664aae (a line buffer for VPU 3.3; VPU 4 has its own sizes here), 0d74c15 (the core starts
 again after a failure; here it already does, three times a boot), 28042d8 (low-latency rate control), bbeef22 (encoding up to 8K).

@@ -43,7 +43,11 @@ extern "C" void testLog(const char *format, ...)
 static bool said(const char *what) { const std::lock_guard<std::mutex> hold(gLogLock); return gLog.find(what) != std::string::npos; }
 extern "C" void flush_dcache64(uint64_t, unsigned, int) {}
 extern "C" unsigned native_legacy_refresh_hz(void) { return 165; }
-extern "C" bool baldur_screen_lit(void) { return true; }
+static std::atomic<bool> gLit{true};
+extern "C" bool baldur_screen_lit(void) { return gLit; }
+static std::atomic<uint32_t> gDesktop{0}, gOffered{0};
+extern "C" uint32_t baldur_panel_desktop(void) { return gDesktop; }                // how macOS has turned its own picture
+extern "C" void baldur_lift_offer(uint32_t width, uint32_t height) { gOffered = width << 16 | height; }
 static uint32_t gPaced, gPacedApart;
 extern "C" void baldur_pace_picture(uint64_t swapped, uint64_t shown, bool apart) { CHECK(shown >= swapped); ++gPaced, gPacedApart += apart; }
 
@@ -103,6 +107,7 @@ enum Kind {Good, Late, Lost, Wrong, Reversed, Refuses, Busy, LateOnce};
 static Kind gKind;
 static std::mutex gGpuLock;
 static struct {bool active, lost; baldur_turn::Job job; uint64_t end;} gGpuJob;
+static uint32_t gGpuLifted;
 static uint32_t gGpuJobs;
 static std::atomic<uint64_t> gDrawnAt{0};                           // when the picture itself is complete
 static std::thread *gGpuThread;
@@ -117,18 +122,22 @@ static void gpuThread()
         gGpuJob.active = false;
     }
 }
-extern "C" int baldur_gputurn_submit(void *memory, uint64_t offset, uint64_t stride, uint32_t w, uint32_t h, uint32_t turn, uint64_t panel, uint32_t panelStride, uint32_t)
+extern "C" int baldur_gputurn_submit(void *memory, uint64_t offset, uint64_t stride, uint32_t w, uint32_t h, uint32_t turn, uint64_t panel, uint32_t panelStride,
+                                     uint32_t panelOffset, uint32_t)
 {
     static uint32_t asked;
     ++asked;
-    CHECK(panelStride == kStride && w == kW && h == kH && (turn == 90 || turn == 270) && stride == kW * 4);
+    CHECK(panelStride == kStride && w == kW && h <= kH && (turn == 90 || turn == 270) && stride == kW * 4 && !((offset | panelOffset) & 63));
+    CHECK(panelOffset + h * 4 <= kStride && offset + uint64_t(h) * stride <= kH * stride);
+    if (h < kH) ++gGpuLifted;
     if (gKind == Refuses) return -1;
     if (gKind == Busy && asked % 3) return 1;
     const std::lock_guard<std::mutex> hold(gGpuLock);
     CHECK(!gGpuJob.active);
     ++gGpuJobs;
     const uint64_t late = gKind == Late || (gKind == LateOnce && gGpuJobs == 20) ? 30000000 : 300000;
-    gGpuJob = {true, gKind == Lost && gGpuJobs == 9, {static_cast<uint8_t *>(memory) + offset, stride, gBuffers[(panel - 0xba000000u) >> 25], panelStride, w, h,
+    gGpuJob = {true, gKind == Lost && gGpuJobs == 9, {static_cast<uint8_t *>(static_cast<IOMemoryDescriptor *>(static_cast<OSObject *>(memory))->at) + offset, stride,
+               gBuffers[(panel - 0xba000000u) >> 25] + panelOffset, panelStride, w, h,
                gKind == Reversed ? 360 - turn : turn, false}, mach_absolute_time() + late};
     return 0;
 }
@@ -154,11 +163,14 @@ extern "C" int baldur_gputurn_wait(uint32_t us)
 struct World {
     std::mt19937 rng{7};
     std::vector<uint32_t> surface[3];
+    IOMemoryDescriptor memory[3];
+    const std::vector<uint32_t> *last = nullptr;
     uint32_t swap = 0;
     World()
     {
         for (auto &b : gBuffers) b = static_cast<uint8_t *>(IOMallocAligned(kStride * kW, 4096)), memset(b, 0x11, kStride * kW);
         for (auto &s : surface) { s.resize(kW * kH); for (uint32_t &p : s) p = rng(); }
+        for (int i = 0; i < 3; ++i) memory[i].at = surface[i].data(), memory[i].bytes = kW * kH * 4;
         gGpuThread = new std::thread(gpuThread);
     }
     void paint(std::vector<uint32_t> &s)
@@ -175,9 +187,20 @@ struct World {
         IOLockLock(gFrame);
         static std::vector<uint8_t> want(kStride * kW);
         const baldur_turn::Job job = {reinterpret_cast<const uint8_t *>(s.data()), kW * 4, want.data(), kStride, kW, kH, baldur_panel_turn(), false};
-        for (uint32_t b = 0; b < baldur_turn::bands(job); ++b) baldur_turn::band(job, b);
+        // Lifted: the picture without its first rows, the keyboard below it (tests/panel_lift.cpp checks the two Jobs themselves). While it still moves
+        // the keyboard may show what it did a moment ago.
+        const baldur_lift::View v = gLift.used ? gLift.shown : baldur_lift::View{0, 0};
+        const baldur_turn::Job upper = baldur_lift::pictureJob(job, v);
+        for (uint32_t b = 0; b < baldur_turn::bands(upper); ++b) baldur_turn::band(upper, b);
         const uint8_t *shown = gFlipping ? gBuffers[gHandedOver] : gBuffers[0];
+        if (v.keys) {
+            const baldur_turn::Job keys = baldur_lift::keysJob(job, v, gLift.layer, kW * 4, 0, v.keys);
+            if (v == gLift.motion.to) for (uint32_t b = 0; b < baldur_turn::bands(keys); ++b) baldur_turn::band(keys, b);
+            else for (uint32_t y = 0; y < kW; ++y) memcpy(keys.panel + y * kStride, shown + (keys.panel - want.data()) + y * kStride, v.keys * 4);
+        }
         CHECK(!memcmp(shown, want.data(), want.size()));
+        const baldur_lift::Zone z = baldur_lift::unpacked(baldur_panel_lift_zone());
+        CHECK(z.shift == (gDesktop ? 0 : v.shift));
         CHECK(gDrawingInto == 3 || gByGpu.pending);
         IOLockUnlock(gFrame);
     }
@@ -190,7 +213,13 @@ struct World {
         const uint64_t swapped = mach_absolute_time();
         gDrawnAt = swapped + 200000;
         const void *request = &surface[swap % 2];                  // requests come back at the same address
-        if (!canvas) for (int i = 0; i < 3; ++i) baldur_panel_turn_ahead(request, swapped, s.data(), 0, kW * 4, kW, kH, true, false);
+        const uint32_t *picture = s.data();
+        if (canvas) {                                               // no whole picture of macOS's: put together in the driver's own memory first
+            auto *own = static_cast<uint32_t *>(baldur_panel_canvas(kW * kH * 4));
+            std::copy(s.begin(), s.end(), own);
+            picture = own;
+        }
+        if (!canvas) for (int i = 0; i < 3; ++i) baldur_panel_turn_ahead(request, swapped, static_cast<OSObject *>(&memory[&s - surface]), 0, kW * 4, kW, kH, true, false);
         if (abandon) return;
         while (mach_absolute_time() < gDrawnAt) usleep(50);
         std::unique_lock<std::mutex> loop(gLoop);
@@ -202,11 +231,40 @@ struct World {
             gLoopFree.wait(loop, [] { return gEndedRequest != nullptr; });
             CHECK(gEndedRequest == request && gEndedDrawn);
         } else {
-            CHECK(baldur_panel_turn_copy(gBuffers[0], kStride * kW, kStride, s.data(), kW * kH * 4, kW * 4, kW, kH, !canvas));
+            CHECK(baldur_panel_turn_copy(gBuffers[0], kStride * kW, kStride, picture, kW * kH * 4, kW * 4, kW, kH, !canvas));
         }
+        last = &s;
         check(s);
     }
 };
+
+// ---- the keyboard: what PanelLiftNode.cpp does with /dev/baldurlift, two copies of the layer in turns ----
+struct Keyboard {
+    std::mt19937 rng{23};
+    std::vector<uint32_t> layer[2];
+    uint32_t front = 0, keys = 0;
+    Keyboard() { for (auto &l : layer) l.resize(kW * baldur_lift::most(kH)); }
+    bool tell(uint32_t height, uint32_t first, uint32_t rows, uint32_t shift, bool jump = false)
+    {
+        auto &back = layer[front ^ 1], &old = layer[front];
+        for (uint32_t i = first * kW; i < (first + rows) * kW; ++i) back[i] = rng();
+        if (!baldur_panel_lift(reinterpret_cast<uint8_t *>(back.data()), kW, kH, height, first, rows, shift, jump)) return false;
+        std::copy(back.begin() + first * kW, back.begin() + (first + rows) * kW, old.begin() + first * kW);
+        if (height) front ^= 1, keys = height;
+        return true;
+    }
+    bool show(uint32_t height, uint32_t shift, bool jump = false) { return tell(height, 0, height, shift, jump); }
+    bool press() { const uint32_t f = rng() % (keys / 16) * 16; return tell(keys, f, 16 + rng() % ((keys - f) / 16) * 16, gLift.motion.to.shift); }
+    bool hide() { return tell(0, 0, 0, 0); }
+};
+static baldur_lift::View shownNow() { IOLockLock(gFrame); const auto v = gLift.shown; IOLockUnlock(gFrame); return v; }
+static bool rests() { IOLockLock(gFrame); const bool r = !gLift.motion.moving; IOLockUnlock(gFrame); return r; }
+static bool arrives(baldur_lift::View v, uint32_t ms = 2000)
+{
+    for (; ms; --ms, usleep(1000)) if (rests() && shownNow() == v) return usleep(10000), true;
+    printf("  shown %u %u, wanted %u %u, stuck %u, used %u\n", gLift.shown.keys, gLift.shown.shift, gLift.motion.to.keys, gLift.motion.to.shift, gLift.stuck, gLift.used);
+    return false;
+}
 
 struct Scenario {
     const char *name;
@@ -224,8 +282,134 @@ static void turning(World &w)
     other.join();
     CHECK(said("turned by 270") && said("turned by 90"));
 }
+// A keyboard that comes, goes, is typed on, becomes higher and dies while macOS draws and the tablet is turned over.
+static void lifting(World &w, bool turns)
+{
+    w.frame(), w.frame();
+    CHECK(gOffered == (kW << 16 | kH));
+    std::atomic<bool> stop{false};
+    std::atomic<uint32_t> began{0};
+    Keyboard k;
+    std::thread fingers([&] {
+        CHECK(baldur_panel_lift_begin());
+        while (!stop) {
+            const uint32_t what = k.rng() % 20, height = 16 + k.rng() % 12 * 16;
+            if (what < 4 || !k.keys) CHECK(k.show(height, k.rng() % (height / 16 + 1) * 16, what == 3));
+            else if (what < 7) CHECK(k.hide());
+            else if (what == 7) {
+                baldur_panel_lift_end();
+                CHECK(!k.hide() && !baldur_panel_lift_zone() && baldur_panel_lift_begin());
+                k.keys = 0, ++began;
+            }
+            else if (what == 8 && turns) baldur_panel_turn_request(0, false);
+            else if (gLift.motion.to.keys == k.keys) CHECK(k.press());
+            usleep(k.rng() % 30000);
+        }
+        CHECK(k.show(160, 144));
+    });
+    for (int i = 0; i < 700 || (began < 4 && i < 20000); ++i) w.frame(i % 37 == 5, i % 41 == 7);
+    stop = true;
+    fingers.join();
+    w.frame();                              // it may have been opened a moment ago
+    CHECK(began >= 4);
+    CHECK(arrives({160, 144}));
+    w.check(*w.last);
+    baldur_panel_lift_end();
+    w.check(*w.last);
+    CHECK(!IOMemoryMap::live);
+    for (auto &m : w.memory) CHECK(m.held == 1 && !m.wired);
+}
+// macOS draws nothing at all: the driver moves the last picture by itself.
+static void still(World &w)
+{
+    Keyboard k;
+    CHECK(!baldur_panel_lift_begin() && !k.show(192, 192));         // no picture yet
+    for (int i = 0; i < 5; ++i) w.frame();
+    CHECK(!k.show(192, 192) && baldur_panel_lift_begin() && baldur_panel_lift_begin());
+    CHECK(k.show(192, 192) && !gLift.stuck);                        // the last picture is known only from now on
+    usleep(20000);
+    CHECK(gLift.stuck && baldur_panel_lift_zone() == 0);            // so it waits for macOS, and no finger is taken for a keyboard nobody sees
+    w.frame();
+    CHECK(arrives({192, 192}));
+    w.check(*w.last);
+    for (int turn = 0; turn < 2; ++turn) {
+        CHECK(k.hide() && baldur_lift::unpacked(baldur_panel_lift_zone()).keys == 0);
+        uint32_t seen = 0, before = 192;
+        for (int i = 0; i < 400 && shownNow().keys; ++i, usleep(500)) {
+            const auto v = shownNow();
+            CHECK(v.keys <= before);
+            seen += v.keys != before, before = v.keys;
+            w.check(*w.last);
+        }
+        CHECK(arrives({0, 0}) && seen >= 5);
+        w.check(*w.last);
+        CHECK(!IOMemoryMap::live && !w.memory[(w.swap + 2) % 3].wired);
+        CHECK(k.show(192, 96) && baldur_lift::unpacked(baldur_panel_lift_zone()).keys == 192 && arrives({192, 96}));
+        w.check(*w.last);
+        const uint32_t handed = gEnded;
+        for (int i = 0; i < 20; ++i) { CHECK(k.press()); w.check(*w.last); }
+        CHECK(gEnded == handed);                                    // into the buffer that is shown
+        baldur_panel_turn_request(0, false);
+        w.check(*w.last);
+        CHECK(k.show(160, 160, true) && arrives({160, 160}));       // its edge is dragged
+        w.check(*w.last);
+    }
+    CHECK(said("BALDUR Lift: 0 rows up, the keyboard has 0") && said("BALDUR Lift: 96 rows up, the keyboard has 192"));
+    // Higher and back at once: what was drawn meanwhile is seen, whether the step in between was or not.
+    for (int i = 0; i < 100; ++i) {
+        CHECK(k.show(176, 160, true) && k.show(160, 160, true) && arrives({160, 160}));
+        w.check(*w.last);
+    }
+    // The last picture came through the driver's own memory: it moves and goes back as well, and is not taken for the one after it.
+    for (int i = 0; i < 3; ++i) {
+        w.frame(false, true);
+        CHECK(k.show(192, 96) && arrives({192, 96}));
+        w.check(*w.last);
+        if (i == 1) w.frame();
+        baldur_panel_lift_end();
+        CHECK(shownNow() == (baldur_lift::View{0, 0}));
+        w.check(*w.last);
+        CHECK(baldur_panel_lift_begin());
+        w.frame(false, i == 0);
+        CHECK(k.show(160, 160) && arrives({160, 160}));
+        w.check(*w.last);
+    }
+    // A dark screen: no animation.
+    gLit = false;
+    const uint32_t ended = gEnded;
+    CHECK(k.hide() && arrives({0, 0}) && gEnded == ended + 1);
+    gLit = true;
+    // macOS turns its picture: the bottom edge is not where the keyboard was. baldur-osk takes it back, until then it is not to be seen.
+    CHECK(k.show(160, 160) && arrives({160, 160}));
+    gDesktop = 90;
+    CHECK(!baldur_panel_lift_zone());
+    w.frame();
+    CHECK(shownNow() == (baldur_lift::View{0, 0}));
+    gDesktop = 0;
+    w.frame();
+    CHECK(arrives({160, 160}));
+    // The memory cannot be had: the next picture brings it. The black picture: what was shown last is not to come back.
+    for (auto &m : w.memory) m.refuses = true;
+    CHECK(k.hide() && !arrives({0, 0}, 300) && gLift.stuck);
+    w.check(*w.last);
+    w.frame();
+    CHECK(shownNow() == (baldur_lift::View{0, 0}) && !gLift.stuck);
+    for (auto &m : w.memory) m.refuses = false;
+    baldur_panel_turn_forget();
+    CHECK(k.show(160, 160) && !arrives({160, 160}, 300) && gLift.stuck);
+    w.frame();
+    CHECK(shownNow() == (baldur_lift::View{160, 160}));
+    // The program ends in the middle of it.
+    CHECK(k.hide());
+    usleep(30000);
+    baldur_panel_lift_end();
+    w.check(*w.last);
+    CHECK(shownNow() == (baldur_lift::View{0, 0}) && !baldur_panel_lift_zone() && !IOMemoryMap::live && !k.show(160, 160));
+    for (auto &m : w.memory) CHECK(m.held == 1 && !m.wired);
+    baldur_panel_lift_end();
+}
 static const Scenario kScenarios[] = {
-    {"as today", {}, Good, [](World &w) { many(w); CHECK(!gGpuJobs && !gKnown && !gCount.compared); }},
+    {"as today", {}, Good, [](World &w) { many(w); CHECK(!gGpuJobs && !gKnown && !gCount.compared && !gLift.used && !gZone); for (auto &m : w.memory) CHECK(m.held == 1); }},
     {"turned over while drawing", {}, Good, turning},
     {"a thread of its own", {{"baldur-turn-async", 1}}, Good, [](World &w) { many(w); CHECK(gPacedApart > 370 && gPaced > gPacedApart && !gGpuJobs); }},
     {"a thread of its own, turned over", {{"baldur-turn-async", 1}}, Good, [](World &w) { turning(w); CHECK(gPacedApart > 370); }},
@@ -256,6 +440,17 @@ static const Scenario kScenarios[] = {
     {"GPU draws rubbish", {{"baldur-gpu-turn", 2}}, Wrong, [](World &w) { many(w); CHECK(gGpuOff && gGpuJobs == 6 && said("wrongly")); }},
     {"GPU turns the other way", {{"baldur-gpu-turn", 2}}, Reversed, [](World &w) { many(w); CHECK(!gGpuOff && gGpuOther && gGpuPictures > 300); }},
     {"GPU refuses", {{"baldur-gpu-turn", 1}}, Refuses, [](World &w) { many(w); CHECK(gGpuOff && !gGpuJobs); }},
+    {"lifted, a still picture", {}, Good, still},
+    {"lifted, a still picture by the GPU", {{"baldur-gpu-turn", 2}}, Good, still},
+    {"lifted", {}, Good, [](World &w) { lifting(w, true); CHECK(!gGpuJobs); }},
+    {"lifted, changed tiles", {{"baldur-turn-diff", 1}}, Good, [](World &w) { lifting(w, true); CHECK(!gWrong && gCount.compared); }},
+    {"lifted, a thread of its own", {{"baldur-turn-async", 1}, {"baldur-gpu-turn", 2}}, Good, [](World &w) { lifting(w, true); CHECK(gGpuLifted > 50 && !gGpuOff); }},
+    {"lifted, GPU ahead", {{"baldur-gpu-turn", 2}}, Good, [](World &w) { lifting(w, true); CHECK(gGpuPictures > 200 && gGpuLifted > 50 && !gGpuOff); }},
+    {"lifted, GPU ahead, not turned over", {{"baldur-gpu-turn", 2}}, Good, [](World &w) { lifting(w, false); CHECK(gGpuPictures > 300 && gGpuLifted > 100 && !gGpuOff); }},
+    {"lifted, GPU waited for, changed tiles", {{"baldur-gpu-turn", 1}, {"baldur-turn-diff", 1}}, Busy, [](World &w) { lifting(w, true); CHECK(gGpuLifted > 20 && !gGpuOff && !gWrong); }},
+    {"lifted, GPU late once", {{"baldur-gpu-turn", 2}}, LateOnce, [](World &w) { lifting(w, true); CHECK(gGpuLate >= 1); }},
+    {"lifted, GPU loses one", {{"baldur-gpu-turn", 2}}, Lost, [](World &w) { lifting(w, true); CHECK(gGpuOff); }},
+    {"lifted, GPU turns the other way", {{"baldur-gpu-turn", 2}}, Reversed, [](World &w) { lifting(w, true); CHECK(!gGpuOff && gGpuOther && gGpuLifted > 50); }},
     {"unknown value", {{"baldur-gpu-turn", 3}, {"baldur-turn-diff", 7}}, Good, [](World &w) { many(w); CHECK(!gGpuJobs && !gCount.compared); }},
 };
 

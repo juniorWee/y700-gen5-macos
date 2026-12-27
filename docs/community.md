@@ -157,6 +157,9 @@ ones named here in full. **Not read:** the branches `mirror-helper` (buhuisi), `
 | `baldur-video-fix=1` | yzddmr6 `b9aef62`, `613ea53`, `a476929`, `ae66101`, `8a9d8e9`, `cc27f7d`; cyq1017 `aad0393`, `a75cb5c` | Closing one video in Chrome no longer stops all others; HEIC pictures made of tiles; a decoder no longer starts on the rest of a program's 16 KiB kernel stack; streams whose container gives another size; key frames and levels an editor asks for; a surface that could not be locked is left alone | 8 commits | Low: the video processor only |
 | `baldur-bt-fix=1` | yzddmr6 `547f025` (with percyHu1997), SilverCoastR `eb2e890`, cyq1017 `5e638ed` | Bluetooth LE: a scan's filter for repeated devices was read from the wrong byte, and a scan of priority 2 asked for something the chip has to refuse; a mouse that connects again after sleep gets its fast interval; a refused scan stop is reported as one | 3 commits | Low: Bluetooth only |
 
+`b9aef62` and the Bluetooth event mask are not word for word theirs: a second model (GPT-6.3 Astra) reviewed the port and found cases in which a caller still hung or a message was lost
+(`baldur-video.md`, "Corrections of 27 December"). Read in the source, not tried: `b9aef62` itself has the same cases (answers are only counted, the wait has no end, a refused message is dropped).
+
 **Worth taking next, in this order:**
 
 1. `b564a44`, `5f9fe0b`, `c23b2ad`, `db5285e` (yzddmr6): the monitor's link no faster than the picture needs, no spread clock announced that is not there, HBR3's current, no second read of the EDID at a change of mode. Another PHY than ours: compare register by register first.

@@ -807,6 +807,51 @@ GPU speed 98 to 104 % of the first round's throughout; 10 to 13 W; battery 30.7 
 switching between nominal and moderate every few seconds (`BALDUR Platform: thermal:`), the GPU at L18 (1200 MHz) most of the time and L16 under the cap. What the next
 images have to beat: `coreimage` 680 ms, `mps` 9.5 s, `faces` 4.4 s, `film` 10.2 s, `slices` 3.2 s; and `lanes`, `kernel3`, `kernel8` right.
 
+### Round 109 (27 December): image B, 32 lanes a SIMD group
+
+`baldur-m3-pluginB-lab.img`, started at 34.7 °C of battery (the night's rule waits for 35 °C, and image A's round had warmed it). **Verdict `5 of 8 tests right; WRONG: lanes,
+kernel3, kernel8`, the same three, but `lanes` has changed: `written for 32 lanes 0` where A said 4096.** The sums written for 32 lanes, as Apple's libraries are, are right now;
+what is left wrong in `lanes` is the matrix part alone: `matrices 4096` and `lanes_matrix does not compile: unsupported AIR/LLVM intrinsic: air.simdgroup_matrix_8x8` (the
+compiler, not the lanes). `kernel3` and `kernel8` were killed by the hang rule as in A (`GpuRecover: hang #1` at 215 s, restart in 22 ms): image D's question.
+
+| Test | A (round 107), steady | B (round 109), steady |
+| --- | --- | --- |
+| `coreimage` | 672 to 728 ms | 673 to 740 ms |
+| `mps` | 9,418 to 9,709 ms | 9,421 to 10,324 ms |
+| `faces` | 4,054 to 4,926 ms | 4,117 to 4,776 ms |
+| `film` | 9,618 to 11,706 ms | 10,130 to 11,285 ms |
+| `slices`, million steps/s (the pieces are sized anew each run, so the time is not comparable) | 345,055 | 352,137 |
+| GPU speed against the first round | 98 to 104 % | 96 to 100 %, 89 % in minute 6 (battery 38.1 °C) |
+| battery over the ten minutes | 30.7 → 36.7 °C | 34.7 → 39.3 °C |
+
+Within noise of A everywhere, with a warmer battery; the dip in minute 6 came with 38 °C, under the old rule's first step at 40.5. **B passes:** no regression, and the
+32-lane assumption of MPS, Core ML and Vision now holds. Kept for C and D.
+
+### Round 110 (27 December): image C, the compiler saves registers before the first texture fetch
+
+`baldur-m3-pluginC-lab.img` (B and Mesa patch 0022), started at 35.1 °C. **The same verdict as B, `5 of 8`, the same three wrong, and no figure better:** `coreimage` 674 to 733 ms
+(B: 673 to 740), `faces` 4,137 to 5,031, `film` 10,409 to 11,063, `slices` 350,439 million steps/s (B: 352,137). `mps` went from 9,749 ms in the early minutes to 12,446 in
+minute 10, with the battery at 39.5 to 39.7 °C and the GPU's speed at 93 to 95 % of its first round: heat, not the patch (the same test held 9,4xx in A and B at 36 to 39 °C,
+and C ran third in a row). Two hangs at 215 and 217 s are `kernel3` and `kernel8` as before. **Patch 0022 neither helps nor harms here:** none of the eight shaders is one that
+fills the registers before its first fetch. It stays in D (which was built on C) and may show in Photoshop's large blurs; by the plan's rule it is not worth keeping on this
+evidence alone.
+
+### Round 111 (27 December): image D, the hang rule by the GPU's status
+
+`baldur-m3-pluginD-lab.img` (C and `baldur-gpuhang-mode=2`), started at 34.7 °C. The word arrived (`GpuHang: rule 2: 10 s while the GPU works, 0.5 s while it does not`
+at 44 s). **Verdict `6 of 8 tests right; WRONG: lanes, kernel8`: `kernel3` is right in every round (3,657 to 3,826 ms, 339,177 million steps/s), and `kernel8` was right
+three times (9,755 to 10,014 ms) before one dispatch was thrown away.** Nineteen lines `fence N finished after more than M ms, X of Y looks saw it work … the old rule
+would have restarted the GPU`, with X = Y every time (7 of 7, 19 of 19, 20 of 20): **the bit stands on this chip while a shader runs**, which is what the round had to show.
+
+The one loss, at 399 s: `fence 6182 hangs: it has worked too long, 10032 ms after the first look, 21 of 21 looks saw it work, 0 saw the CP move`. The job was `kernel8`, 9.8 s
+at 1200 MHz; just before it the GPU was capped at L15 and L14 (1000 and 902 MHz, GPU 77 °C, CPU 103 °C, battery 37.5 °C), which makes 12 s of it. Exactly the case the rule's
+page foresaw. The program lost that one job and the benchmark left `kernel8` out from then on (its rule, one failure); the desktop went on, the restart took 23 ms. Figures
+of the other tests as in B and C.
+
+**D passes the driver's question and fails its own limit.** The 10 s cap on a working job is too short for real work on a warm tablet: Resolve's export and Photoshop's
+largest filters run longer. The cap is only there against a shader that never ends, so 30 s costs nothing but a longer freeze in that one case. Next: the cap behind a word
+(`baldur-gpuhang-long=<s>`, default 30), the same image built anew, and `kernel8` right ten times in a row. Then the rule goes into the everyday image.
+
 ## Images B, C and D (built 26 December, not run)
 
 Lab images for item 3 of `plan-performance.md`, each one change further than the last. Everything here comes from the sources, from host tests and from the
@@ -1281,7 +1326,7 @@ Rounds: `images/baldur-m3-checks124-lab.img` and its control `images/baldur-m3-c
 | Report | What to read |
 |---|---|
 | `kernel-checks.txt` | `kern.kern_feature_overrides` is 72772 (0x11C44) in one image and 0 in the control. Anything else: the word did not arrive, the round means nothing |
-| `kernel-medians.txt` | the median of seven passes: 1000 forks, 400 program starts, a million system calls, a pipe byte by byte, 2 GB of fresh memory. `real` is the figure, `sys` says where it comes from; fewer than seven passes in a line: that line is worth nothing |
+| `kernel-medians.txt` | the median of seven passes: 1000 forks, 400 program starts, a million system calls, a pipe byte by byte, 2 GB of fresh memory. `real` is the figure, `sys` says where it comes from. Each line says how many passes it is of: it should be seven |
 | `kernel-costs-1.txt` to `-7.txt` | each pass; `FAILED` where a loop did not run to its end |
 | `kernel-load.txt` | the clocks must be the same in both |
 

@@ -29,6 +29,7 @@ Licence: BSD-2-Clause-Patent, see LICENSE. What it is made from (all of it BSD-2
 - yzddmr6/onepluspad-2pro-macos, dev branch, 26 and 27 December 2026, drivers/soc/bluetooth/ErhaiBtHciShim.h: 547f025 (the scan's
   duplicate filter is byte 3 of 0xfdd0 04 39, byte 13 is its priority; with percyHu1997), eb2e890 (LE Connection Update Complete stays in the
   event mask; SilverCoastR), 5e638ed (a refused scan stop leaves the scan on; cyq1017) -> BtHciShim.h, all behind baldur-bt-fix=1.
+  Ours: the event mask is also completed when only the enhanced connection events (bits 9 and 40) are asked for.
   Not taken: 4e93768 (wide-band speech; needs their newer SCO part), 6ee1416 (restart after a controller crash), bf737b4 (a sleep must not break
   a frame: this driver stops nothing for a sleep).
 

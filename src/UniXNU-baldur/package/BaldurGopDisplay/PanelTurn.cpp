@@ -9,10 +9,13 @@
 // baldur-turn-async=1: a thread of its own turns the picture. Without it the turn, 1.5 to 2.5 ms, happens inside the display's work loop, mostly on
 //                      WindowServer's own thread in the middle of IOMobileFramebufferSwapEnd: a third of the time that thread has for a picture at
 //                      165 Hz, and macOS's frame clock waits for the same work loop. 2: every other 512 pictures, to compare (/dev/baldurpace).
+// The picture lifted above the on-screen keyboard (/dev/baldurlift, PanelLiftNode.cpp): two parts instead of one, PanelLift.h, docs/baldur-keyboard.md.
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
 #include <kern/thread.h>
 #include <libkern/c++/OSObject.h>
 #include <pexpert/pexpert.h>
+#include "PanelLift.h"
 #include "PanelPace.h"
 #include "PanelTiles.h"
 
@@ -28,9 +31,11 @@ extern "C" bool baldur_screen_lit(void) __attribute__((weak_import));
 extern "C" void baldur_lab_film(const void *picture, uint64_t stride, uint32_t width, uint32_t height) __attribute__((weak_import));  // BaldurLab.cpp
 extern "C" uint32_t baldur_panel_turn(void);
 extern "C" uint32_t baldur_panel_large(void);
+extern "C" uint32_t baldur_panel_desktop(void);      // PanelHold.cpp: how macOS itself has turned its picture
+extern "C" void baldur_lift_offer(uint32_t width, uint32_t height);       // PanelLiftNode.cpp: there are pictures now, of this size
 // BaldurGpuTurn.inc. submit: 0 given to the GPU, > 0 not now, < 0 never again. state and wait: 1 done, 0 not yet, -1 lost.
 extern "C" int baldur_gputurn_submit(void *memory, uint64_t offset, uint64_t stride, uint32_t width, uint32_t height, uint32_t turn, uint64_t panel,
-                                     uint32_t panelStride, uint32_t flags) __attribute__((weak_import));
+                                     uint32_t panelStride, uint32_t panelOffset, uint32_t flags) __attribute__((weak_import));
 extern "C" int baldur_gputurn_state(uint32_t *drawUs, uint32_t *allUs) __attribute__((weak_import));
 extern "C" int baldur_gputurn_wait(uint32_t us) __attribute__((weak_import));
 extern "C" void baldur_panel_turn_request(uint32_t turn, bool fromSensor);
@@ -73,7 +78,7 @@ struct Ahead {                              // the picture macOS has handed over
     uint32_t width, height;
     bool gpuDrawn;
 } gAhead;
-struct {bool pending, late; uint32_t turn, width, height; uint64_t stride; uint8_t *panel;} gByGpu;     // late: it may still write to the buffer
+struct {bool pending, late; uint32_t turn, width, height; uint64_t stride; uint8_t *panel; baldur_lift::View view;} gByGpu;     // late: it may still write to the buffer
 uint32_t gGpuMode = ~0u, gGpuPictures, gGpuLate;
 bool gGpuOff, gGpuOther;                     // gGpuOther: the 2D engine counts its quarter turns the other way round than Mesa's names say
 constexpr uint32_t kGpuWaitUs = 12000, kGpuLateMost = 3;
@@ -187,6 +192,185 @@ void share(const baldur_turn::Job &job, const baldur_turn::Spin *spin, bool stal
     IOLockUnlock(gLock);
 }
 
+// ---- lifted above the keyboard ------------------------------------------------------------------------------------------------------
+// gFrame, but gZone. Nothing in here happens until a keyboard has opened /dev/baldurlift.
+
+struct {
+    bool used, stuck;                       // stuck: there is no picture to draw again, macOS's next one brings what is wanted
+    const uint8_t *layer;                   // the keyboard, `rows` rows of `width` pixels; nullptr: none
+    uint32_t width, height, rows;           // width, height: of the picture it is made for
+    baldur_lift::Motion motion;
+    baldur_lift::Bands bands;
+    baldur_lift::Buffers buffers;
+    baldur_lift::View shown;                // in the buffer handed over last
+    bool counting;
+    uint32_t pictures, told;
+    uint64_t began, before, longest;        // ns, for the line in the log
+} gLift;
+uint32_t gZone;                             // baldur_lift::packed, for the fingers
+struct {                                    // the picture shown last: macOS's surface, held, or our own canvas; neither: not in memory any more
+    IOMemoryDescriptor *memory;
+    const uint8_t *canvas;
+    uint64_t offset, stride;
+    uint32_t width, height;
+} gLast;
+struct {IOMemoryDescriptor *memory; IOMemoryMap *map;} gSeen[3];                                 // mapped while the picture moves
+uint32_t gWidth, gHeight;                   // of the last picture
+
+uint64_t nowNs()
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns;
+}
+
+// Where a picture of this size goes now.
+baldur_lift::View liftFor(uint32_t width, uint32_t height)
+{
+    if (!gLift.used || !gLift.layer || width != gLift.width || height != gLift.height || baldur_panel_desktop() || baldur_panel_large()) return {0, 0};
+    return gLift.motion.at(nowNs());
+}
+
+void tellZone()
+{
+    const uint32_t keys = !gLift.layer || (gLift.stuck && !gLift.shown.keys) ? 0 : gLift.motion.to.keys;
+    __atomic_store_n(&gZone, baldur_lift::packed({keys, gLift.shown.shift}), __ATOMIC_RELEASE);
+}
+
+// The keyboard's part of a buffer: only what has changed since that buffer was drawn last. all: the whole picture onto the whole panel.
+void drawKeys(const baldur_turn::Job &all, baldur_lift::View v)
+{
+    if (!gLift.used) return;
+    const baldur_lift::Buffers::Rows r = gLift.buffers.draw(all.panel, all.turn, v.keys, gLift.bands);
+    if (r.first >= r.end) return;
+    const baldur_turn::Job j = baldur_lift::keysJob(all, v, gLift.layer, uint64_t(gLift.width) * 4, r.first, r.end);
+    share(j, nullptr, false, baldur_turn::bands(j));
+}
+
+void lastForget()
+{
+    if (gLast.memory) gLast.memory->release();
+    gLast = {};
+}
+
+// A buffer goes to the panel. memory: where its picture is, nullptr: nowhere that lasts.
+void handed(const baldur_turn::Job &all, baldur_lift::View v, void *memory, uint64_t offset)
+{
+    gWidth = all.width, gHeight = all.height;
+    if (!all.large) baldur_lift_offer(all.width, all.height);
+    if (!gLift.used) return;
+    auto *m = memory ? OSDynamicCast(IOMemoryDescriptor, static_cast<OSObject *>(memory)) : nullptr;
+    if (!m || m != gLast.memory) {
+        if (m) m->retain();
+        lastForget();
+    }
+    if (m) gLast = {m, nullptr, offset, all.pictureStride, all.width, all.height};
+    else if (all.picture == gCanvas && !all.large) gLast = {nullptr, all.picture, 0, all.pictureStride, all.width, all.height};
+    if (gLift.counting) {
+        const uint64_t now = nowNs();
+        if (gLift.pictures++ && now - gLift.before > gLift.longest) gLift.longest = now - gLift.before;
+        gLift.before = now;
+    }
+    gLift.shown = v;
+    gLift.stuck = false;
+    tellZone();
+    if (gLift.motion.moving || v != liftFor(all.width, all.height)) IOLockWakeup(gFrame, &gLift, true);
+}
+
+void unseen()
+{
+    for (auto &s : gSeen) {
+        if (!s.memory) continue;
+        s.map->release();
+        (void)s.memory->complete();
+        s.memory->release();
+        s = {};
+    }
+}
+
+const uint8_t *seen()                       // the last picture's first pixel; nullptr: it cannot be had
+{
+    if (!gLast.memory) return gLast.canvas;     // may be drawn into meanwhile: then the new one follows at once
+    const uint64_t end = gLast.offset + gLast.stride * gLast.height;
+    for (auto &s : gSeen)
+        if (s.memory == gLast.memory) return s.map->getLength() >= end ? reinterpret_cast<const uint8_t *>(s.map->getVirtualAddress()) + gLast.offset : nullptr;
+    unsigned at = 0;
+    while (at < 3 && gSeen[at].memory) ++at;
+    if (at == 3) unseen(), at = 0;
+    if (gLast.memory->prepare() != kIOReturnSuccess) return nullptr;
+    IOMemoryMap *map = gLast.memory->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache);
+    if (!map || !map->getVirtualAddress() || map->getLength() < end) {
+        if (map) map->release();
+        (void)gLast.memory->complete();
+        return nullptr;
+    }
+    gLast.memory->retain();
+    gSeen[at] = {gLast.memory, map};
+    return reinterpret_cast<const uint8_t *>(map->getVirtualAddress()) + gLast.offset;
+}
+
+void gpuIsDone();
+void gpuDrop();
+
+// macOS's last picture once more, at another place: it draws nothing new for a keyboard it does not know of. False: not possible.
+bool again(baldur_lift::View v)
+{
+    const uint8_t *picture = gPanelStride && gLock ? seen() : nullptr;
+    if (!picture) return false;
+    gpuIsDone();
+    gpuDrop();
+    auto *to = static_cast<uint8_t *>(baldur_scan_begin());
+    const baldur_turn::Job all = {picture, gLast.stride, to, gPanelStride, gLast.width, gLast.height, baldur_panel_turn(), false};
+    if (!to || !baldur_turn::valid(all, gLast.stride * gLast.height, gPanelBytes)) {
+        baldur_scan_end(false);
+        return false;
+    }
+    gTiles.forget(to);
+    const baldur_turn::Job upper = baldur_lift::pictureJob(all, v);
+    share(upper, nullptr, true, baldur_turn::bands(upper));
+    drawKeys(all, v);
+    baldur_scan_end(true);
+    handed(all, v, gLast.memory, gLast.offset);
+    baldur_pace_picture(0, mach_absolute_time(), true);
+    return true;
+}
+
+// Moves the picture while macOS has nothing new to show. macOS's own pictures take their place in between, each where the way has got to by then.
+void glide(void *, wait_result_t)
+{
+    uint32_t waited = 0;
+    IOLockLock(gFrame);
+    for (;;) {
+        const bool there = gLift.motion.over(nowNs());
+        if (there) gLift.motion.finish();
+        const baldur_lift::View v = liftFor(gLift.width, gLift.height);
+        const bool right = v == gLift.shown;
+        if (!gLift.used || gLift.stuck || (right && there)) {
+            if (right && gLift.counting) {
+                gLift.counting = false;
+                if (gLift.pictures && gLift.told++ < 20)
+                    IOLog("BALDUR Lift: %u rows up, the keyboard has %u: %u pictures in %llu ms, at most %llu ms apart\n", v.shift, v.keys, gLift.pictures,
+                          (gLift.before - gLift.began) / 1000000, (gLift.longest + 500000) / 1000000);
+            }
+            waited = 0;
+            unseen();
+            IOLockSleep(gFrame, &gLift, THREAD_UNINT);
+            continue;
+        }
+        bool drawn = false;
+        if (!right && gByGpu.pending && ++waited < 25) {}           // one of macOS's from before is with the GPU: first that, then this
+        else if (!right) {
+            waited = 0;
+            drawn = again(v);
+            if (!drawn) gLift.motion.finish(), gLift.stuck = true, tellZone();
+        }
+        IOLockUnlock(gFrame);
+        if (drawn) baldur_scan_wait();
+        else IOSleep(2);
+        IOLockLock(gFrame);
+    }
+}
+
 // ---- by the GPU ---------------------------------------------------------------------------------------------------------------------
 
 uint32_t gpuMode()                          // 0: not at all; see the top
@@ -211,6 +395,7 @@ void gpuWasLate(const char *what)
 {
     ++gGpuLate;
     gByGpu.late = true;
+    gLift.buffers.forget(gByGpu.panel);
     baldur_scan_hold(true);
     IOLog("BALDUR Turn: the GPU had not turned a picture in time (%s, %u of %u)\n", what, gGpuLate, kGpuLateMost);
     if (gGpuLate >= kGpuLateMost) gpuOff("the GPU is too late");
@@ -228,6 +413,7 @@ bool gpuStart()
 {
     gpuIsDone();
     const uint32_t mode = gpuMode();
+    if (gLift.used && !gLift.motion.over(nowNs())) return false;            // steps finer than the engine can take
     if (!mode || !gAhead.gpuDrawn || !gAhead.memory || !gPanelStride || baldur_panel_large() || baldur_gputurn_state(nullptr, nullptr) == 0) return false;
     auto *to = static_cast<uint8_t *>(baldur_scan_begin());
     const uint32_t address = to ? baldur_scan_address() : 0, turn = baldur_panel_turn();
@@ -235,15 +421,16 @@ bool gpuStart()
         baldur_scan_end(false);
         return false;
     }
-    const int given = baldur_gputurn_submit(gAhead.memory, gAhead.offset, gAhead.stride, gAhead.width, gAhead.height, gGpuOther ? 360 - turn : turn, address,
-                                              uint32_t(gPanelStride), mode >> 2);
+    const baldur_lift::View v = liftFor(gAhead.width, gAhead.height);
+    const int given = baldur_gputurn_submit(gAhead.memory, gAhead.offset + v.shift * gAhead.stride, gAhead.stride, gAhead.width, gAhead.height - v.keys,
+                                              gGpuOther ? 360 - turn : turn, address, uint32_t(gPanelStride), turn == 270 ? v.keys * 4 : 0, mode >> 2);
     if (given) {
         baldur_scan_end(false);
         if (given < 0) gpuOff("the GPU does not take the picture");
         else ++gCount.busy;
         return false;
     }
-    gByGpu = {true, false, turn, gAhead.width, gAhead.height, gAhead.stride, to};
+    gByGpu = {true, false, turn, gAhead.width, gAhead.height, gAhead.stride, to, v};
     return true;
 }
 
@@ -253,16 +440,20 @@ void gpuDrop()
     if (!gByGpu.pending) return;
     gByGpu.pending = false;
     gTiles.forget(gByGpu.panel);
+    gLift.buffers.forget(gByGpu.panel);
     if (baldur_gputurn_wait(4 * kGpuWaitUs) == 0) gpuWasLate("a picture nobody wanted any more");
     else baldur_scan_end(false);
 }
 
-// Whether the picture is on the panel's buffer now, drawn by the GPU. job.panel is set to that buffer. If not, the processors draw it.
-bool gpuFinish(baldur_turn::Job &job)
+// Whether the picture is on the panel's buffer now, drawn by the GPU. all.panel is set to that buffer. If not, the processors draw it.
+bool gpuFinish(baldur_turn::Job &all)
 {
-    const bool same = job.turn == gByGpu.turn && job.width == gByGpu.width && job.height == gByGpu.height && job.pictureStride == gByGpu.stride;
+    const baldur_lift::View v = gByGpu.view;
+    const bool same = all.turn == gByGpu.turn && all.width == gByGpu.width && all.height == gByGpu.height && all.pictureStride == gByGpu.stride &&
+                      (!v.keys || (gLift.layer && gLift.rows >= v.keys && gLift.width == all.width && gLift.height == all.height));
     gByGpu.pending = false;
-    job.panel = gByGpu.panel;
+    all.panel = gByGpu.panel;
+    const baldur_turn::Job job = baldur_lift::pictureJob(all, v);
     gTiles.forget(gByGpu.panel);
     uint32_t drawUs = 0, allUs = 0;
     const int state = baldur_gputurn_wait(kGpuWaitUs);
@@ -436,6 +627,7 @@ extern "C" void baldur_panel_turn_request(uint32_t turn, bool fromSensor)
         uint32_t milliseconds = 0;
         const uint32_t pictures = turnOver(milliseconds);
         gTiles.forget();
+        gLift.buffers.forget();
         IOLog("BALDUR GopDisplay: turned by %u now, %s, %u pictures in %u ms\n", turn, fromSensor ? "as the tablet is held" : "asked for", pictures, milliseconds);
     }
     IOLockUnlock(gFrame);
@@ -469,8 +661,11 @@ extern "C" void *baldur_panel_canvas(uint64_t bytes)
 {
     if (!bytes || bytes > (128ull << 20)) return nullptr;
     if (gCanvas && gCanvasBytes < bytes) {
+        if (gFrame) IOLockLock(gFrame);
+        if (gLast.canvas) lastForget();
         IOFreeAligned(gCanvas, vm_size_t(gCanvasBytes));
         gCanvas = nullptr;
+        if (gFrame) IOLockUnlock(gFrame);
     }
     if (!gCanvas) {
         gCanvas = IOMallocAligned(vm_size_t(bytes), 16384);
@@ -489,12 +684,16 @@ bool turnCopy(volatile void *panel, uint64_t panelBytes, uint64_t panelStride, c
     struct Handled {~Handled() { gAhead = {}; }} handled;   // whatever comes of it, the next picture is another one
     gpuIsDone();
     if (!stale) gpuDrop(), gAhead = {};     // drawn by the processors first: the GPU cannot have this one
+    void *const lasts = gAhead.stride == pictureStride && gAhead.width == width && gAhead.height == height ? gAhead.memory : nullptr;
     if (baldur_turn::valid(job, pictureBytes, panelBytes) && stale && (gByGpu.pending || ((gpuMode() & 3) == 1 && gpuStart()))) {
         if (gpuFinish(job)) {
+            drawKeys(job, gByGpu.view);
             baldur_scan_end(true);
+            handed(job, gByGpu.view, lasts, gAhead.offset);
             tell();
             return true;
         }
+        gLift.buffers.forget(gByGpu.panel);
         baldur_scan_end(false);
     }
     void *spare = baldur_scan_begin();
@@ -523,8 +722,12 @@ bool turnCopy(volatile void *panel, uint64_t panelBytes, uint64_t panelStride, c
     const uint64_t start = mach_absolute_time();
     uint32_t buffer = baldur_turn::Buffers::kCount;
     bool fresh = false;
-    uint64_t *known = spare && !job.large && comparing() ? signatures(job, buffer, fresh) : nullptr;
-    share(job, nullptr, stale, baldur_turn::bands(job), known);
+    const baldur_lift::View v = liftFor(width, height);
+    const baldur_turn::Job upper = baldur_lift::pictureJob(job, v);
+    if (v.keys) gTiles.forget(job.panel);
+    uint64_t *known = spare && !job.large && !v.keys && comparing() ? signatures(job, buffer, fresh) : nullptr;
+    share(upper, nullptr, stale, baldur_turn::bands(upper), known);
+    drawKeys(job, v);
     if (known) {
         const uint32_t written = __atomic_load_n(&gWritten, __ATOMIC_RELAXED), tiles = baldur_turn::tileCount(job);
         gCount.compared += tiles;
@@ -534,6 +737,7 @@ bool turnCopy(volatile void *panel, uint64_t panelBytes, uint64_t panelStride, c
     }
     gCount.cpu.add(microseconds(start, mach_absolute_time()));
     baldur_scan_end(true);
+    handed(job, v, lasts, gAhead.offset);
     if (&baldur_lab_film) baldur_lab_film(picture, pictureStride, width, height);
     tell();
     return true;
@@ -635,5 +839,90 @@ extern "C" void baldur_panel_turn_forget(void)
     if (!gFrame) return;
     IOLockLock(gFrame);
     gTiles.forget();
+    gLift.buffers.forget();
+    lastForget();                           // what is shown is not the last picture any more
     IOLockUnlock(gFrame);
+}
+
+// ---- the keyboard's side: PanelLiftNode.cpp ----
+
+// How the fingers are to be taken, as baldur_lift::Zone; 0: nothing is lifted. For BaldurTouch.cpp, at any time.
+extern "C" uint32_t baldur_panel_lift_zone(void)
+{
+    const uint32_t z = __atomic_load_n(&gZone, __ATOMIC_ACQUIRE);
+    return z && !baldur_panel_desktop() && !baldur_panel_large() ? z : 0;
+}
+
+// True: from now on baldur_panel_lift may be called. False: there is nothing to lift yet.
+extern "C" bool baldur_panel_lift_begin(void)
+{
+    static bool running;
+    if (!gFrame) return false;
+    IOLockLock(gFrame);
+    thread_t thread = nullptr;
+    if (!running && gWidth && kernel_thread_start(glide, nullptr, &thread) == KERN_SUCCESS) {
+        thread_deallocate(thread);
+        running = true;
+    }
+    if (running && !gLift.used) {
+        gLift.buffers.forget();
+        gLift.motion = {}, gLift.shown = {0, 0}, gLift.stuck = gLift.counting = false;
+        gLift.used = true;
+    }
+    IOLockUnlock(gFrame);
+    return running;
+}
+
+// The keyboard has gone, whatever the reason: at once as if it had never been there. No one looks at the layer after this.
+extern "C" void baldur_panel_lift_end(void)
+{
+    if (!gFrame) return;
+    IOLockLock(gFrame);
+    if (gLift.used) {
+        gLift.layer = nullptr, gLift.rows = 0;
+        gLift.motion = {}, gLift.counting = false;
+        if (gLift.shown != baldur_lift::View{0, 0}) (void)again({0, 0});      // without: macOS's next picture
+        gLift.shown = {0, 0};
+        tellZone();
+        gLift.used = false;
+        unseen();
+        lastForget();
+    }
+    IOLockUnlock(gFrame);
+}
+
+// One change: the keyboard's picture, how much of it is to be seen and how far macOS's goes up. layer: all rows, 4 bytes a pixel, without gaps; the
+// one before is not looked at any more when this returns. first, rows: what is different in it. keys == 0: the keyboard goes, layer is ignored.
+// width, height: of macOS's picture as the keyboard believes. The numbers have been looked at (baldur_lift::good).
+extern "C" bool baldur_panel_lift(const uint8_t *layer, uint32_t width, uint32_t height, uint32_t keys, uint32_t first, uint32_t rows, uint32_t shift, bool jump)
+{
+    if (!gFrame) return false;
+    IOLockLock(gFrame);
+    const bool good = gLift.used && width == gWidth && height == gHeight && gPanelStride && (!keys || (!baldur_panel_desktop() && !baldur_panel_large()));
+    if (good) {
+        if (keys) {
+            const bool same = gLift.layer && gLift.rows == keys && gLift.width == width && gLift.height == height;
+            gLift.layer = layer, gLift.width = width, gLift.height = height, gLift.rows = keys;
+            if (same) gLift.bands.mark(first, rows);
+            else gLift.bands.all();
+        }
+        const baldur_lift::View to = {keys, shift};
+        if (gLift.layer && to != gLift.motion.to) {
+            const uint64_t now = nowNs();
+            gLift.motion.start(to, now, gLift.rows, jump || (baldur_screen_lit && !baldur_screen_lit()));
+            gLift.stuck = false;
+            gLift.counting = gLift.motion.moving;
+            gLift.pictures = 0, gLift.longest = 0, gLift.began = gLift.before = now;
+        }
+        if (keys && gLift.shown == to) {                            // else what draws the next step takes it along
+            // A key that is held down: into the buffer that is being shown. A new one for every touch would cost the processors a whole picture.
+            auto *shown = static_cast<uint8_t *>(const_cast<void *>(const_cast<const void *>(baldur_scan_picture())));
+            const baldur_turn::Job all = {nullptr, 0, shown, gPanelStride, width, height, baldur_panel_turn(), false};
+            if (shown && gPanelBytes / gPanelStride == width) drawKeys(all, gLift.shown);
+        }
+        tellZone();
+        IOLockWakeup(gFrame, &gLift, true);
+    }
+    IOLockUnlock(gFrame);
+    return good;
 }

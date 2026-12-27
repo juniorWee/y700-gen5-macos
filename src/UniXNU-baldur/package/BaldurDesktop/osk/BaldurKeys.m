@@ -8,6 +8,7 @@
 #import <QuartzCore/QuartzCore.h>
 #include <IOKit/IOKitLib.h>
 #include "BaldurKeyBoard.h"
+#include "BaldurLift.h"
 
 enum { kMouse = OskSlots, kMostCells = 400 };           // the contact after the ten fingers; candidates shown at most
 static const double kLongSide = 189.4 / 25.4 * 163;     // the display's long side in iPad points: 189.4 mm
@@ -46,12 +47,26 @@ static CGPoint gField;                  // what must stay visible
 static bool gHasField, gTop;
 static Scroll gScroll[Scrolls];
 static NSTimer *gCoast;
+// How the keyboard is on the screen: in its window, or as a layer that the display driver puts below macOS's picture.
+typedef enum { NotShown, InWindow, InLayer } Way;
+static Way gWay;
+static bool gWaits;                     // the other way has still to go before this one comes
+static int gWish = -1;                  // the user's choice: 1 the layer, 0 the window, -1 none yet
+static struct BaldurLiftReady gGlass;   // width 0: no layer is possible
+static struct { CGContextRef context; uint8_t *pixels; uint32_t width, rows; double scale; CGColorSpaceRef space; bool blank; } gCanvas;
+static uint32_t gGiven, gShift, gShifted;       // rows of the keyboard that the driver has; how far up the picture has to be, and is
+static NSRect gSoiled[8];               // what has to be drawn again, in the view's points
+static int gSoils;
+static bool gFlushes, gDragged, gFollowSoon;
+static unsigned gPlaces;                // counts each time that the keyboard may have come to another place
+static void (^gTyped)(void);
 static OskRect gCell[kMostCells];
 static double gStripX[kMostCells + 1];
 static struct { Role role; int scroll; double x, y, lastX, lastY; CFAbsoluteTime last; bool moved; unsigned version; OskHandle handle; NSRect frame; double scale; NSTimer *timer; } gContact[OskFingers];
 
 static void typed(void *context, int finger, int key, OskEvent event);
 static void contact(int f, CGPoint p, bool down, bool taken);
+static void soil(NSRect r);
 static OskHand gHand = {.handler = typed};
 
 // What reaches outside this file; the tests put their own in.
@@ -88,10 +103,14 @@ static struct {
     void (*click)(int kind);        // NULL in the tests
     bool (*locked)(void);           // on the lock screen: English, floating between the clock and the password, and typed by another way
     bool (*key)(uint16_t code, unsigned mods);
-} gSystem = {postEvent, order, asciiLayout, secureInput, screenArea, click, baldurLocked, baldurLockKey};
+    bool (*glass)(struct BaldurLiftReady *);                            // NULL: no layer
+    bool (*give)(struct BaldurLiftMessage, const void *rows);
+    void (*down)(void);
+} gSystem = {postEvent, order, asciiLayout, secureInput, screenArea, click, baldurLocked, baldurLockKey, NULL, baldurLiftGive, baldurLiftDown};
 static void feel(int kind) { if (gSystem.click) gSystem.click(kind); }
 static bool dockedAtTop(void) { return NSMinY(gPanel.frame) > NSMidY(gSystem.screen(true)); }
 static double fromTop(double y) { return NSMaxY(gSystem.screen(true)) - y; }
+static double layerScale(void) { return gGlass.width / gSystem.screen(true).size.width; }     // rows of the display per point
 
 // ---------------------------------------------------------------- sending
 
@@ -246,6 +265,7 @@ static NSString *symbolOf(const OskKey *k) {
         case OskCopy: return @"doc.on.doc";
         case OskPaste: return @"doc.on.clipboard";
         case OskFloat: return gMode.floating ? @"pip.exit" : @"pip.enter";
+        case OskLift: return @"dock.arrow.up.rectangle";
         case OskLayout: return gMode.nine ? @"keyboard" : @"square.grid.3x3";
         case OskMore: return gExpanded ? @"chevron.up" : @"chevron.down";
         case OskArrow: return @[@"arrow.left", @"arrow.right", @"arrow.down", @"arrow.up"][k->code - 0x7b];
@@ -263,7 +283,7 @@ static void drawKey(int i) {
     const NSRect r = rect(k->r);
     const double x = NSMidX(r), y = NSMidY(r), h = NSHeight(r);
     const OskSticky *s = k->kind == OskModifier ? &gMods[k->code] : NULL;
-    const bool lit = k->bar && s && s->on;
+    const bool lit = k->bar && (s ? s->on : k->kind == OskLift && gWay == InLayer);
     const bool idle = !gMode.composing && (k->kind == OskSplit || k->kind == OskChoose || k->kind == OskRetype);
     if (lit) fill(r, 10, shade(0x007aff, 0x0a84ff));
     else if (!k->bar) fill(r, 11, shade(0xffffff, 0x444444));
@@ -384,8 +404,9 @@ static void drawMenu(void) {
     [NSGraphicsContext saveGraphicsState];
     NSShadow *shadow = [NSShadow new];
     shadow.shadowColor = [NSColor colorWithWhite:0 alpha:gNight ? 0.6 : 0.25];
-    shadow.shadowBlurRadius = 24 * gUnit;
-    shadow.shadowOffset = NSMakeSize(0, -4 * gUnit);
+    const double pixels = gWay == InLayer ? layerScale() : 1;       // a shadow does not follow the scale of a picture in memory
+    shadow.shadowBlurRadius = 24 * gUnit * pixels;
+    shadow.shadowOffset = NSMakeSize(0, -4 * gUnit * pixels);
     [shadow set];
     fill(rect(m), 16, shade(0xfafafc, 0x333335));
     [NSGraphicsContext restoreGraphicsState];
@@ -419,6 +440,8 @@ static void drawHandles(void) {
 - (BOOL)isOpaque { return NO; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 - (void)viewDidChangeEffectiveAppearance { self.needsDisplay = YES; }
+- (void)setNeedsDisplay:(BOOL)needs { if (gWay != InLayer) [super setNeedsDisplay:needs]; else if (needs) soil(self.bounds); }
+- (void)setNeedsDisplayInRect:(NSRect)r { if (gWay != InLayer) [super setNeedsDisplayInRect:r]; else soil(r); }
 - (void)drawRect:(NSRect)dirty {
     gNight = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqualToString:NSAppearanceNameDarkAqua];
     [NSGraphicsContext saveGraphicsState];
@@ -432,6 +455,7 @@ static void drawHandles(void) {
     // Docked, only the corners at the inner edge are round.
     NSRect all = NSMakeRect(0, 0, gBoard.width, gBoard.height);
     if (!gBoard.block) all = NSMakeRect(0, dockedAtTop() ? -40 : 0, gBoard.width, gBoard.height + 40);
+    if (gWay == InLayer) all = NSInsetRect(all, 0, -40);        // there is nothing behind its corners
     fill(all, 20, board());
     drawHandles();
     for (int i = 0; i < gBoard.count; ++i)
@@ -449,7 +473,7 @@ static void drawHandles(void) {
     p.y = fromTop(p.y);
     static unsigned clicks;
     static bool down;
-    if (phase == 1 && down) contact(kMouse, p, true, false);
+    if (phase == 1 && down && gContact[kMouse].role != RoleNone) contact(kMouse, p, true, false);
     if (phase == 2) {
         if (down) contact(kMouse, p, false, false);
         down = false;
@@ -508,10 +532,89 @@ static void darken(int key, bool on) {
     } else gShadeKey[slot] = -1;
     v.hidden = !on;
     [CATransaction commit];
+    if (gWay == InLayer) soil(v.frame);
 }
 static void lighten(void) { for (int i = 0; i < (int)(sizeof gShade / sizeof *gShade); ++i) if (gShadeKey[i] >= 0) darken(gShadeKey[i], false); }
 static void show(int key) { if (key < gBoard.count) showRect(gBoard.key[key].r); }
 static void showBar(void) { showRect((OskRect){0, 0, gBoard.width, OskBar}); }
+
+// ---------------------------------------------------------------- the layer (BaldurLift.h)
+
+static bool canvas(uint32_t rows) {         // memory for the keyboard's picture, in the display's own colours: nobody converts them afterwards
+    CGColorSpaceRef space = CGDisplayCopyColorSpace(CGMainDisplayID());
+    if (!space) space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (gCanvas.context && gCanvas.width == gGlass.width && gCanvas.rows == rows && gCanvas.scale == layerScale() && CFEqual(space, gCanvas.space)) return CGColorSpaceRelease(space), true;
+    if (gCanvas.context) CGContextRelease(gCanvas.context);
+    if (gCanvas.space) CGColorSpaceRelease(gCanvas.space);
+    free(gCanvas.pixels);
+    gCanvas = (__typeof__(gCanvas)){.pixels = calloc(rows, gGlass.width * 4ul), .width = gGlass.width, .rows = rows, .scale = layerScale(), .space = space, .blank = true};
+    if (gCanvas.pixels) gCanvas.context = CGBitmapContextCreate(gCanvas.pixels, gGlass.width, rows, 8, gGlass.width * 4ul, space, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    if (!gCanvas.context) return false;
+    CGContextTranslateCTM(gCanvas.context, 0, rows);
+    CGContextScaleCTM(gCanvas.context, layerScale(), -layerScale());
+    return true;
+}
+static void paint(NSRect r) {               // what AppKit does for a window: the view, then the sheets over the pressed keys
+    NSGraphicsContext *before = NSGraphicsContext.currentContext;
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:gCanvas.context flipped:YES];
+    [gView drawRect:r];
+    for (int i = 0; i < (int)(sizeof gShade / sizeof *gShade); ++i) {
+        NSView *v = gShade[i];
+        if (v.hidden || !NSIntersectsRect(v.frame, r)) continue;
+        [NSGraphicsContext saveGraphicsState];
+        [NSBezierPath clipRect:r];
+        fill(v.frame, v.layer.cornerRadius, [NSColor colorWithCGColor:v.layer.backgroundColor]);
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    NSGraphicsContext.currentContext = before;
+}
+static bool give(uint32_t first, uint32_t rows) {
+    const struct BaldurLiftMessage m = {.width = gGlass.width, .height = gGlass.height, .keys = gCanvas.rows, .first = first, .rows = rows, .shift = gShift,
+                                        .flags = gDragged ? kBaldurLiftJump : 0};
+    return gSystem.give(m, gCanvas.pixels + first * (size_t)gGlass.width * 4);
+}
+static bool layerNow(void) {                // everything that has changed, to the display driver
+    gFlushes = false;
+    if (gWay != InLayer || gWaits) return true;
+    const NSRect all = gView.bounds;
+    const uint32_t rows = (uint32_t)lround(all.size.height * layerScale());
+    if (!rows || rows % kBaldurLiftStep || !canvas(rows)) return false;
+    uint64_t bands = 0;
+    if (gGiven && gGiven != rows) gShift = gShift >= gGiven || gShift > rows ? rows : gShift;       // the picture stays on the keyboard's edge if it is there
+    if (gGiven != rows || gCanvas.blank) gSoiled[0] = all, gSoils = 1;
+    gCanvas.blank = false;
+    for (int i = 0; i < gSoils; ++i) {
+        const NSRect r = NSIntersectionRect(gSoiled[i], all);
+        if (NSIsEmptyRect(r)) continue;
+        paint(r);
+        bands |= osk_lift_bands(NSMinY(r), NSMaxY(r), layerScale(), rows);
+    }
+    gSoils = 0;
+    if (!bands && gShift != gShifted && !give(0, 0)) return false;
+    for (uint32_t first, count; osk_lift_run(&bands, &first, &count);) if (!give(first, count)) return false;
+    gGiven = rows, gShifted = gShift;
+    return true;
+}
+static void windowInstead(void);
+static void flushLayer(void) { if (!layerNow()) windowInstead(); }
+static void soil(NSRect r) {
+    r = NSIntegralRect(r);                  // whole pixels, or the edges of what is drawn again would show
+    for (int i = 0; i < gSoils; ++i) if (NSContainsRect(gSoiled[i], r)) return;
+    if (gSoils < (int)(sizeof gSoiled / sizeof *gSoiled)) gSoiled[gSoils++] = r;
+    else gSoiled[0] = NSUnionRect(gSoiled[0], r);
+    if (gFlushes) return;
+    gFlushes = true;                        // once for all that this turn of the run loop changes
+    dispatch_async(dispatch_get_main_queue(), ^{ if (gFlushes) flushLayer(); });
+}
+static bool possible(void) {                // whether there is a choice at all: the key is there
+    struct BaldurLiftReady now = {0};
+    if (!gSystem.glass || !gSystem.glass(&now)) now.width = 0;
+    const NSSize all = gSystem.screen(true).size;
+    if (now.width && fabs(all.height * now.width - all.width * now.height) > all.width) now.width = 0;      // another shape than the display's
+    gGlass = now;
+    return now.width != 0;
+}
+static bool wishes(void) { return gWish < 0 ? gGlass.standard : gWish; }
 
 // ---------------------------------------------------------------- mode and place
 
@@ -531,6 +634,14 @@ static void letGo(int from, bool modifiers) {       // the fingers on the keys f
         gContact[f].role = RoleIgnored;
     }
 }
+static void handsOff(void) {        // the fingers that are down now do nothing until they land again
+    letGo(0, true);
+    for (int f = 0; f < OskFingers; ++f) {
+        stopTimer(f);
+        gContact[f].role = RoleNone;
+    }
+    gCursor = gDragged = false;
+}
 static int sizeNow(void) { return gMode.nine ? Nine : gMode.floating ? Floating : Docked; }
 static NSSize measure(void) {        // the keys at the size the user gave them, and what that makes the panel
     const NSRect all = gSystem.screen(true);
@@ -541,6 +652,7 @@ static NSSize measure(void) {        // the keys at the size the user gave them,
     gUnit = plain * scale;
     osk_layout(&gBoard, gMode, all.size.width / gUnit);
     lighten();
+    if (gWay == InLayer) return NSMakeSize(all.size.width, osk_lift_rows(gBoard.height * gUnit, layerScale(), gGlass.most) / layerScale());
     return NSMakeSize(ceil(gBoard.width * gUnit), ceil(gBoard.height * gUnit));
 }
 static NSRect roomFor(NSSize size) {        // where the lower left corner of a block of this size may be
@@ -578,7 +690,7 @@ static void place(void) {
         if (gSystem.locked()) r.origin = NSMakePoint(middle, fmin(NSMinY(all) + fmax(225, 0.26 * all.size.height), high));
     } else if (gTop) r.origin.y = NSMaxY(room) - size.height;
     gPanel.hasShadow = gBoard.block;
-    [gPanel setFrame:NSIntegralRect(r) display:NO];
+    [gPanel setFrame:gWay == InLayer ? r : NSIntegralRect(r) display:NO];
     gView.needsDisplay = YES;
 }
 static double candidateWidth(NSString *s) {         // Chinese characters are all as wide as the font is tall: no need to measure hundreds
@@ -610,10 +722,68 @@ static void arrange(void) {                         // where the candidates are
     gScroll[List] = (Scroll){0};
     if (list) gScroll[List].area = list->r, gScroll[List].most = fmax(listItems().count * kCellHeight - list->r.h, 0);
 }
+static void slideIn(void) {        // the keys already work where they will be
+    CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+    slide.fromValue = @((dockedAtTop() ? 1 : -1) * gPanel.frame.size.height);
+    slide.toValue = @0;
+    slide.duration = 0.2;
+    slide.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.9 :0.3 :1];
+    [gView.layer addAnimation:slide forKey:@"slide"];
+}
+static void arrive(void) {
+    gWaits = false;
+    if (gWay == InLayer) { flushLayer(); return; }
+    gSystem.order(true);
+    slideIn();
+}
+static void windowInstead(void) {           // the display driver does not take it: a keyboard has to be there all the same
+    gSystem.down();
+    handsOff();
+    gWay = InWindow;
+    gGlass.width = 0;
+    gMode.lifts = false;
+    place();
+    arrange();
+    ++gPlaces;
+    gLog("keyboard: in a window after all");
+    arrive();
+    if (gChanged) gChanged();               // the window with the text has to make room now
+}
+static void upBy(double top, double bottom) {       // how far the picture has to be up for this; from the top of the desktop
+    const double scale = layerScale(), keys = gPanel.frame.size.height;
+    gShift = osk_lift_shift(osk_lift_points(top, bottom, gSystem.screen(true).size.height, keys, gGiven ? gShift / scale : -1), scale, (uint32_t)lround(keys * scale));
+}
+// Window or layer, after anything this depends on. The one that was there goes first: a layer with the driver's animation, a window with macOS's next picture.
+static void carry(void) {
+    static unsigned turns;
+    const bool lift = gShown && !gMode.nine && !gMode.floating && gGlass.width && !gSystem.locked() && wishes() &&
+        osk_height(false) * fmin(fmax(gScale[Docked], kSize[Docked].least), kSize[Docked].most) * gSystem.screen(true).size.width / kLongSide * layerScale() <= gGlass.most;
+    const Way was = gWay, to = !gShown ? NotShown : lift ? InLayer : InWindow;
+    const bool waited = gWaits;
+    ++gPlaces;
+    if (to != was && !waited && was == InWindow) gSystem.order(false);
+    if (to != was && !waited && was == InLayer) gSystem.down();
+    gWay = to;
+    if (to != was) handsOff(), gGiven = 0, gSoils = 0;     // they come another way now
+    if (to == InLayer) gTop = false;
+    place();
+    arrange();
+    if (to == InLayer && to != was) {
+        gShift = osk_lift_shift(gPanel.frame.size.height, layerScale(), gGlass.most);
+        if (gHasField) upBy(gField.y - 10, gField.y + 10);
+    }
+    const unsigned turn = ++turns;
+    if (to == NotShown) gWaits = false;
+    if (to == NotShown || (to == was && !waited)) return;
+    gWaits = true;
+    if (was == NotShown) arrive();
+    else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (was == InLayer || waited ? 220 : 60) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (turn == turns) arrive(); });
+}
 static void refresh(void) {         // after anything the mode depends on
     OskMode m = {.chinese = gChinese && gPinyin.usable && !gSecret, .page = gMode.page, .composing = gReading != nil};
     m.nine = m.chinese && gNine;
     m.floating = (gFloating || gSystem.locked()) && !m.nine;
+    m.lifts = gGlass.width && !m.nine && !m.floating;
     if (!m.chinese) m.composing = false;
     if (!m.composing) gExpanded = false;
     const bool resize = m.nine != gMode.nine || m.floating != gMode.floating;
@@ -622,7 +792,7 @@ static void refresh(void) {         // after anything the mode depends on
     else if (m.composing != gMode.composing) letGo(gBoard.keys, true);
     if (resize) gMenu = false;
     gMode = m;
-    if (resize) place();
+    if (resize) carry();
     else osk_layout(&gBoard, gMode, gBoard.width);
     arrange();
     gView.needsDisplay = YES;
@@ -660,6 +830,14 @@ static void checkSecret(void) {     // a password: English, no candidates, nothi
 
 // ---------------------------------------------------------------- keys
 
+static void followText(bool anywhere) {     // what is typed may leave the part of the picture that can be seen; anywhere: not only by growing downwards
+    if (gWay != InLayer || gFollowSoon || !gTyped || (gShift >= gGiven && !anywhere)) return;
+    gFollowSoon = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        gFollowSoon = false;
+        if (gWay == InLayer) gTyped();
+    });
+}
 static void strike(int f, int key, bool again) {       // the ones that act at once and repeat
     const OskKey k = gBoard.key[key];
     const unsigned mods = osk_mods(gMods);
@@ -667,6 +845,7 @@ static void strike(int f, int key, bool again) {       // the ones that act at o
     if (k.kind == OskDelete && gMode.chinese && !(mods & ~(1u << OskShift))) [gPinyin edit:again ? BaldurEraseAgain : BaldurErase otherwise:send];
     else emit(send);
     osk_mods_spent(gMods, modifierChanged, NULL);
+    followText(k.kind == OskArrow);
     static int repeats[OskFingers];
     repeats[f] = again ? repeats[f] + 1 : 0;
     after(f, !again ? 0.4 : repeats[f] < 12 ? 0.09 : 0.045, ^{ strike(f, key, true); });
@@ -738,6 +917,7 @@ static void typed(void *context, int f, int key, OskEvent event) {
         show(key);
         return;
     }
+    followText(false);
     if (event == OskTypedFlick) {
         character(@(k.flick), false);
         return;
@@ -772,6 +952,7 @@ static void typed(void *context, int f, int key, OskEvent event) {
             gLog("keyboard: %s, %.0f x %.0f", gFloating ? "floating" : "docked", gPanel.frame.size.width, gPanel.frame.size.height);
             if (gChanged) gChanged();
             break;
+        case OskLift: baldurKeysLift(gWay != InLayer); break;
         case OskLayout: if (gPinyin.usable && !gSecret) language(true, !gMode.nine); break;
         case OskDismiss: baldurKeysHide(); if (gClosed) gClosed(); break;
         case OskChoose: [gPinyin edit:BaldurCycle otherwise:nil]; break;
@@ -836,7 +1017,6 @@ static int scrollAt(double x, double y) {
 }
 
 static void landed(int f, double x, double y, CGPoint p) {
-    checkSecret();
     __typeof__(&gContact[0]) c = &gContact[f];
     *c = (__typeof__(gContact[0])){.role = RoleKey, .x = x, .y = y, .lastX = x, .lastY = y, .last = CFAbsoluteTimeGetCurrent(), .timer = nil};
     if (gMenu) {
@@ -888,6 +1068,7 @@ static void moved(int f, double x, double y, CGPoint p) {
             for (; c->lastX - x >= 11; c->lastX -= 11) sendKey(0x7b, osk_mods(gMods));
             for (; y - c->lastY >= 26; c->lastY += 26) sendKey(0x7d, osk_mods(gMods));
             for (; c->lastY - y >= 26; c->lastY -= 26) sendKey(0x7e, osk_mods(gMods));
+            followText(true);
             break;
         case RoleScroll: {
             Scroll *s = &gScroll[c->scroll];
@@ -920,7 +1101,8 @@ static void moved(int f, double x, double y, CGPoint p) {
             }
             to.origin.x = fmax(fmin(to.origin.x, NSMaxX(room) - to.size.width), NSMinX(room));
             to.origin.y = fmax(fmin(to.origin.y, NSMaxY(room) - to.size.height), NSMinY(room));
-            [gPanel setFrame:NSIntegralRect(to) display:NO];
+            [gPanel setFrame:gWay == InLayer ? to : NSIntegralRect(to) display:NO];
+            gDragged = gWay == InLayer;
             break;
         }
         case RoleMenu: {
@@ -950,6 +1132,7 @@ static void lifted(int f, double x, double y, bool taken) {
             else coast();
             break;
         case RoleGrip: {
+            if (gDragged) flushLayer(), gDragged = false;
             static CFAbsoluteTime tapped;
             const CFAbsoluteTime time = CFAbsoluteTimeGetCurrent();
             const int n = sizeNow();
@@ -980,42 +1163,51 @@ static void lifted(int f, double x, double y, bool taken) {
 }
 
 static void contact(int f, CGPoint p, bool down, bool taken) {
-    const NSRect frame = gPanel.frame;
-    const double x = (p.x - NSMinX(frame)) / gUnit, y = (p.y - fromTop(NSMaxY(frame))) / gUnit;
     const bool was = gContact[f].role != RoleNone;
     if (!gShown) return;
+    if (down && !was && NSPointInRect(NSMakePoint(p.x, fromTop(p.y)), NSInsetRect(gPanel.frame, -1, -1))) {      // what comes first may change the keyboard under this finger
+        const unsigned places = gPlaces;
+        checkSecret();
+        osk_flush(&gHand);
+        if (places != gPlaces || !gShown) return;       // it does nothing until it lands again
+    }
+    const NSRect frame = gPanel.frame;
+    const double x = (p.x - NSMinX(frame)) / gUnit, y = (p.y - fromTop(NSMaxY(frame))) / gUnit;
     if (down && !was) {
         if (x >= 0 && y >= 0 && x < gBoard.width && y < gBoard.height) landed(f, x, y, p);
     } else if (down) moved(f, x, y, p);
     else if (was) lifted(f, x, y, taken);
 }
-void baldurKeysTouches(const CGPoint at[OskSlots], const OskContact now[OskSlots]) {
-    static bool was[OskSlots];
+// The fingers come from macOS's touch screen, or, those on the layer, from the display driver. Only one of the two moves keys, but which fingers are
+// down is kept for both: the keyboard may change over at any time.
+static void touches(Way from, const CGPoint at[OskSlots], const OskContact now[OskSlots]) {
+    static struct { bool was; CGPoint last; } seen[2][OskSlots];
+    __typeof__(&seen[0][0]) old = seen[from == InLayer];
     bool landed = false;
     for (int s = 0; s < OskSlots; ++s) {
-        const bool down = now[s].down;
+        const bool down = now[s].down, counts = gShown && !gWaits && gWay == from;
         if (down) gFingerSeen = CFAbsoluteTimeGetCurrent();
         // A finger that came down elsewhere and slides over the keyboard types nothing. A lifted slot has no place any more: the last one counts.
-        static CGPoint last[OskSlots];
-        if (down) last[s] = at[s];
-        if (gShown && (down ? !was[s] || gContact[s].role != RoleNone : gContact[s].role != RoleNone)) contact(s, last[s], down, now[s].taken);
-        landed = landed || (down && !was[s]);
-        was[s] = down;
+        if (down) old[s].last = at[s];
+        if (counts && (down ? !old[s].was || gContact[s].role != RoleNone : gContact[s].role != RoleNone)) contact(s, old[s].last, down, now[s].taken);
+        landed = landed || (down && !old[s].was);
+        old[s].was = down;
     }
-    if (landed && gShown) [CATransaction flush];     // the pressed key first, whatever else has to be drawn after it
+    if (!landed || !gShown || gWay != from) return;
+    if (gWay == InLayer) flushLayer();
+    else [CATransaction flush];     // the pressed key first, whatever else has to be drawn after it
 }
+void baldurKeysTouches(const CGPoint at[OskSlots], const OskContact now[OskSlots]) { touches(InWindow, at, now); }
+void baldurKeysGlass(const CGPoint at[OskSlots], const OskContact now[OskSlots]) { touches(InLayer, at, now); }
 
 // ---------------------------------------------------------------- the panel
 
 bool baldurKeysShown(void) { return __atomic_load_n(&gShown, __ATOMIC_RELAXED); }
-bool baldurKeysAt(CGPoint p) { return gShown && NSPointInRect(NSMakePoint(p.x, fromTop(p.y)), gPanel.frame); }
+bool baldurKeysLifted(void) { return gWay == InLayer; }
+bool baldurKeysAt(CGPoint p) { return gShown && gWay != InLayer && NSPointInRect(NSMakePoint(p.x, fromTop(p.y)), gPanel.frame); }
 
 static void release(void) {         // no key, no modifier and no list stays as it was
-    letGo(0, true);
-    for (int f = 0; f < OskFingers; ++f) {
-        stopTimer(f);
-        gContact[f].role = RoleNone;        // one that is still down does nothing until it lands again (baldurKeysTouches)
-    }
+    handsOff();
     for (int m = 0; m < OskMods; ++m) {
         gMods[m].fingers = 0;
         osk_mod_off(gMods, m, modifierChanged, NULL);
@@ -1076,8 +1268,17 @@ static void startPinyin(void) {
     }];
 }
 
+static void (*gFingers)(const uint8_t *, long);
+void baldurKeysPrepareLift(void (*fingers)(const uint8_t *, long), void (^typed)(void)) {
+    gFingers = fingers;
+    gTyped = [typed copy];
+}
 void baldurKeysPrepare(void (*log)(const char *, ...), void (^closed)(void), void (^changed)(void)) {
     gLog = log;
+    if (gFingers) {
+        baldurLiftPrepare(log, gFingers);
+        gSystem.glass = baldurLiftReady;
+    }
     gClosed = [closed copy];
     gChanged = [changed copy];
     gStore = [[NSUserDefaults alloc] initWithSuiteName:@"org.baldur.osk"];
@@ -1089,23 +1290,25 @@ void baldurKeysPrepare(void (*log)(const char *, ...), void (^closed)(void), voi
         const double kept = [gStore doubleForKey:kSize[n].kept];
         gScale[n] = kept > 0 ? kept : kSize[n].usual;
     }
+    if ([gStore objectForKey:@"Lift"]) gWish = [gStore boolForKey:@"Lift"];
+    if (possible() && wishes()) (void)baldurLiftOpen();
+    gLog("keyboard: %s", !gGlass.width ? "the picture cannot be lifted" : wishes() ? "lifts the picture" : "the window makes room");
     makePanel();
     startPinyin();
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
         (void)n;
         release();
         gHasField = gTop = false;
-        place();
-        arrange();
+        possible();
+        refresh();
+        carry();
     }];
-}
-static void slideIn(void) {        // the keys already work where they will be
-    CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
-    slide.fromValue = @((dockedAtTop() ? 1 : -1) * gPanel.frame.size.height);
-    slide.toValue = @0;
-    slide.duration = 0.2;
-    slide.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.9 :0.3 :1];
-    [gView.layer addAnimation:slide forKey:@"slide"];
+    // Another user's desktop comes to the screen, and that one's keyboard to the display driver.
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceSessionDidResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        (void)n;
+        if (gShown) { baldurKeysHide(); if (gClosed) gClosed(); }
+        baldurLiftClose();
+    }];
 }
 void baldurKeysShow(CGPoint finger, bool hasFinger) {
     if (gShown) return;
@@ -1114,13 +1317,49 @@ void baldurKeysShow(CGPoint finger, bool hasFinger) {
     gTop = false;
     gSecret = gSystem.secret();
     gMode.page = OskLetters;
+    possible();
     refresh();
-    place();
-    arrange();
     if (gPinyin.usable) gSystem.ascii(true);
     __atomic_store_n(&gShown, true, __ATOMIC_RELAXED);
-    gSystem.order(true);
-    slideIn();
+    carry();
+}
+void baldurKeysLift(bool lift) {
+    if (gWish == lift) return;
+    const bool before = wishes();
+    gWish = lift;
+    [gStore setBool:lift forKey:@"Lift"];
+    if (lift == before) return;
+    release();
+    gHasField = gTop = false;
+    possible();
+    refresh();
+    carry();
+    gLog("keyboard: %s", !gGlass.width ? "the picture cannot be lifted" : lift ? "lifts the picture" : "the window makes room");
+    if (gChanged) gChanged();
+}
+void baldurKeysKeep(CGRect mark) {
+    if (gWay != InLayer) return;
+    upBy(CGRectGetMinY(mark), CGRectGetMaxY(mark));
+    flushLayer();
+}
+bool baldurKeysWhere(const char *key, CGPoint *middle) {       // in a program of its own: the letters are at the same place whatever is chosen
+    static const struct { const char *name; uint8_t kind; } other[] = {{"space", OskSpace}, {"return", OskReturn}, {"delete", OskDelete}, {"lift", OskLift}, {"hide", OskDismiss}};
+    const double kept = [[[NSUserDefaults alloc] initWithSuiteName:@"org.baldur.osk"] doubleForKey:kSize[Docked].kept];
+    if (kept > 0) gScale[Docked] = kept;
+    if (!gSystem.glass) gSystem.glass = baldurLiftReady;
+    if (!possible()) return false;
+    gMode = (OskMode){.lifts = true};
+    gWay = InLayer;
+    const NSSize size = measure();
+    for (int i = 0; i < gBoard.count; ++i) {
+        const OskKey *k = &gBoard.key[i];
+        bool this = k->kind == OskText && !strcmp(k->label, key);
+        for (int n = 0; n < (int)(sizeof other / sizeof *other); ++n) this = this || (k->kind == other[n].kind && !strcmp(other[n].name, key));
+        if (!this) continue;
+        *middle = CGPointMake((k->r.x + k->r.w / 2) * gUnit * layerScale(), gGlass.height + ((k->r.y + k->r.h / 2) * gUnit - size.height) * layerScale());
+        return true;
+    }
+    return false;
 }
 bool baldurKeysWide(void) { return !gBoard.block; }
 CGRect baldurKeysFrame(double *top) {
@@ -1129,7 +1368,7 @@ CGRect baldurKeysFrame(double *top) {
     return CGRectMake(NSMinX(r), fromTop(NSMaxY(r)), r.size.width, r.size.height);
 }
 void baldurKeysToTop(void) {
-    if (!gShown || gBoard.block || gTop) return;
+    if (!gShown || gBoard.block || gTop || gWay == InLayer) return;
     release();
     gTop = true;
     place();
@@ -1143,6 +1382,6 @@ void baldurKeysHide(void) {
     [gPinyin forget];
     gReading = nil;
     __atomic_store_n(&gShown, false, __ATOMIC_RELAXED);
-    gSystem.order(false);
+    carry();
     gSystem.ascii(false);
 }

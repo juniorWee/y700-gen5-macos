@@ -39,8 +39,9 @@ if [ -f "${BALDUR_UFS_DIR:-$lab/src/ShengUfs}/PinnedMap.h" ]; then
 else skip ufs/run.sh "needs tools/setup-sources.sh"; fi
 one BaldurBacklight/backlight_host "$cpp package/BaldurBacklight/tests/backlight_host.cpp"
 one BaldurClock/clock_host "$c package/BaldurClock/tests/clock_host.c"
-for t in panel_color panel_night panel_timing quiet_bar panel_pace panel_tiles panel_turn; do one BaldurGopDisplay/$t "$cpp -I$panel $panel/tests/$t.cpp"; done
+for t in panel_color panel_night panel_timing quiet_bar panel_pace panel_tiles panel_turn panel_lift; do one BaldurGopDisplay/$t "$cpp -I$panel $panel/tests/$t.cpp"; done
 one BaldurGopDisplay/panel_turn_ways "$cpp -I$panel/tests/stub $panel/tests/panel_turn_ways.cpp"
+for n in "" 0 1; do one "BaldurGopDisplay/panel_lift_node${n:+-$n}" "$cpp -I$panel/tests/stub_lift $panel/tests/panel_lift_node.cpp" $n; done    # as baldur-osk-lift
 one BaldurGopDisplay/panel_hold "$cpp -DBALDUR_HOLD_API -I$panel/tests/stub_hold $panel/tests/panel_hold.cpp"
 one BaldurIdle/idle_policy "$cpp -Ipackage/BaldurIdle package/BaldurIdle/tests/idle_policy.cpp"
 one BaldurLab/next_start "$cpp -Ipackage/BaldurLab package/BaldurLab/tests/next_start.cpp"
@@ -64,7 +65,8 @@ one adreno840/gpu_thermal "$cpp package/adreno840/tests/gpu_thermal.cpp"
 one adreno840/gpu_floor "$cpp package/adreno840/tests/gpu_floor.cpp"
 skip adreno840/gpu_turn_driver "built on UniXNU's own test, see its first lines"
 
-for t in osk_focus osk_keys osk_room; do one BaldurDesktop/$t "$c -I$desk/osk $desk/tests/$t.c"; done
+for t in osk_focus osk_keys osk_room osk_lift; do one BaldurDesktop/$t "$c -I$desk/osk -I$panel $desk/tests/$t.c"; done
+one BaldurDesktop/osk_lift_node "$c -fobjc-arc -I$desk/osk -I$panel $desk/tests/osk_lift_node.m -framework Foundation -framework CoreGraphics"
 one BaldurDesktop/osk_pinyin "$c -fobjc-arc -I$desk/osk $desk/tests/osk_pinyin.m $desk/osk/BaldurPinyin.m -framework Foundation" "$(mktemp -d)"
 for t in pace_stats gpu_times; do one BaldurDesktop/$t "$c -O1 $desk/tests/$t.c"; done
 one BaldurDesktop/panel_profile "$c -fobjc-arc -I$desk/menu $desk/tests/panel_profile.m -framework AppKit -framework ColorSync"

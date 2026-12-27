@@ -261,7 +261,7 @@ void answerTwice()
   assert(g.invalidateAnswer() == 0 && g.completed.size() == 2);
 }
 
-// A guest that answers nothing more: dinv is answered all the same, after two seconds.
+// A guest that answers nothing more: dinv is answered all the same, after two seconds here (ten in the driver).
 void silentGuest()
 {
   Guest g;
@@ -288,6 +288,20 @@ void fullQueue()
   assert(g.invalidateAnswer() == 0 && g.completed.size() == 3);
 }
 
+// The same while a dfrm's reply is held back: that reply arrives as well, and its frame completes.
+void fullQueueHeldAdmission()
+{
+  Guest g;
+  g.start();
+  uint64_t held = 0;
+  for (int64_t f = 1; f <= 5; ++f) held = g.decode(f);
+  g.waitRequests(1);
+  { std::lock_guard<std::mutex> l(g.lock); g.refuse = 3; }
+  g.sendInvalidate();
+  assert(g.invalidateAnswer() == 0);
+  assert(g.replies.at(held) == std::make_pair(0, 1) && g.completed.size() == 5);
+}
+
 // The session is dropped (-dec) while dinv waits for the guest: dinv is answered, and nobody waits two seconds. A second dinv is refused.
 void droppedWhileWaiting()
 {
@@ -302,6 +316,9 @@ void droppedWhileWaiting()
   assert(g.send(again) == 0);
   g.wait([&] { return g.replies.count(second); });
   assert(g.replies[second].first == -12903 && !g.invalidated());
+  g.request = g.invalidate - 1;                 // the first one once more, with its own number: no answer of its own
+  assert(g.send(g.message(cc("dinv"))) == 0 && !g.invalidated());
+  g.request = second;
   const auto began = std::chrono::steady_clock::now();
   assert(g.send(g.message(cc("-dec"))) == 0);
   assert(g.invalidated() && std::chrono::steady_clock::now() - began < std::chrono::milliseconds(500));
@@ -420,6 +437,7 @@ int main()
   answerTwice();
   silentGuest();
   fullQueue();
+  fullQueueHeldAdmission();
   droppedWhileWaiting();
   std::puts("VT decoder host session PASS: every frame completes before dinv is answered");
 }

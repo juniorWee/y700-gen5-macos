@@ -13,6 +13,7 @@ from pathlib import Path
 
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or Path(__file__).resolve().parents[1])
 SOURCE = DEVICE / 'package/BaldurDesktop'
+DISPLAY = f'-I{DEVICE / "package/BaldurGopDisplay"}'       # PanelLiftMessage.h, shared with the kernel
 
 
 def build(sources, output, identifier, frameworks, extra=(), entitlements=None):
@@ -44,9 +45,9 @@ def main():
     shutil.rmtree(out, ignore_errors=True)
     build([SOURCE / 'rotate/baldur-rotated.m'], out / 'bin/baldur-rotated', 'org.baldur.rotated',
           ('Foundation', 'CoreFoundation', 'CoreGraphics', 'IOKit'))
-    build([SOURCE / 'osk' / name for name in ('baldur-osk.m', 'BaldurKeys.m', 'BaldurLock.m', 'BaldurPinyin.m', 'BaldurRoom.m')], out / 'bin/baldur-osk', 'org.baldur.osk',
+    build([SOURCE / 'osk' / name for name in ('baldur-osk.m', 'BaldurKeys.m', 'BaldurLift.m', 'BaldurLock.m', 'BaldurPinyin.m', 'BaldurRoom.m')], out / 'bin/baldur-osk', 'org.baldur.osk',
           ('Foundation', 'CoreFoundation', 'IOKit', 'AppKit', 'ApplicationServices', 'Carbon', 'QuartzCore'),
-          (f'-I{SOURCE / "osk"}',), SOURCE / 'osk/entitlements.plist')
+          (f'-I{SOURCE / "osk"}', DISPLAY), SOURCE / 'osk/entitlements.plist')
     build([SOURCE / 'pace/baldur-smooth.m'], out / 'bin/baldur-smooth', 'org.baldur.smooth', ('AppKit', 'Foundation', 'CoreGraphics'))
     build([SOURCE / 'pace/baldur-steps.m'], out / 'bin/baldur-steps', 'org.baldur.steps',
           ('Foundation', 'Metal', 'CoreImage', 'CoreVideo', 'IOSurface', 'ImageIO', 'CoreGraphics'))
@@ -72,7 +73,8 @@ def main():
         'CFBundleExecutable': 'Y700', 'CFBundleIdentifier': 'org.baldur.menu', 'CFBundleName': 'Y700', 'CFBundlePackageType': 'APPL',
         'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleShortVersionString': '1.0', 'CFBundleVersion': '1',
         'LSMinimumSystemVersion': '14.0', 'LSUIElement': True, 'NSHighResolutionCapable': True}))
-    build([SOURCE / 'menu/BaldurMenu.m'], contents / 'MacOS/Y700', 'org.baldur.menu', ('AppKit', 'Foundation', 'CoreFoundation', 'CoreGraphics', 'ColorSync', 'IOKit'))
+    build([SOURCE / 'menu/BaldurMenu.m'], contents / 'MacOS/Y700', 'org.baldur.menu', ('AppKit', 'Foundation', 'CoreFoundation', 'CoreGraphics', 'ColorSync', 'IOKit'),
+          (DISPLAY,))
     agent(out, 'org.baldur.rotated', '/private/var/ngpu/bin/baldur-rotated')
     agent(out, 'org.baldur.osk', '/private/var/ngpu/bin/baldur-osk')
     agent(out, 'org.baldur.menu', '/Applications/Y700.app/Contents/MacOS/Y700')

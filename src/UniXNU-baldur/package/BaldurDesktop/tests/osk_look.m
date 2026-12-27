@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The keyboard itself with fingers played to it: what it would send is written down instead, no window is shown, no input source, setting or
 // dictionary of this Mac is touched. Then its pictures, as they are on the tablet's 3040 x 1904 pixels.
-//   xcrun clang -fobjc-arc -Wall -Wextra -I package/BaldurDesktop/osk package/BaldurDesktop/tests/osk_look.m package/BaldurDesktop/osk/BaldurPinyin.m
-//       package/BaldurDesktop/osk/BaldurLock.m -framework AppKit -framework Carbon -framework QuartzCore -framework IOKit -o /tmp/osk_look && /tmp/osk_look $(mktemp -d) PICTURES
+//   xcrun clang -fobjc-arc -Wall -Wextra -I package/BaldurDesktop/osk -I package/BaldurGopDisplay package/BaldurDesktop/tests/osk_look.m package/BaldurDesktop/osk/BaldurPinyin.m
+//       package/BaldurDesktop/osk/BaldurLock.m package/BaldurDesktop/osk/BaldurLift.m -framework AppKit -framework Carbon -framework QuartzCore -framework IOKit -o /tmp/osk_look && /tmp/osk_look $(mktemp -d) PICTURES
 #import "BaldurKeys.m"
 
 static NSMutableString *sent;
@@ -47,10 +47,45 @@ static void putAt(int f, double x, double y);
 static void up(int f);
 static CGPoint at[OskSlots];
 static OskContact fingers[OskSlots];
+
+// The display driver, as PanelLiftNode.cpp behaves (tests/panel_lift_node.cpp has the real one): it keeps the rows it gets.
+static bool canLift, refuses;
+static struct { uint32_t keys, shift, changes, rows, jumps; uint8_t *layer; } driver;
+static bool fakeGlass(struct BaldurLiftReady *r) { *r = (struct BaldurLiftReady){3040, 1904, 944, 1}; return canLift; }
+static bool fakeGive(struct BaldurLiftMessage m, const void *rows) {
+    if (refuses) return false;
+    if (!driver.layer) driver.layer = calloc(944, 3040 * 4);
+    const bool good = m.width == 3040 && m.height == 1904 && m.keys && m.keys <= 944 && !((m.keys | m.first | m.rows | m.shift) % 16) && m.shift <= m.keys &&
+        m.first + m.rows <= m.keys && (m.keys == driver.keys || (!m.first && m.rows == m.keys));
+    if (!good) { ++failures; printf("FAIL the driver would refuse: %u rows, %u from %u, up %u\n", m.keys, m.rows, m.first, m.shift); return false; }
+    memcpy(driver.layer + m.first * 12160ul, rows, m.rows * 12160ul);
+    driver.keys = m.keys, driver.shift = m.shift, ++driver.changes, driver.rows += m.rows, driver.jumps += m.flags & kBaldurLiftJump;
+    return true;
+}
+static void fakeDown(void) { driver.keys = driver.shift = 0; }
+static bool elsewhere;          // the finger is macOS's: it came down when there was no keyboard under it
+static bool there(void) { return gWay == InLayer ? driver.keys && !visible : visible && !driver.keys; }
+static void tell(void) {        // the fingers, by the way they really come; not while one keyboard goes and the other comes
+    while (gWaits) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    static Way way = InWindow, cameBy[OskSlots];             // whoever had a finger when it came down has it until it is lifted, whatever the keyboard does
+    static bool was[OskSlots];
+    if (gWay != NotShown) way = gWay;
+    for (int s = 0; s < OskSlots; ++s) if ((fingers[s].down || fingers[s].taken) && !was[s]) cameBy[s] = elsewhere ? InWindow : way;
+    for (Way w = InWindow; w <= InLayer; ++w) {
+        OskContact its[OskSlots];
+        bool any = false;
+        for (int s = 0; s < OskSlots; ++s) {
+            its[s] = cameBy[s] == w ? fingers[s] : (OskContact){0};
+            any = any || (cameBy[s] == w && (its[s].down || its[s].taken || was[s]));
+        }
+        if (any) (w == InLayer ? baldurKeysGlass : baldurKeysTouches)(at, its);
+    }
+    for (int s = 0; s < OskSlots; ++s) was[s] = fingers[s].down || fingers[s].taken;
+}
 static void drag(double fromX, double fromY, double right, double lower) {      // from a place on the keyboard, by desktop points, in steps
     putAt(0, fromX, fromY);
     const CGPoint start = at[0];
-    for (int i = 1; i <= 10; ++i) { at[0] = CGPointMake(start.x + right * i / 10, start.y + lower * i / 10); baldurKeysTouches(at, fingers); }
+    for (int i = 1; i <= 10; ++i) { at[0] = CGPointMake(start.x + right * i / 10, start.y + lower * i / 10); tell(); }
     up(0);
 }
 static NSRect screen(bool all) { NSRect r = screenAll; if (!all) r.size.height -= 25; return r; }
@@ -66,9 +101,9 @@ static void settle(void) {
 static CGPoint at[OskSlots];
 static OskContact fingers[OskSlots];
 static CGPoint pointOf(double x, double y) { return CGPointMake(NSMinX(gPanel.frame) + x * gUnit, fromTop(NSMaxY(gPanel.frame)) + y * gUnit); }
-static void putAt(int f, double x, double y) { at[f] = pointOf(x, y); fingers[f] = (OskContact){0, 0, true, false}; baldurKeysTouches(at, fingers); }
-static void up(int f) { fingers[f].down = false; baldurKeysTouches(at, fingers); }
-static void palm(int f) { fingers[f] = (OskContact){0, 0, false, true}; baldurKeysTouches(at, fingers); fingers[f].taken = false; baldurKeysTouches(at, fingers); }
+static void putAt(int f, double x, double y) { at[f] = pointOf(x, y); fingers[f] = (OskContact){0, 0, true, false}; tell(); }
+static void up(int f) { fingers[f].down = false; tell(); }
+static void palm(int f) { fingers[f] = (OskContact){0, 0, false, true}; tell(); fingers[f].taken = false; tell(); }
 static OskRect find(int kind, const char *label, int code) {
     for (int i = 0; i < gBoard.count; ++i) {
         const OskKey *k = &gBoard.key[i];
@@ -104,7 +139,7 @@ static bool quiet(void) {       // nothing held, nothing on
     return !gCursor && !gMenu && !gExpanded;
 }
 
-static bool near(double a, double b, double by) { return fabs(a - b) <= by; }
+static bool near(double a, double b, double by) { return fabs(a - b) <= by + (gWay == InLayer ? 8 : 0); }      // a layer's height goes in steps
 static void sizes(void) {           // dragged higher and lower, floating, moved, by the corners, and back
     baldurKeysShow(CGPointZero, false);
     language(false, false);
@@ -166,7 +201,7 @@ static void lockScreen(void) {
 
 static void play(void) {
     baldurKeysShow(CGPointMake(700, 200), true);
-    check("shown at the bottom", visible && baldurKeysShown() && !dockedAtTop());
+    check("shown at the bottom", there() && baldurKeysShown() && !dockedAtTop());
     language(false, false);
     type("hello"); type(" "); expect("English", @"hello ");
     tap(find(OskModifier, NULL, OskShift)); type("ab"); expect("Shift for one letter", @"Ab");
@@ -206,7 +241,7 @@ static void play(void) {
     { const OskRect list = find(OskList, NULL, -1); putAt(0, list.x + 30, list.y + 1.5 * kCellHeight); up(0); expect("punctuation from the list", @"。"); }
     { const OskRect k = find(OskNine, NULL, 5); down(0, k); putAt(0, k.x + k.w / 2, k.y + k.h / 2 + 30); up(0); expect("digit by a swipe", @"5"); }
     tap(find(OskPage, NULL, OskNumbers)); type("7"); tap(find(OskText, "0", 0)); expect("number block", @"70"); page(OskLetters);
-    { const NSRect before = gPanel.frame; putAt(0, gBoard.width / 2, gBoard.height - 4); at[0].x -= 200; at[0].y -= 100; baldurKeysTouches(at, fingers); up(0); check("the block follows its grip", fabs(NSMinX(before) - NSMinX(gPanel.frame) - 200) < 1 && fabs(NSMinY(gPanel.frame) - NSMinY(before) - 100) < 1); }
+    { const NSRect before = gPanel.frame; putAt(0, gBoard.width / 2, gBoard.height - 4); at[0].x -= 200; at[0].y -= 100; tell(); up(0); check("the block follows its grip", fabs(NSMinX(before) - NSMinX(gPanel.frame) - 200) < 1 && fabs(NSMinY(gPanel.frame) - NSMinY(before) - 100) < 1); }
     tap(find(OskLayout, NULL, -1)); check("layout key: 26 keys", !gMode.nine && gMode.chinese && NSWidth(gPanel.frame) >= screenAll.size.width);
 
     secretNow = true; tap(find(OskText, "a", 0)); check("password field: English", !gMode.chinese); type("b"); expect("password field", @"ab"); tap(find(OskGlobe, NULL, -1)); check("stays English", !gMode.chinese);
@@ -214,14 +249,148 @@ static void play(void) {
 
     down(3, find(OskModifier, NULL, OskCommand)); down(4, find(OskText, "k", 0)); settle(); baldurKeysHide(); expect("hidden with fingers on it: nothing held", @"[@][]"); check("hidden, all released", !visible && quiet());
     up(4); up(3); expect("and nothing afterwards", @"");
-    putAt(5, 300, 300); { const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); baldurKeysShow(CGPointZero, false); NSBitmapImageRep *b = [gView bitmapImageRepForCachingDisplayInRect:gView.bounds];
+    elsewhere = true; putAt(5, 300, 300); elsewhere = false; { const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); baldurKeysShow(CGPointZero, false); NSBitmapImageRep *b = [gView bitmapImageRepForCachingDisplayInRect:gView.bounds];
       [gView cacheDisplayInRect:gView.bounds toBitmapImageRep:b]; printf("     shown and drawn in %.1f ms\n", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from) / 1e6); }
-    language(false, false); putAt(5, 320, 300); up(5); expect("a finger that was down before", @""); down(4, find(OskText, "k", 0)); up(4); expect("the fingers that were down when it hid", @"k"); language(true, false); baldurKeysHide();
-    baldurKeysShow(CGPointMake(700, 800), true); check("a field at the bottom: still at the bottom", !dockedAtTop()); { double top; const CGRect f = baldurKeysFrame(&top); check("its frame from the top", fabs(CGRectGetMaxY(f) - NSHeight(screen(true))) < 2 && top >= 0 && top < 60); } baldurKeysToTop(); check("moved to the top edge", dockedAtTop() && NSContainsRect(screen(false), gPanel.frame)); type("nihao"); settle(); baldurKeysHide(); expect("hidden while composing", @"");
+    language(false, false); elsewhere = true; putAt(5, 320, 300); up(5); elsewhere = false; expect("a finger that was down before", @""); down(4, find(OskText, "k", 0)); up(4); expect("the fingers that were down when it hid", @"k"); language(true, false); baldurKeysHide();
+    baldurKeysShow(CGPointMake(700, 800), true); check("a field at the bottom: still at the bottom", !dockedAtTop()); { double top; const CGRect f = baldurKeysFrame(&top); check("its frame from the top", fabs(CGRectGetMaxY(f) - NSHeight(screen(true))) < 2 && top >= 0 && top < 60); } baldurKeysToTop(); check("moved to the top edge, but not as a layer", dockedAtTop() == (gWay == InWindow) && NSContainsRect(screen(dockedAtTop() ? false : true), gPanel.frame)); type("nihao"); settle(); baldurKeysHide(); expect("hidden while composing", @"");
     settle();
     sizes();
     lockScreen();
     baldurKeysShow(CGPointZero, false); settle(); check("starts empty", !gReading && !gMode.composing); baldurKeysHide(); check("quiet", quiet());
+}
+
+// ---------------------------------------------------------------- the layer
+
+static uint8_t *drawnAnew(void) {           // the whole keyboard at once, in place of what has been put together from pieces
+    uint8_t *was = malloc(driver.keys * 12160ul);
+    memcpy(was, driver.layer, driver.keys * 12160ul);
+    gView.needsDisplay = YES;
+    flushLayer();
+    return was;
+}
+static uint32_t differs(const uint8_t *was) {
+    uint32_t n = 0, x0 = 3040, x1 = 0, y0 = 1904, y1 = 0;
+    for (size_t i = 0; i < driver.keys * 12160ul; ++i) {
+        if (abs(was[i] - driver.layer[i]) <= 1) continue;
+        const uint32_t x = i % 12160 / 4, y = (uint32_t)(i / 12160);
+        x0 = MIN(x0, x), x1 = MAX(x1, x), y0 = MIN(y0, y), y1 = MAX(y1, y);
+        ++n;
+    }
+    if (n) printf("     %u bytes, %u to %u, rows %u to %u\n", n, x0, x1, y0, y1);
+    return n;
+}
+static void lift(NSString *folder) {
+    // How far: all the way, or as far as leaves the field in sight.
+    baldurKeysShow(CGPointMake(700, 800), true);
+    language(false, false);
+    check("lifted all the way", gWay == InLayer && !visible && driver.keys == 800 && driver.shift == 800 && baldurKeysLifted() && !baldurKeysAt(CGPointMake(700, 900)));
+    idle(0.05); const uint32_t before = driver.changes, rows = driver.rows;
+    baldurKeysKeep(CGRectMake(100, 60, 500, 30)); check("an address bar stays in sight", driver.shift == 64 && driver.changes == before + 1 && driver.rows == rows);
+    baldurKeysKeep(CGRectMake(100, 300, 500, 30)); check("nothing moves for a field that is", driver.shift == 64);
+    baldurKeysKeep(CGRectMake(100, 900, 500, 30)); check("up again for one below", driver.shift == 800);
+    baldurKeysHide(); check("hidden", !driver.keys && !visible);
+    baldurKeysShow(CGPointMake(700, 14), true); check("a field at the very top", driver.keys == 800 && driver.shift == 0); baldurKeysHide();
+    baldurKeysShow(CGPointZero, false); check("by hand", driver.shift == 800);
+
+    // Fingers: only the driver's move keys now, and macOS's do again in the window.
+    const OskRect q = find(OskText, "q", 0);
+    at[0] = pointOf(q.x + q.w / 2, q.y + q.h / 2);
+    fingers[0].down = true; baldurKeysTouches(at, fingers); fingers[0].down = false; baldurKeysTouches(at, fingers); expect("macOS's fingers type nothing", @"");
+    type("hello"); expect("the driver's do", @"hello");
+
+    // What is drawn: only the rows of the key, and in the end the same as all at once.
+    idle(0.2);
+    driver.changes = driver.rows = 0;
+    uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    down(0, q);
+    printf("     a pressed key: %u change, %u rows, %.2f ms\n", driver.changes, driver.rows, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from) / 1e6);
+    check("at once, and only its rows", driver.changes == 1 && driver.rows <= 176);
+    const size_t inKey = (size_t)((q.y + 8) * gUnit * 2) * 12160 + (size_t)((q.x + 12) * gUnit * 2) * 4;
+    const uint8_t pressed = driver.layer[inKey];
+    up(0); idle(0.2);
+    check("another shade while it is pressed", abs(driver.layer[inKey] - pressed) > 20);
+    expect("typed", @"q");
+    down(0, find(OskModifier, NULL, OskShift)); up(0); type("a"); down(0, find(OskText, "t", 0)); putAt(0, find(OskText, "t", 0).x + 40, find(OskText, "t", 0).y + 62); up(0);
+    page(OskNumbers); page(OskLetters); idle(0.2);
+    uint8_t *was = drawnAnew(); check("the pieces are the whole", !differs(was)); free(was);
+    CGColorSpaceRelease(gCanvas.space); gCanvas.space = CGColorSpaceCreateWithName(kCGColorSpaceGenericCMYK); down(0, q); up(0); idle(0.2); was = drawnAnew(); check("another profile: drawn whole", !differs(was)); free(was);
+    language(true, false); type("nihao"); settle(); type("de"); settle(); idle(0.2); was = drawnAnew(); check("composing as well", !differs(was)); free(was);
+    [gPinyin edit:BaldurDrop otherwise:nil]; settle(); @synchronized(sent) { [sent setString:@""]; }
+    from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); drawnAnew(); printf("     all of it: %.1f ms\n", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from) / 1e6);
+    language(false, false);
+
+    // Its height by the grip: at once, the picture stays on its edge.
+    driver.jumps = 0;
+    drag(gBoard.grip.x + gBoard.grip.w / 2, 20, 0, 90); idle(0.05);
+    check("lower: without an animation, still on the edge", driver.keys == 624 && driver.shift == 624 && driver.jumps && !gDragged);
+    for (int i = 0; i < 2; ++i) { putAt(0, gBoard.grip.x + gBoard.grip.w / 2, 20); up(0); } idle(0.05); check("the usual size", driver.keys == 800 && driver.shift == 800);
+    drag(gBoard.grip.x + gBoard.grip.w / 2, 20, 0, -600); idle(0.05); check("the highest", driver.keys <= 944 && driver.keys > 900 && driver.shift == driver.keys);
+    for (int i = 0; i < 2; ++i) { putAt(0, gBoard.grip.x + gBoard.grip.w / 2, 20); up(0); } idle(0.05);
+    baldurKeysKeep(CGRectMake(100, 60, 500, 30)); drag(gBoard.grip.x + gBoard.grip.w / 2, 20, 0, 40); idle(0.05); check("not on the edge: it stays", driver.shift == 64 && driver.keys == 720);
+    for (int i = 0; i < 2; ++i) { putAt(0, gBoard.grip.x + gBoard.grip.w / 2, 20); up(0); } idle(0.05);
+
+    // Where the lab taps (--where): worked out anew, as another process does it.
+    { const struct { const char *name; OskRect r; } want[] = {{"n", find(OskText, "n", 0)}, {"space", find(OskSpace, NULL, -1)}, {"lift", find(OskLift, NULL, -1)}, {"hide", find(OskDismiss, NULL, -1)}};
+      CGPoint middle[4], p; bool all = true;
+      for (int i = 0; i < 4; ++i) { middle[i] = pointOf(want[i].r.x + want[i].r.w / 2, want[i].r.y + want[i].r.h / 2); all = all && baldurKeysWhere(want[i].name, &p) && fabs(p.x - 2 * middle[i].x) < 2 && fabs(p.y - 2 * middle[i].y) < 2; }
+      check("where the keys are on the glass", all && !baldurKeysWhere("nothing", &p)); }
+
+    // The key, there and back, and the others that change the way.
+    __block int told = 0;
+    gChanged = ^{ ++told; };
+    tap(find(OskLift, NULL, -1)); check("the key: the layer goes first", gWay == InWindow && gWaits && !driver.keys && !visible && told == 1);
+    while (gWaits) idle(0.005);
+    check("then the window comes", there() && visible && find(OskLift, NULL, -1).w > 0); type("ok"); expect("and types", @"ok");
+    baldurKeysHide(); baldurKeysShow(CGPointZero, false); check("remembered", visible && !driver.keys);
+    down(1, q); tap(find(OskLift, NULL, -1)); check("back", gWay == InLayer && !visible && told == 2); while (gWaits) idle(0.005); check("lifted", there()); up(1);
+    expect("a finger from before types nothing", @"q");            // it was typed when the other one came down
+    type("ok"); expect("and types", @"ok");
+    // The other way round: the key is still held when Delete comes down, and is typed first. Delete must not run on in the other keyboard.
+    down(1, find(OskLift, NULL, -1)); down(0, find(OskDelete, NULL, -1)); check("the lift key first", gWay == InWindow && told == 3); while (gWaits) idle(0.005); idle(0.6);
+    up(0); up(1); expect("the finger after it does nothing", @""); check("no key runs on", quiet());
+    tap(find(OskLift, NULL, -1)); while (gWaits) idle(0.005); check("lifted again", there() && gWay == InLayer);
+    // Out of a password field, back to nine keys: the finger was meant for the keyboard that was there.
+    language(true, true); while (gWaits) idle(0.005); check("nine keys: a window", visible && gMode.nine);
+    secretNow = true; checkSecret(); while (gWaits) idle(0.005); check("a password: lifted", there() && gWay == InLayer && !gMode.nine);
+    secretNow = false; down(0, find(OskText, "t", 0)); while (gWaits) idle(0.005); idle(0.6); up(0); expect("no key of the nine", @""); check("nine keys again", visible && gMode.nine && quiet());
+    language(false, false); while (gWaits) idle(0.005); check("docked again", there() && gWay == InLayer);
+    tap(find(OskFloat, NULL, -1)); while (gWaits) idle(0.005); check("floating: a window", visible && !driver.keys); tap(find(OskFloat, NULL, -1)); while (gWaits) idle(0.005); check("docked: lifted", there() && driver.keys == 800);
+    tap(find(OskLift, NULL, -1)); baldurKeysHide(); idle(0.3); check("hidden before the window came", !visible && !driver.keys && !gWaits); baldurKeysLift(true); check("chosen while hidden", !visible && !driver.keys);
+    lockedNow = true; baldurKeysShow(CGPointZero, false); check("lock screen: a window", visible && !driver.keys); baldurKeysHide(); lockedNow = false;
+
+    // The driver has another opinion, or none.
+    refuses = true; baldurKeysShow(CGPointZero, false); check("refused: a window at once", visible && !driver.keys && gWay == InWindow); type("ok"); expect("and it types", @"ok"); baldurKeysHide(); refuses = false;
+    baldurKeysShow(CGPointZero, false); check("the next time again", there() && gWay == InLayer);
+    refuses = true; down(0, q); check("refused in the middle", visible && gWay == InWindow); up(0); refuses = false; idle(0.05); type("ok"); expect("goes on", @"ok"); baldurKeysHide();
+    baldurKeysShow(CGPointZero, false); told = 0; down(0, find(OskSpace, NULL, -1)); refuses = true; idle(0.5); refuses = false; up(0); idle(0.05);
+    check("refused while the cursor moves: a whole keyboard", visible && gWay == InWindow && !gCursor); check("the text is looked for again", told == 1); type("ok"); expect("and it types", @"ok"); baldurKeysHide();
+    canLift = false; baldurKeysShow(CGPointZero, false); check("another display: a window, no key", visible); for (int i = 0; i < gBoard.count; ++i) check("no key", gBoard.key[i].kind != OskLift); baldurKeysHide(); canLift = true;
+
+    // Text that grows out of sight is looked for again, but not when all of it is in sight anyway.
+    __block int looks = 0;
+    gTyped = ^{ ++looks; };
+    baldurKeysShow(CGPointMake(700, 800), true); type("abc"); idle(0.4); check("all the way up: no need to look", !looks);
+    baldurKeysKeep(CGRectMake(100, 60, 500, 30)); type("abc"); idle(0.4); check("else once for a burst", looks == 1);
+    baldurKeysKeep(CGRectMake(100, 900, 500, 30)); tap(find(OskArrow, NULL, 0x7e)); idle(0.4); check("and for the arrows", looks == 2); gTyped = nil;
+    settle(); @synchronized(sent) { [sent setString:@""]; }
+
+    for (int dark = 0; folder && dark < 2; ++dark) {        // as the driver puts it together, with a desktop above it
+        gPanel.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        gView.needsDisplay = YES; down(0, find(OskText, "g", 0)); flushLayer();
+        CGContextRef c = CGBitmapContextCreate(driver.layer, 3040, driver.keys, 8, 12160, gCanvas.space, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+        CGImageRef image = CGBitmapContextCreateImage(c);
+        [[[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+            writeToFile:[folder stringByAppendingPathComponent:dark ? @"lift-dark.png" : @"lift-light.png"] atomically:YES];
+        CGImageRelease(image);
+        CGContextRelease(c);
+        up(0);
+    }
+    gPanel.appearance = nil;
+    baldurKeysHide();
+    settle(); @synchronized(sent) { [sent setString:@""]; }
+    check("quiet after the layer", quiet() && !driver.keys && !visible);
+    gChanged = nil;
+    gWish = -1;
 }
 
 // ---------------------------------------------------------------- pictures
@@ -289,7 +458,7 @@ int main(int argc, char **argv) {
         NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
         setvbuf(stdout, NULL, _IOLBF, 0);
         sent = [NSMutableString string];
-        gSystem = (__typeof__(gSystem)){record, recordOrder, noLayout, secret, screen, countClick, isLocked, lockKey};
+        gSystem = (__typeof__(gSystem)){record, recordOrder, noLayout, secret, screen, countClick, isLocked, lockKey, fakeGlass, fakeGive, fakeDown};
         screenAll = NSMakeRect(0, 0, 1520, 952);
         gPinyin = [[BaldurPinyin alloc] initWithFolder:[NSURL fileURLWithPath:@(argv[1]) isDirectory:YES] learning:NO send:^(NSString *s) { sendText(s); } changed:^(BaldurReading *r) { reading(r); }];
         makePanel();
@@ -300,6 +469,10 @@ int main(int argc, char **argv) {
         gStore = nil;
         gLog = nothing;
         play();
+        canLift = true;                                     // the same again, below a lifted picture
+        play();
+        lift(argc > 2 ? @(argv[2]) : nil);
+        canLift = false;
         screenAll = NSMakeRect(0, 0, 952, 1520);             // the same with the tablet held upright
         play();
         if (argc > 2) pictures(@(argv[2]));

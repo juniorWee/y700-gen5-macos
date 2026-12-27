@@ -50,8 +50,9 @@ static void expect(const char *what) {
 int main(void) {
     const double widths[] = {1214.5, 760, 2024, 1056, 1267, 661};       // landscape and portrait, in iPad points; made as small, as large as possible
     for (int size = 0; size < 6; ++size)
-        for (int way = 0; way < 48; ++way) {
-            const OskMode m = {way & 1, (way & 1) && (way & 2), way & 4, (OskPageName)(way / 8 % 3), way >= 24 && !((way & 1) && (way & 2))};
+        for (int each = 0; each < 96; ++each) {
+            const int way = each % 48;
+            const OskMode m = {way & 1, (way & 1) && (way & 2), way & 4, (OskPageName)(way / 8 % 3), way >= 24 && !((way & 1) && (way & 2)), each >= 48};
             osk_layout(&b, m, widths[size]);
             assert(b.count <= 64);
             for (int i = 0; i < b.count; ++i) {
@@ -74,6 +75,9 @@ int main(void) {
                 assert(b.grip.w >= 70 && osk_handle(&b, b.grip.x + b.grip.w / 2, 20) == OskHeight && osk_key_at(&b, b.grip.x + b.grip.w / 2, 20) < 0);
                 assert(!osk_handle(&b, b.width / 2, OskBar + 30));
             } else assert(b.grip.w == 0);
+            int lift = 0;                       // its key: docked, in landscape, and only where the display driver can do it
+            for (int i = 0; i < b.count; ++i) lift += b.key[i].kind == OskLift;
+            assert(lift == (m.lifts && !b.block && !m.composing && widths[size] >= 1000));
             OskMode other = m;
             other.composing = !m.composing;
             OskBoard c;
@@ -82,16 +86,16 @@ int main(void) {
             for (int i = 0; i < b.keys; ++i) assert(!memcmp(&c.key[i], &b.key[i], sizeof(OskKey)));     // same number, same key
         }
     const double mm = 25.4 / 163;
-    osk_layout(&b, (OskMode){false, false, false, OskLetters, false}, widths[0]);
+    osk_layout(&b, (OskMode){false, false, false, OskLetters, false, false}, widths[0]);
     const OskRect q = b.key[letter("q")].r;
     printf("26 keys: a letter is %.1f x %.1f mm, gaps %.1f and %.1f mm; the keyboard is %.0f x %.1f mm, %.1f %% of the screen's height\n", q.w * mm, q.h * mm,
            OskGap * mm, OskLineGap * mm, b.width * mm, b.height * mm, b.height * mm / 118.5 * 100);
-    osk_layout(&b, (OskMode){true, true, false, OskLetters, false}, widths[0]);
+    osk_layout(&b, (OskMode){true, true, false, OskLetters, false, false}, widths[0]);
     const OskRect n = b.key[find(OskNine, 5, NULL)].r;
     printf(" 9 keys: a key is %.1f x %.1f mm; the block is %.0f x %.1f mm\n", n.w * mm, n.h * mm, b.width * mm, b.height * mm);
     assert(q.w * mm > 9 && q.h * mm > 8.5 && b.height * mm / 118.5 < 0.45);
 
-    osk_layout(&b, (OskMode){false, false, false, OskLetters, false}, widths[0]);
+    osk_layout(&b, (OskMode){false, false, false, OskLetters, false, false}, widths[0]);
     const int a = letter("a"), Q = letter("q"), w = letter("w"), shift = find(OskModifier, OskShift, NULL), cmd = find(OskModifier, OskCommand, NULL), ctrl = find(OskModifier, OskControl, NULL);
     down(0, a); expect(""); up(0); expect("a0 ");                                                    // typed when the finger leaves
     down(0, a); down(1, Q); expect("a0 "); up(0); expect(""); up(1); expect("q0 ");                 // rolled over: the order of the presses
