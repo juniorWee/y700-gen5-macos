@@ -13,10 +13,11 @@ This is a hobby experiment, still in development. Read [Risks and limits](#risks
 - You have the same tablet: [from a stock tablet to the desktop](docs/from-zero.md), step by step, with what is not proven.
 - You port another device: [taking single drivers](docs/reuse.md), with what each one drives and what has to be changed.
 - You want to help or report something: [CONTRIBUTING.md](CONTRIBUTING.md).
+- You want to know what is being done and why: the [performance plan](docs/plan-performance.md), the [measurements round by round](docs/performance.md), and what was [learnt from the other ports](docs/community.md).
 
 ## Progress
 
-As of 24 December 2026, macOS starts, logs in by itself and shows a landscape desktop at the panel's own resolution and 165 Hz, drawn by the GPU. Touch, a tablet-style on-screen keyboard (Chinese and English), Wi-Fi, speakers, hardware video decoding, the power and volume keys, battery, clock and brightness work. The picture follows the way the tablet is held, or stays locked.
+As of 27 December 2026, macOS starts, logs in by itself and shows the desktop at the panel's own resolution and 165 Hz, drawn by the GPU. Touch, our own on-screen keyboard (Chinese and English), Wi-Fi, Bluetooth, AirDrop, speakers, microphones, cameras, hardware video decoding, the power and volume keys, battery, clock, brightness, automatic rotation and a 4K monitor work.
 
 ![The on-screen keyboard over a text window](docs/images/keyboard.png)
 
@@ -28,124 +29,77 @@ As of 24 December 2026, macOS starts, logs in by itself and shows a landscape de
 
 ### Status
 
-"Verified" means it ran on this tablet. "Partly" means some of it did, see the notes. "In progress" means it is being written and has never run on the tablet.
+"Verified" means it ran on this tablet. "Partly" means some of it did, see the notes. "Not tried yet" means the code is in the image and nobody has used it. Every driver has a page of its own (`docs/baldur-*.md`): boot arguments, log lines, what is verified.
 
 | Part | State | Notes |
 | --- | --- | --- |
 | UEFI, UniXNU, XNU | Verified | Mu-Silicium platform package `baldurPkg` |
-| Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition. Transfers without cache maintenance, several reads at once: 2.0 GB/s in one thread, 4.5 GB/s with four, writing 1.5 GB/s; 962,432 blocks written, read back and compared without an error. Data volume 380 GiB (file 431 GiB, about 16 GB left to Android), without reinstalling or touching the partition table ([docs/baldur-storage.md](docs/baldur-storage.md)) |
-| Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, one picture pixel per panel pixel. No notch: the menu bar runs across the whole width |
-| Colours | Verified | White is set to D65 from the factory calibration that the tablet carries, or from the vendor's typical values; it can be switched off in the Y700 menu. The menu app installs a colour profile with the panel's real primaries (about P3), and macOS converts sRGB pictures to it |
-| Refresh rate | Verified | 165 Hz, measured 166.9 Hz with no late frame, three buffers without tearing. Slows down while nothing moves. Heavy pictures get a second refresh, so small animations of windows have 0.1 % late pictures instead of 5 %. A window going to full screen still loses pictures ([docs/baldur-gpu-display.md](docs/baldur-gpu-display.md)) |
-| Automatic rotation | Verified | The accelerometer turns the picture over when the tablet is held the other way round, with a short animation. The Y700 menu in the menu bar locks it. Upright too, once "Allow Portrait" is chosen there: all four directions passed in an automatic test, 0.2 to 0.5 s each; nobody has used it by hand yet |
-| Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm. When it hangs it is restarted: with a hang made on purpose, noticed after 1.4 s and running again 22 ms later, with the desktop and all programs still there |
-| OpenGL | Partly | macOS's own OpenGL 4.1 runs through Metal on the Adreno, in windows too. In an automatic test 11 of 12 checks were right; depth came out wrong because two parts converted it; that is corrected, not tried again yet. Off by default (`baldur-gl`), then the processors draw it ([docs/baldur-opengl.md](docs/baldur-opengl.md)) |
-| Touch | Verified | Published as a native ten-finger touch screen. New, not run yet: the controller is only read when it announces something, which should take most of the idle load off the processors ([docs/baldur-touch.md](docs/baldur-touch.md)) |
-| On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English, opens in text fields or from a button. It stays at the bottom and moves a covered window up. Drag its handle to change the height; it can also float as a small keyboard and be resized at the corners (used by hand). Each key gives a short vibration. It stays away while a USB keyboard is attached. The lock screen's password field takes nothing from our keyboard (tried as a user-space HID device and as a kernel keyboard): it trusts only keyboards macOS knows. So at the lock screen macOS's own Accessibility Keyboard is brought up instead (as the Gen 4 port does) and ours comes back with the desktop; confirmed on the tablet: the Accessibility Keyboard comes up on the lock screen and the password typed on it unlocks (2026-12-24) |
-| Speakers | Verified | Both amplifiers. For safety 16 to 20 dB below Android's level. The vendor's measured correction for these speakers, when you give the build your own tablet's file |
-| Sound effect | Partly | Runs in the audio service on the tablet; nobody has judged its sound yet. Our own, in place of Android's Dolby processing: virtual bass, wider stage, clearer voices, three-band compressor, limiter. Off, music or film in the Y700 menu |
-| Power and volume keys | Verified | The power key turns the screen off and on, held for a second and a quarter it opens macOS's window with Restart and Shut Down. The volume keys change the volume |
-| Sleep | Partly | Only the screen goes off, also when idle (time chosen in the menu bar). A real sleep in the manner of Linux's s2idle is written ([docs/baldur-sleep.md](docs/baldur-sleep.md)) and off by default. In its first test the kernel stopped before it slept (a loop counted more cores than the chip has); that is corrected, not tried again yet |
-| Battery | Verified | Level, charging state, voltage, temperature |
+| Storage (UFS) | Verified | The macOS image is one pinned file inside Android's data partition. 2.0 GB/s read in one thread, 4.5 GB/s with four, 1.5 GB/s written; 962,432 blocks written, read back and compared without an error. Data volume 380 GiB, without reinstalling or touching the partition table ([docs/baldur-storage.md](docs/baldur-storage.md)) |
+| Display | Verified | 1904 x 3040 panel, turned to landscape by the driver, one picture pixel per panel pixel; the menu bar runs across the whole width. The GPU turns the picture behind WindowServer's own work (`baldur-gpu-turn=2`): the kernel's share of a processor while anything moves fell from 37 to 8 % |
+| Colours | Verified | White is set to D65 from the factory calibration the tablet carries; it can be switched off in the Y700 menu. The menu app installs a colour profile with the panel's real primaries (about P3) |
+| Refresh rate | Verified | 165 Hz, measured 166.9 Hz; three buffers without tearing; slows down while nothing moves. A window going to full screen still loses pictures ([docs/baldur-gpu-display.md](docs/baldur-gpu-display.md)) |
+| Automatic rotation | Verified | The picture turns over with an animation when the tablet is held the other way round; the Y700 menu locks it. Upright too, once "Allow Portrait" is chosen there (passed in an automatic test; nobody has used it by hand yet) |
+| Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm. When it hangs it is restarted with the desktop and all programs still there: in the everyday image noticed after 1.4 s; the new rule notices after 0.5 s while the GPU is idle and waits up to 30 s while it works (`baldur-gpuhang-long`), so long compute jobs are no longer killed; passed (round 112), into the everyday image once its last round has run |
+| OpenGL | Partly | macOS's own OpenGL 4.1 runs through Metal on the Adreno, in windows too; 11 of 12 checks right, depth was converted twice, corrected, not tried again yet ([docs/baldur-opengl.md](docs/baldur-opengl.md)) |
+| Touch | Verified | Published as a native ten-finger touch screen; reading the controller only when it announces something is written, not run yet ([docs/baldur-touch.md](docs/baldur-touch.md)) |
+| On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English; opens in text fields, stays at the bottom and moves a covered window up; height, floating and size by hand; a short vibration per key; stays away while a USB keyboard is attached. The lock screen trusts only keyboards macOS knows, so there macOS's own Accessibility Keyboard is brought up and ours comes back with the desktop (confirmed on the tablet). New and built, not run yet: the keyboard lifts the whole picture instead of moving windows ([docs/baldur-keyboard.md](docs/baldur-keyboard.md)) |
+| Speakers | Verified | Both amplifiers; for safety 16 to 20 dB below Android's level. The vendor's measured correction for these speakers, when you give the build your own tablet's file |
+| Sound effect | Partly | Our own, in place of Android's Dolby processing: virtual bass, wider stage, clearer voices, three-band compressor, limiter; off, music or film in the Y700 menu. Nobody has judged its sound yet |
+| Power and volume keys | Verified | The power key turns the screen off and on, held for a second and a quarter it opens macOS's Restart and Shut Down window; the volume keys change the volume |
+| Sleep | Partly | Only the screen goes off, also when idle. A real sleep in the manner of Linux's s2idle is written ([docs/baldur-sleep.md](docs/baldur-sleep.md)); in its first test the kernel stopped before it slept, corrected, not tried again yet; off by default |
+| Battery | Verified | Level, charging state, voltage, temperature; a charge limit of 80 % in the Y700 menu (not observed over a full charge yet) |
 | Date and time | Verified | From the PMIC's counter and Android's stored offset; nothing is written |
-| Screen brightness | Verified | macOS's own brightness control, up to the panel's 600 nits |
-| Processor clocks and temperature | Verified | Full clocks when needed, taken back above 93 C and when the battery gets warm. The clocks follow the work: in an automatic test the chip had about 50 C on average instead of 60 C |
-| Memory clock | Partly | The memory answers our requests: 69 GB/s with several cores at the highest clock, 41 GB/s without a request, Android has 77. The mode that follows the work reaches 47 so far. Off by default (`baldur-mem`, [docs/baldur-memory-clock.md](docs/baldur-memory-clock.md)) |
-| Wi-Fi (WCN7860) | Verified | Joins networks from macOS's own menu and by itself after a start; 573 Mbit/s link rate seen, an address about 3 s after the radio's start. Access points that announce a power limit now work too |
-| Network shares (SMB) | Not tried yet | macOS's own SMB client is in the kernel collection now, as in UniXNU since 11f8d60 |
+| Brightness and ambient light | Verified | macOS's own brightness control, up to the panel's 600 nits; the ambient light sensor appears as macOS's own and adjusts it |
+| Processor clocks and temperature | Verified | Full clocks when needed, taken back above 93 °C and when the battery gets warm; the clocks follow the work, the chip at about 50 °C on average in an automatic test |
+| Memory clock | Verified | Follows the memory controller's real traffic (kernels from 118): the traffic counter is verified (round 122), and the mode that follows the work reads 64 to 65 GB/s with several cores, the same as the clock held at its highest (44 to 50 without a request, Android 77); the everyday image uses `baldur-mem=2`. The system cache's two levels (LLCC) are not run yet ([docs/baldur-memory-clock.md](docs/baldur-memory-clock.md)) |
+| Memory | Verified | macOS gets 13 GB of 16 GB. Another 133 MiB are verified safe to use (round 121), not given to macOS yet |
+| Wi-Fi (WCN7860) | Verified | Joins networks from macOS's own menu and by itself after a start; 573 Mbit/s link rate seen; access points that announce a power limit work too |
+| Network shares (SMB) | Not tried yet | macOS's own SMB client is in the kernel collection |
 | USB host | Partly | On the connector at the short edge: a hub, keyboards and an Ethernet adapter are recognized; not each of them was used |
 | Bluetooth (WCN7860) | Verified | macOS's own bluetoothd runs on it; used by hand with a real device |
 | AirDrop | Verified | Used by hand with a real device |
-| Memory | Verified | macOS gets 13 GB of 16 GB |
 | Restart into Android | Verified | File systems are written first. See the note on Android's start below |
-| External display (USB-C DisplayPort) | Partly | On the connector at the long edge. A 4K monitor shows the whole desktop at 3840 x 2160 and 60 Hz (used by hand). Open: another resolution cannot be chosen in System Settings yet, and while the monitor was attached a small coloured block flickered now and then in a corner of the tablet's own screen |
-| Sound over the external display | Not tried yet | A second output named after the monitor, 48 kHz stereo ([docs/baldur-dp-audio.md](docs/baldur-dp-audio.md)), off by default (`baldur-dp-audio`) |
-| Processor idle states | Partly | One retention state below WFI. Runs without trouble; the power it saves is not measured yet, so it is off by default |
+| External display (USB-C DisplayPort) | Partly | On the connector at the long edge. A 4K monitor shows the whole desktop at 3840 x 2160 and 60 Hz (used by hand). Open: another resolution cannot be chosen in System Settings; while the monitor is attached a small block flickers now and then in a corner of the tablet's own screen ([docs/corner-block.md](docs/corner-block.md)); every picture for the monitor is copied once, and a path without the copy is the next piece |
+| Sound over the external display | Not tried yet | A second output named after the monitor, 48 kHz stereo ([docs/baldur-dp-audio.md](docs/baldur-dp-audio.md)) |
+| Processor idle states | Partly | One retention state below WFI; runs without trouble, the power it saves is not measured yet |
 | Apple Account | Verified | Signing in works, with password and verification code. macOS's account programs must not see a virtual machine for this (`vmm-hide`), and the serial numbers must be the tablet's own random ones |
-| "Open Anyway" for programs Apple has not checked | Not tried yet | Today it fails whatever password is typed. A password check that macOS accepts for it is written ([docs/baldur-securetoken.md](docs/baldur-securetoken.md)), off by default (`baldur-securetoken`); read there what it costs before you switch it on |
+| "Open Anyway" for programs Apple has not checked | Not tried yet | Today it fails whatever password is typed. A password check that macOS accepts is written ([docs/baldur-securetoken.md](docs/baldur-securetoken.md)), off by default; read there what it costs before you switch it on |
 | Vibration | Verified | Two AW86937 motors; used by the on-screen keyboard, can be switched off in the Y700 menu |
-| Torch | Not tried yet | The rear camera's LED, three levels, from the Y700 menu ([docs/baldur-torch.md](docs/baldur-torch.md)), off by default (`baldur-torch`) |
-| Ambient light sensor | Verified | macOS sees it as its own light sensor and can adjust the brightness by itself. Small changes are kept from it, because each one started a fade that made animations stutter |
-| Video decoding in hardware | Verified | H.264, HEVC (8 and 10 bit, up to 4K), VP9 and AV1 through VideoToolbox. All six test clips came out bit for bit as from software, at 296 pictures per second in 4K and 618 to 978 below that. Protected films do not play |
-| Microphones | Partly | Both record and appear as an input. Their level in a quiet room is plausible; nobody has judged a recording yet |
-| Cameras | Partly | One front and one rear sensor, about 30 frames per second. Photo Booth shows the picture (used by hand). Colour and exposure are simple so far |
+| Torch | Not tried yet | The rear camera's LED, three levels, from the Y700 menu ([docs/baldur-torch.md](docs/baldur-torch.md)) |
+| Video decoding and encoding in hardware | Verified | H.264, HEVC (8 and 10 bit, up to 4K), VP9 and AV1 through VideoToolbox; all six test clips came out bit for bit as from software, at 296 pictures a second in 4K. Sandboxed programs decode in hardware too: Safari played 1,628 pictures in 56 s with none dropped, and HDR films' 10-bit formats are right (round 115, in the next everyday image). The encoder works, 240 pictures a second at 1080p, off by default (`baldur-video-enc`); a 4K to 1080p export is slow because the scaling between them is still software ([docs/baldur-video.md](docs/baldur-video.md)). Protected films do not play |
+| Microphones | Partly | Both record; their level in a quiet room is plausible, nobody has judged a recording yet |
+| Cameras | Partly | One front and one rear sensor, about 30 frames a second; Photo Booth shows the picture (used by hand). Colour and exposure are simple so far |
 | microSD | Partly | The driver runs; no card has been tried yet |
-| Battery charge limit | Partly | 80 % in the Y700 menu; not observed over a full charge yet |
-| Starting without a computer | Not yet | Every start needs `fastboot boot` |
+| Starting without a computer | Not yet | Every start needs `fastboot boot`. A menu on the tablet that starts macOS or Android is being made ([docs/boot-menu.md](docs/boot-menu.md)) |
 
 ### Known problems
 
-- Android can stop on its boot screen when it is started with a USB hub on the connector at the short edge. It did so after four macOS sessions, each time with the same hub connected, and once a second restart did not help. The processor that looks after battery and USB-C answers for about three seconds and then no more, and Android waits for it. At least one start with the hub was normal, and so were more than 20 without it. **Unplug the hub before you restart into Android.** If it hangs, `adb` with root usually works already, and `tools/to-fastboot.sh` leads on to the next `fastboot boot`. macOS closes its connection to that processor before a restart, which was not enough.
-- `adb reboot bootloader` often ends in Android instead of fastboot. Before every restart Android tells the same processor that the system goes, and the power chips then lose their supply for a moment, together with the reason for the restart. `tools/to-fastboot.sh` restarts without that message and was in fastboot after 15 seconds at the first try.
+- Android can stop on its boot screen when it is started with a USB hub on the connector at the short edge: the processor that looks after battery and USB-C answers for about three seconds and then no more. **Unplug the hub before you restart into Android.** If it hangs, `adb` with root usually works already, and `tools/to-fastboot.sh` leads on to the next `fastboot boot`.
+- `adb reboot bootloader` often ends in Android instead of fastboot: before every restart Android tells that processor that the system goes, the power chips lose their supply for a moment, and the reason for the restart with it. `tools/to-fastboot.sh` restarts without that message and was in fastboot after 15 seconds at the first try.
 - A few apps may open by themselves after login.
-- System Settings > Displays takes one or two seconds to open. Most of that is one small picture of the wallpaper: macOS 27's default wallpaper is stored as HEVC 4:4:4, which the chip's decoder cannot do, so macOS decodes it on the processors. It takes 1.2 s, 2 s the first time.
-- The first start of an app is slow, because its graphics shaders are compiled then. Later starts take them from a cache, now also in sandboxed apps and System Settings pages.
+- System Settings > Displays takes one or two seconds to open: macOS 27's default wallpaper is HEVC 4:4:4, which the chip's decoder cannot do, so its thumbnail is decoded on the processors.
+- The first start of an app is slow, because its graphics shaders are compiled then; later starts take them from a cache, in sandboxed apps and System Settings pages too. Every shader is compiled once per program (checked in round 120).
 
 ### Next
 
-1. The GPU core sleeping between pictures: works in three tests, stays off until a longer one has passed.
-2. Other resolutions on the USB-C monitor.
-3. Less heat: clocks of processor and GPU that follow the work.
-4. Colour and exposure of the cameras done properly.
-5. Idle states of the processor, then real sleep.
+1. The glass window's full-screen pass: bound by memory bandwidth (rounds 116 to 119); a rule that sends only the large passes to the GPU's tile memory is built, not run.
+2. The external display: a path without the copy; other resolutions.
+3. The 133 MiB given to macOS (the first of three clean rounds has passed); the system cache's two levels.
+4. The GPU core sleeping between pictures: works in three tests, stays off until a longer one has passed.
+5. Idle states of the processor, then real sleep; colour and exposure of the cameras.
 6. Starting macOS without a computer.
 
 ## Measured performance
 
-Measured on the tablet on 2026-12-24 (image `meas85-lab`, panel at 165 Hz, no monitor, after the clock policy settled); method, every
-figure and the shortcomings are in [docs/performance.md](docs/performance.md). What is counted is every picture the display driver
-really received and put on the panel, not an estimate.
+Measured on the tablet; method, every figure and the shortcomings are in [docs/performance.md](docs/performance.md), round by round, the plan in [docs/plan-performance.md](docs/plan-performance.md). What is counted is every picture the display driver really received and put on the panel, not an estimate.
 
-- A 580 × 250 point window dragged by a finger: **164.9 pictures a second**, 0.1 % later than 1/120 s, longest gap 12 ms. The same window
-  moved by the program: 159.3 a second, 2.8 % late, with 18 to 30 ms gaps at the same moments in every run (cause open).
-- Text under a finger, a window opening, a notification leaving: 160 to 165 a second, 0 to 3 % late.
-- The weak ones: full screen in and out reaches only 80 to 96 a second with one gap of about 100 ms every time; Mission Control has one
-  of 55 ms; a notification coming one of 85 ms; the System Settings and Safari lists under a finger settle at 120 a second (every
-  second frame takes two refreshes: the programs' layout time, not the display path).
-- Two optimisations tried, freed GPU memory given back on a thread of its own and a larger WindowServer texture pool, changed nothing
-  measurable; the pool also doubled WindowServer's memory, so both stay at their defaults.
-- The set again with the processor at its highest and the memory clock fixed (round 67): the window and sheet animations lose
-  almost all late pictures, text under a finger has none, the lists' late frames drop to a third; but full screen's 115 ms, Mission
-  Control's 54 ms and a notification's 85 ms do not move by a millisecond. Those are WindowServer's cost of composing that one frame,
-  not a clock ramp. Round 70 tried a boost only under a finger and at the start of an animation (`baldur-cpu-boost=1`): no
-  difference, and it turned out the switch had never been registered (the sysctl entry lacked `oid_version`, which the kernel drops silently).
-  Round 72, with the switch corrected and the boost counted in force 1494 times, still lands within the spread of the two "as it is" runs:
-  the long gaps are not the clocks, and the boost stays off. Next: what WindowServer draws in full screen's long frame.
-- A Safari-sized window (1400 x 900 points) drops frames while dragged, on the tablet alone (rounds 71 and 72): 10.7 ms from
-  WindowServer's swap to the panel against 3.2 ms for the small window, with the GPU at its top clock (the rounds' rates, 87 and 68 a
-  second, were the test's own ceiling, see below). Rounds 74 to 80 took that frame apart: the frosted glass of the test window costs 5 ms of GPU a picture (the same window
-  opaque: 5.0 ms from the swap to the panel), the Metal plug-in's commit 0.27 ms, the kernel's cache maintenance a few milliseconds a
-  second, the GMEM planner override nothing; WindowServer itself runs at 11 % of a processor and waits. Its main thread sat 26 % of
-  its time inside our display driver's swap call, where the processors turned the picture for the upright panel; with the GPU turning it
-  behind WindowServer's own work (`baldur-gpu-turn=2`, in the everyday image from day104) every picture reaches the panel 1 ms sooner,
-  fewer are late and the kernel's share of a processor while anything moves falls from 37 to 8 %. The large window's "89 a second" of
-  rounds 71 to 83 turned out to be the test's own ceiling, found by a review on 2026-12-25 (docs/review-2026-12-25.md): the measuring tool
-  moved a 1400-point window on a 1520-point screen, so it had nowhere to go and the same path with no rendering at all gives 89.2. What
-  stands: a forced processor boost changes nothing (round 82), mzakamin-hub's newer plug-in series changes nothing (round 83), the GPU
-  takes 8 to 9 ms a picture of frosted glass at 1200 MHz (over one refresh of 6.06 ms) and about 4 ms opaque, with the fence wait off
-  WindowServer's thread. With the test repaired (round 84) the tablet's own numbers are: an opaque Safari-sized window under a finger holds the
-  panel's full 165 a second with no late picture (3.6 ms from the swap to the panel); the frosted-glass one makes 132 to 134 a second,
-  bound by the GPU at 7 ms a picture, 3 to 11 % of its pictures later than a 120 Hz refresh. Letting WindowServer's passes use the GPU's
-  tile memory (round 85, `nm-force-sysmem=0`) loses on every row, so the system-memory rule stays. The glass frame pass by pass (round 88,
-  the newer series' pass profiler with GPU timestamps): 6 to 7.6 ms in 45 to 50 passes, and one full-screen framebuffer-fetch pass is 45 %
-  of it (2.7 to 3.6 ms); the opaque frame is 2.5 ms in 37 passes. Only those fetch passes in tile memory (round 91) loses again. On that
-  newer series the glass window made only 82 a second with every picture late and the GPU half idle (rounds 86 to 90): its patch 0142
-  takes every linear `BGRA` write in WindowServer for a screenshot and waits for the GPU at commit, and this panel takes only plain
-  `BGRA` swaps; the 0212 series had already fixed that in its patches 0178 to 0183, which the branch lacks. With the rule off (round
-  92), with a local patch that exempts the swapchain (96) or with the 0212 series' own fix (98), and on the 0212 series as it is (97),
-  every row equals the series in use, provided the tablet is cool: rounds run back to back reach a battery of 41 °C, the GPU is held
-  at 826 to 902 MHz and the glass window falls to 117 to 120 a second (93 to 95). So the newer series gives composition nothing; its
-  worth is the compute and hang-rule patches the large programs need. What is left of the glass window's cost is one full-screen pass
-  (docs/performance.md, rounds 86 to 98).
-  With a 4K monitor attached the small window's finger drag falls from 165 to 139 a second and the large one does not change; on the
-  monitor itself the window moves at the monitor's 60 Hz and loses a picture now and then: the copy of a 4K picture takes 3 to 5 ms on
-  four threads as on one (bound by the memory path), and a path without any copy is the next piece of work there.
-- Against the Gen 4 port [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS): they report the same
-  program-moved window at 120 Hz going from 43 to 109 FPS (mean). Ours, same test, is 159 at 165 Hz, 165 when a finger drags it. The
-  panels run at different rates, so this is not yet the same test under the same conditions; round 69 ran the same
-  test with the panel switched to 120 Hz (the kernel log confirms the frame clock): **118.5 pictures a second** moved by the program,
-  4 of 473 later than 1/60 s, longest gap 24.9 ms; 120.0 a second dragged by a finger, none later than 1/60 s. At 60 Hz: 59.8 and 60.0.
-  Their figure is a mean over the run and ours a count at the display driver, so the two are close to, not exactly, the same measurement.
+- A small window (580 × 250 points) dragged by a finger: **164.9 pictures a second**, 0.1 % later than 1/120 s; moved by the program: 159.3. Text under a finger, a window opening, a notification leaving: 160 to 165 a second.
+- An opaque Safari-sized window (1400 × 900 points) under a finger: the panel's full 165 a second with no late picture. The same window of frosted glass: 132 to 134 a second, bound by the GPU at 7 ms a picture.
+- The glass frame is 45 to 50 passes, and one full-screen framebuffer-fetch pass is 45 % of it. Timed draw by draw (rounds 116 to 119) it is bound by memory bandwidth: every large draw runs at the bus (0.1 ns a pixel), and neither the drains between draws nor the overlap mode is the cause. The GPU's tile memory cuts it from 2.97 to 1.34 ms but slows the small passes, so the next step is tile memory for the large passes only.
+- The weak ones: full screen in and out at 80 to 96 a second with one gap of about 100 ms every time; Mission Control 55 ms; a notification coming 85 ms. The processor and memory clocks held at their highest do not move them by a millisecond (rounds 67 to 72): they are WindowServer's cost of composing that one frame.
+- Tried without gain: freed GPU memory given back on a thread of its own, a larger WindowServer texture pool, a forced processor boost, mzakamin-hub's newer plug-in series (rounds 83 to 98). Compare only on a cool tablet: rounds run back to back reach a battery of 41 °C, the GPU is held at 826 to 902 MHz and the glass window falls to 117 to 120 a second.
+- With a 4K monitor attached the small window's finger drag falls from 165 to 139 a second; on the monitor itself the window moves at its 60 Hz and loses a picture now and then: a 4K picture takes 3 to 5 ms to copy, bound by the memory path.
+- Against the Gen 4 port [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS): they report the program-moved window at 120 Hz going from 43 to 109 FPS (mean). The same test with our panel switched to 120 Hz (round 69): 118.5 a second moved by the program, 120.0 dragged by a finger, none later than 1/60 s; at 165 Hz 159 and 165. Theirs is a mean over the run and ours a count at the display driver, close to but not exactly the same measurement.
 
 ## Risks and limits
 
@@ -158,17 +112,6 @@ really received and put on the panel, not an estimate.
 ## What is not here
 
 No Apple files, no Lenovo or Qualcomm firmware, no bootable images and no keys, now or later. Take the firmware from your own tablet and macOS from Apple, and check for yourself what Apple's licence and your local law allow.
-
-## Layout
-
-| Path | Content |
-| --- | --- |
-| `src/UniXNU-baldur/` | The UniXNU board repository: configuration, kernel patches, drivers |
-| `src/UniXNU-baldur/package/Baldur*`, `adreno840` | Driver sources; `UPSTREAM` in each folder names origin and licence |
-| `patches/ShengUfs.patch` | Changes to the storage driver |
-| `tools/` | Scripts that fetch the sources and your tablet's files, build, boot, fetch logs and check images |
-| `docs/` | [from-zero.md](docs/from-zero.md): the whole way. [reuse.md](docs/reuse.md): for porters. One page per driver: boot arguments, log lines, what is verified |
-| `experiments/` | Kernel patches that are in no image, and tests that run on a Mac |
 
 ## Building
 
@@ -184,6 +127,17 @@ In short:
 
 Every driver has a boot argument where 0 is off and 1 only looks at the hardware. Start new ones at 1.
 
+## Layout
+
+| Path | Content |
+| --- | --- |
+| `src/UniXNU-baldur/` | The UniXNU board repository: configuration, kernel patches, drivers |
+| `src/UniXNU-baldur/package/Baldur*`, `adreno840` | Driver sources; `UPSTREAM` in each folder names origin and licence |
+| `patches/` | The change to the storage driver (`ShengUfs.patch`) and the Metal plug-in's patch series: `nm` in use, `nmshader` fewer shader compiles, `nmp3v` the per-draw profiler, `nmgmem` tile memory for large passes only |
+| `tools/` | Scripts that fetch the sources and your tablet's files, build, boot, fetch logs and check images |
+| `docs/` | [from-zero.md](docs/from-zero.md): the whole way. [reuse.md](docs/reuse.md): for porters. One page per driver. [performance.md](docs/performance.md): the measurements round by round. [community.md](docs/community.md): what was taken from the other ports |
+| `experiments/` | Kernel patches that are in no image, and tests that run on a Mac |
+
 ## Lessons that may save you time
 
 - C code in an arm64e kernel needs `-mkernel`. Without it function pointers are signed differently, and the first call from C++ panics. `tools/check-pac.py` finds such objects.
@@ -192,6 +146,7 @@ Every driver has a boot argument where 0 is off and 1 only looks at the hardware
 - ath12k writes the power limit that an access point announces for the whole radio. After that the WCN7860 hears nothing: joined, no address, link lost with reason 4. Give the limit to the link (`package/BaldurWifi/ath12k/0012`, found by the linux-perpetua project).
 - An address handed to the display controller looks "not taken" while any other flush of the same path is pending. Do not conclude from one look that it has stopped listening.
 - Compare boot UUIDs, not times: without a clock driver every boot starts at the same time.
+- The development Mac's disk ignores case: two image names that differ only in case are one file.
 
 ## Credits
 

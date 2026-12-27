@@ -723,6 +723,25 @@ known whether the slices, and the GPU's tag, survive every sleep.
 - `slice N gives no answer`: the slice was set up and did not switch on within 100 µs; the rest was left alone. Stay at 1 and keep the log.
 - An SError or a panic later on, a hang of the GPU, or wrong pictures that round 1 did not have: back to the level before.
 
+### Round 122 (27 December): step 1 passes; the counter gives mode 2 the fixed clock's bandwidth
+
+`mem118-1-lab` on kernel 123, 882 s, restart at 880 s by the lab, no panic. The kernel's lines, read in the lab's `dmesg.txt` (the flash ring begins at 44.5 s, and the
+cache's first lines come at 44.3): `level 1 at 16 ms`; `version 06030000, status 40400609: 4 banks said, 4 used`; the five slices `before:` all `off` with
+controls 0; `only read, nothing written`; `90 s later:` the same values. The counter: registers 0x100, 0x309 and 0x1943 for 16, 48 and 400 MiB, `usable, 13 bits or
+more`; the 20 s lines read 1,278 to 9,961 MB/s on the idle desktop and up to 44,328 under the benchmark's 7 s at the highest, rung 0.3 to 9.0. `memory-1.txt` and
+`memory-2.txt`, several cores, read:
+
+| Mode | Round 1 | Round 2 | Before (round 118's figures) |
+|---|---|---|---|
+| 1, no request | 44.2 GB/s | 50.1 | 41 |
+| 2, by the work | **64.9** | **63.7** | 46.6 |
+| 3, the highest | 65.5 | 65.2 | 69.1 |
+
+So mode 2 now comes within 1 to 3 % of the fixed clock: that is the counter's gain, and step 1 has passed. One access of 24 MiB: 115 and 88 ns in mode 1, 95 and
+86 in mode 2, 85 and 80 in mode 3. The glass window moved by the program 160 a second, under a finger 132 to 133, as before. The second night queue stopped
+after this round by mistake: its reader looked for a `dmesg*.gz` report and the lab writes `dmesg.txt`, so it did not see the lines above. Steps 2 and 3
+(`mem118-2`, `mem118-3`) run in the fourth queue with a reader that sees both.
+
 ## The work benchmark (2026-12-26)
 
 `baldur-workbench` (package/BaldurWorkbench, in `/private/var/ngpu/bin`) does what Photoshop or DaVinci Resolve ask of the graphics driver, with nothing but

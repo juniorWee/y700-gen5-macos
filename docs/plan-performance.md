@@ -65,7 +65,7 @@ count for more than a higher clock. A calculation from three rounds, whose clock
 ## 2. The memory path
 
 **Built on 26 December; the first round ran on 27 December (round 106):** the counter counts and its averages are plausible, its 2 ms peak is wrong (above the bus), and the
-cache's lines were lost to the kernel's ring, now 1 MiB. The three `baldur-lab=880` images are built and queued. How it is used, what to read and when to stop: `performance.md`, "The memory path".
+cache's lines were lost to the kernel's ring, now 1 MiB. The three `baldur-lab=880` images are built; the first ran on 27 December (round 122) and passed: the counter is usable, and mode 2 of the benchmark reads 64 to 65 GB/s with several cores against 65 for the fixed clock (46.6 before). Steps 2 and 3 (the cache's slices) run in the fourth night queue. How it is used, what to read and when to stop: `performance.md`, "The memory path".
 It is a driver of our own (`package/BaldurPower/BaldurLlcc.*`), not a kernel patch as written below.
 
 ### 2a. The bandwidth counter counts, and is refused
