@@ -1440,6 +1440,50 @@ out of turn. In rounds 116, 118 and 119 every signature but one was either alway
 GPT-6.3 Astra (thrown-away submits, the order of the times, an address left armed). The image `pass45g4-lab` (g3's words with a 4, 72,253,440 bytes) runs in the eighth
 night queue; the rule and what passes are in `plan-performance.md`, item 4.
 
+### Round 144 (28 December): tiles by the record, every condition met; the drag reaches 160 pictures a second
+
+`pass45g4-lab`, 482 s, no panic, the GPU at the same clock as in rounds 116, 131 and 132 during the drag (1012 MHz on average, 79 % of the time at 902 and up, 96 % busy,
+82 °C). The second drag pass, by `tools/glass-rec.py`: 1149 passes on the full target, 789 with a record, 2 probes, no heavy pass still waiting.
+
+| pass | memory | n | median us | min to max | record (system / tiles) |
+|---|---|---|---|---|---|
+| 16 draws | GMEM | 70 | 1329 | 1240 to 1684 | 3617 / 1331 |
+| large 6 draws | GMEM | 74 | 1265 | 1174 to 3419 | 3620 / 1286 |
+| large 6 draws, the first two | SYSMEM | 2 | 2769 | 2754 to 2783 | before the record |
+| backdrop, 7 to 19 draws | SYSMEM | 128 | 690 to 800 | | first time under 1500 |
+| many small draws, 21 to 31+ | SYSMEM | 182 | 190 to 525 | | |
+| 10 draws | SYSMEM | 153 | 138 | 66 to 840 | |
+| targets under 2 M pixels | SYSMEM | 935 | 104 | | not judged |
+
+Condition 1 holds: the two heavy passes are in tiles at 1.27 and 1.33 ms, as in rounds 131 and 132. Their record in system memory says 3.6 ms, not the 2.9 of round 116: the
+first two passes of a signature run when the drag has just begun and the GPU is still near its idle clock, which is what the probes are for; the one GMEM pass of 3.4 ms is a
+single held-up pass, the 74 have a median of 1.27. Condition 2 holds: no other pass went to tiles, not one of the passes of many draws without a scissor that the cover rule
+moved; the longest light signature (12 draws) peaked at 1.43 ms, under the limit. Condition 3 holds with room: by a finger 638 to 644 pictures in 4 s, 160 a second, 9 to 12
+of them later than 1/120 s (1.4 to 1.9 %) and at most one later than 1/60 s; by the program 588 to 603, 147 to 151 a second, 39 to 45 later than 1/120 s (7 %), 3 to 8 later than
+1/60 s; the swap to the panel 5.9 to 6.6 ms. Rounds 116, 131 and 132 had 126 to 133 by a finger with 10 to 38 % late, 130 to 142 by the program with 7 to 19 % late, and swaps of
+7.2 to 10.9 ms. Condition 4: the panel's pictures of the drag show what round 131's show. The plug-in's commits: mean 446 us, 24 over 8 ms (rounds 116 to 132: 517 to 589 us,
+91 to 99 over 8 ms). The GPU time of a profiled submit in the second pass (the sum of its passes' times; `tools/glass-sum.py` has the per-pass figures) has a median of 3.71 ms
+and a 90th percentile of 4.58, against 5.12 and 6.57 in round 131, 5.26 and 6.80 in round 132, 5.50 and 6.86 in round 116: 28 to 33 % less, more than the 4.8 ms estimated,
+because the light passes also lost the barrier the cover rule's tiles put behind them.
+
+So the rule by the record is the first change that moves the glass drag itself: 132 → 160 pictures a second on a 165 Hz panel. `nm-fbf-gmem=4` goes into the next everyday
+image. The everyday plug-in is another series (`work/nmday`: the series in use with the shader cache in sandboxed processes, the HDR film formats and the shader-compile
+count), so the rule's patches (the profiler's boot words and per-draw times that 0016 builds on, the overlap word, 0015 and 0016) have to be carried onto it first
+(`work/nmdayg`); then the candidate runs the day check (600 s), the drag round without the profiler (480 s; the drags and the commit times are the measure, there are no pass
+lines) and the 900 s round of animations, Safari's film and the boost before it replaces day107. What those rounds have to watch, beyond the four conditions: a signature
+that swings about the limit (two times each way, so at most one pass in four in the wrong memory), the table of 256 signatures (what a day of WindowServer produces), a
+monitor's target (a 4K monitor is 8.3 M pixels, two targets at once with the panel), the first passes after sleep and after a GPU recovery, and the full barrier behind the
+second timestamp in every submit that carries such a pass.
+
+GPT-6.3 Astra's review of the round agrees (pass; into the everyday candidate after a soak on the daily build) and adds what the day rounds and the port have to answer: the
+records of 3.6 ms and the first passes at 2.77 ms are the cold clock's, so a sample at a clock far from the one the pass will run at should count less; a signature (target,
+draws, shaders) can stand for a heavy pass and a cheap one at once when the same draws cover a different area; records should start afresh after sleep and after a GPU
+recovery, with timestamps still in flight thrown away by a reset generation; a signature near the limit wants hysteresis or a least stay in each memory; the probes, if
+they ever cost a picture, should be staggered. Its acceptance numbers for the drag round on the candidate: by a finger at least 150 a second with at most 5 % later than
+1/120 s, by the program 140 and 10 %, at most 2 % later than 1/60 s, the swap to the panel at most 7 ms, the heavy passes 1.2 to 1.5 ms. The 600 s and 900 s rounds must show
+no hang, recovery or corrupt picture and no cheap pass promoted for good; a real monitor beside the panel and twenty sleeps are the owner's tests, since the lab has
+neither. A way back without a rebuild exists already: the word off the boot line, or `nm-fbf-gmem=0`.
+
 ### System memory against tiles
 
 Compare this one pass and nothing else: **2.9 ms in system memory** (and the time in `pass45`, which has the waits in it) against the pass's own time in `pass45g`.

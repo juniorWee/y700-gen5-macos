@@ -168,7 +168,7 @@ covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`
   `nm-fbf-gmem=2` and `=3` (at least 2.0 and 3.0 times the target) ran on 28 December as rounds 132 and 131: the two heavy passes go to tiles and halve, but so does every pass of
   many small draws without a scissor (one target a draw by the rule), each losing 0.4 to 0.7 ms; the finger's drag stays at 131 a second with 3 and falls to 126 with 2. Neither word
   goes into the everyday image. Next: tiles by the record, a pass's signature and its last measured time (`performance.md`, "Rounds 131 and 132").
-- **Built 28 December, not run: tiles by the record, `nm-fbf-gmem=4`** (`patches/nmgmem` 0016; `images/baldur-m3-pass45g4-lab.img`, 72,253,440
+- **Built 28 December, run as round 144, every condition met: tiles by the record, `nm-fbf-gmem=4`** (`patches/nmgmem` 0016; `images/baldur-m3-pass45g4-lab.img`, 72,253,440
   bytes, from `local/scripts/pass45-lab.sh I`; its words are those of `pass45g3` with a 4).
   - *Why the time and not the area.* In rounds 116, 118 and 119, all in system memory, a signature (target size, draws, the fragment shader of each draw) was either always above
     1.5 ms (348 passes, 1.7 to 3.7 ms) or always below 0.92 (353 passes). One was both: 11 draws, nine times in rounds 116 and 119, 0.87 and 1.7 ms.
@@ -184,6 +184,12 @@ covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`
        (a rare pass of 11 to 13 draws that takes over 1.5 ms may go to tiles as well);
     3. both drags reach pass45's pictures a second (131 by a finger, 130 by the program) and at most its share of late ones (12 to 14 % by a finger);
     4. the photographs show no block or line that pass45 does not have.
+  - **Status, 28 December (round 144, `performance.md` "Round 144").** All four hold: the two heavy passes in tiles at 1.27 and 1.33 ms, every other pass in system
+    memory, the drag 160 a second by a finger (1.4 to 1.9 % late) and 147 to 151 by the program (7 %), against 132 and 130 before; a profiled submit's GPU time 3.7 ms in
+    the middle against 5.1 to 5.5. Next: the rule's patches onto the everyday series (`work/nmdayg`: nmday + the profiler's words 0008, the per-draw times 0013, the overlap
+    word 0014, 0015, 0016), then the day check, the drag round without the profiler and the 900 s round on the candidate before it replaces day107. What they watch is
+    listed at the end of the round's section; the drag round passes at 150 a second by a finger with at most 5 % late, 140 and 10 % by the program, the swap at most 7 ms
+    (GPT-6.3 Astra's numbers). A monitor beside the panel and sleep cycles need the owner.
 
 ## 5. macOS told to draw less
 
