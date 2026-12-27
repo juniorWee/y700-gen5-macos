@@ -1,0 +1,532 @@
+Baldur: nm-fbf-gmem=4 on the everyday base: no cache dropped without a clean; records start again after a recovery; counts in the log
+
+Not in patches/nmgmem and not measured on the tablet. Nothing of it runs without the word.
+
+- The barriers of the words 2, 3 and 4 lost what a pass had drawn, on this base only. A framebuffer-fetch-only barrier reaches the A840's
+  barrier in a system-memory pass as TOP_OF_PIPE -> anything, and a fence between two draws reaches it inside a tile. In both cases 9a11129
+  invalidates the colour and depth caches while they still hold the draws before, without a clean. cce6c4e, the base of round 144, has
+  upstream's 0156, which cleans before every invalidate and leaves the invalidate out inside a tile. This takes 0156's barrier over, but only
+  with one of these words. With the word the streams of a 3040x1904 pass with a fence, with such a barrier and with neither are then packet for
+  packet those of the series of round 144, in tiles and in system memory. nm-fbf-gmem=1 is as in nmday and has the fault: do not use it here.
+  Without a word the barrier stays as it was, with what 0156 mends for every day (a barrier from compute or a blit to a colour target behind a
+  draw drops that draw's lines too). To take 0156 for all is a change of nmday's stream and needs its own round.
+- A GPU recovery (a new address space, or a wait that ends with aborted): every record is forgotten. Its number is not given again for 16
+  million new signatures, so a time that is still under way from before finds no record and is ignored; that is the reset generation.
+- The first look back of a signature comes after 129 to 256 passes, by its number, the later ones every 256. Two displays, or the two heavy
+  passes of a picture, count in step, and all would look back in the same picture. It spreads them; it does not promise that two never meet.
+- One line in the unified log (subsystem org.unixnu.nativemetal) beside nmv2-gains, counted since WindowServer began. Looked at in the 16th, the 64th
+  and every 256th submit, at most every 10 s:
+    nmv2-pass-emit-fbf signatures=14/256 made=14 dropped=0 to_tiles=2 to_sysmem=0 retries=31 passes=9120 tiles_asked=4010 restarts=0
+  dropped = signatures that lost their place to a new one; retries = looks back. lab.sh's plug-in.txt takes the line because of its name.
+
+Without the word: the 878 streams of 0011's header are nmday's. Tests: fbf_record::tests near_the_limit_and_with_equal_times,
+two_displays_look_back_in_different_pictures, after_a_recovery_the_records_start_again; a8xx_perf_rules_test ccukeep-on (NM_A840_FBF_GMEM=4) /
+ccukeep-off, which shows the fault. Reviewed by GPT-6.3 Astra, which found the lost caches in system memory, looks back that could starve in the
+version before, and the recoveries that only a poll sees.
+
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -1117,24 +1117,62 @@ NmEmitStatus IbWriter::emit_a840_fastsync_barrier_ex(bool flush_writes, bool inv
+     const bool eff_clean_ccu =
+         clean_ccu && (!stages_exclude_ccu && (has_dirty_ccu_color || has_dirty_ccu_depth || has_dirty_blit));
+ 
++    // W3 G12 (method: UniXNU/NativeMetal PR #74 f4e09e78 "symmetric CCU clean-before-invalidate",
++    // BSD-2-Clause-Patent; Mesa Turnip tu_cmd_buffer.cc cache model, MIT). CCU_INVALIDATE_COLOR /
++    // _DEPTH drop every line of that CCU partition without writeback. Below, the per-domain
++    // invalidate is decided FIRST, and a needed invalidate forces the matching clean of a dirty
++    // partition. Before this, the fast_ccu clean terms required dst_has_non_ccu, so e.g. a sysmem
++    // colour pass (CCU colour dirty) -> compute -> COMPUTE->COLOR barrier invalidated the colour
++    // partition with the first pass's lines still dirty. Also forced: CCU colour + blit (resolve)
++    // cleans before a colour invalidate, and before a depth invalidate after a BLIT producer (A2D
++    // writes depth through CCU colour); the depth clean before a depth invalidate. A barrier
++    // called with clean_ccu = false (mid-GMEM-tile) no longer invalidates CCU either, as upstream.
++    // Gen8 only: this is the A840 per-domain body (emit_a840_fastsync_barrier_ex); the A7XX body is unchanged.
++    // Baldur: only with nm-fbf-gmem=2, 3 or 4. Those words put framebuffer-fetch-only barriers ([1, 0, 0]) into system-memory passes, which
++    // read here as TOP_OF_PIPE -> anything, and bring fences into tiles: both would drop what the passes have drawn. Else the stream of before.
++    static const bool ccu_guard = []() {
++        const char *e = std::getenv("NM_A840_FBF_GMEM");
++        return e && e[0] >= '2' && e[0] <= '4' && e[1] == '\0';
++    }();
++    const bool dst_wants_ccu_color =
++        (dst_stages == 0u) || ((dst_stages & (NM_STAGE_COLOR_OUTPUT | NM_STAGE_BLIT)) != 0u);
++    const bool dst_wants_ccu_depth =
++        (dst_stages == 0u) || ((dst_stages & (NM_STAGE_DEPTH_STENCIL | NM_STAGE_BLIT)) != 0u);
++    // CCU invalidate per domain: only when the destination accesses that CCU domain after a
++    // non-CCU producer (e.g. COMPUTE/BLIT -> COLOR/DEPTH), never when FRAGMENT merely samples.
++    const bool ccu_inv_color_needed =
++        invalidate_reads && (!ccu_guard || clean_ccu) &&
++        (fast_ccu ? (dst_wants_ccu_color && src_has_non_ccu) : (eff_clean_ccu && has_dirty_ccu_color));
++    const bool ccu_inv_depth_needed =
++        invalidate_reads && (!ccu_guard || clean_ccu) &&
++        (fast_ccu ? (dst_wants_ccu_depth && (src_has_non_ccu || (dst_stages & NM_STAGE_BLIT) != 0u))
++                  : (eff_clean_ccu && has_dirty_ccu_depth));
++    const bool src_blit_or_any = (src_stages == 0u) || ((src_stages & NM_STAGE_BLIT) != 0u);
++    const bool guard_clean_color =
++        ccu_guard && (ccu_inv_color_needed || (ccu_inv_depth_needed && src_blit_or_any));
++    const bool guard_clean_depth = ccu_guard && ccu_inv_depth_needed;
++
+     const bool want_ccu_clean_color =
+         eff_clean_ccu && has_dirty_ccu_color && !barrier_ccu_flushed_ &&
+         (!fast_ccu ||
+          is_explicit_untracked ||
+          (dst_has_non_ccu &&
+-          (src_stages == 0u || (src_stages & (NM_STAGE_COLOR_OUTPUT | NM_STAGE_BLIT)) != 0u)));
++          (src_stages == 0u || (src_stages & (NM_STAGE_COLOR_OUTPUT | NM_STAGE_BLIT)) != 0u)) ||
++         guard_clean_color);
+     const bool want_ccu_clean_depth =
+         eff_clean_ccu && has_dirty_ccu_depth && !barrier_ccu_flushed_ &&
+         (!fast_ccu ||
+          is_explicit_untracked ||
+          (dst_has_non_ccu &&
+-          (src_stages == 0u || (src_stages & (NM_STAGE_DEPTH_STENCIL | NM_STAGE_BLIT)) != 0u)));
++          (src_stages == 0u || (src_stages & (NM_STAGE_DEPTH_STENCIL | NM_STAGE_BLIT)) != 0u)) ||
++         guard_clean_depth);
+     const bool want_ccu_clean_blit =
+         eff_clean_ccu && has_dirty_blit && !barrier_ccu_flushed_ &&
+         (!fast_ccu ||
+          is_explicit_untracked ||
+          (dst_has_non_ccu &&
+-          (src_stages == 0u || (src_stages & NM_STAGE_BLIT) != 0u)));
++          (src_stages == 0u || (src_stages & NM_STAGE_BLIT) != 0u)) ||
++         guard_clean_color);
+     const bool want_ccu_clean = want_ccu_clean_color || want_ccu_clean_depth || want_ccu_clean_blit;
+     // Cache-clean-only barrier, adapted from 06331be (A7xx) to A840 (upstream UniXNU/NativeMetal
+     // 06331be, squashed in e82098e; MIT at the per-commit sha): a barrier whose only provable
+@@ -1175,24 +1213,8 @@ NmEmitStatus IbWriter::emit_a840_fastsync_barrier_ex(bool flush_writes, bool inv
+         want_uche_clean = true;
+     }
+     const bool did_clean = want_ccu_clean || want_uche_clean;
+-    // CCU invalidate per domain: only when the destination accesses that CCU domain after a
+-    // non-CCU producer (e.g. COMPUTE/BLIT -> COLOR/DEPTH), never when FRAGMENT merely samples.
+-    const bool dst_wants_ccu_color =
+-        (dst_stages == 0u) || ((dst_stages & (NM_STAGE_COLOR_OUTPUT | NM_STAGE_BLIT)) != 0u);
+-    const bool dst_wants_ccu_depth =
+-        (dst_stages == 0u) || ((dst_stages & (NM_STAGE_DEPTH_STENCIL | NM_STAGE_BLIT)) != 0u);
+-    bool want_ccu_inv_color =
+-        invalidate_reads &&
+-        (fast_ccu
+-             ? (dst_wants_ccu_color && src_has_non_ccu && (did_clean || !barrier_ccu_invalidated_))
+-             : (eff_clean_ccu && has_dirty_ccu_color && (did_clean || !barrier_ccu_invalidated_)));
+-    bool want_ccu_inv_depth =
+-        invalidate_reads &&
+-        (fast_ccu
+-             ? (dst_wants_ccu_depth &&
+-                (src_has_non_ccu || (dst_stages & NM_STAGE_BLIT) != 0u) &&
+-                (did_clean || !barrier_ccu_invalidated_))
+-             : (eff_clean_ccu && has_dirty_ccu_depth && (did_clean || !barrier_ccu_invalidated_)));
++    bool want_ccu_inv_color = ccu_inv_color_needed && (did_clean || !barrier_ccu_invalidated_);
++    bool want_ccu_inv_depth = ccu_inv_depth_needed && (did_clean || !barrier_ccu_invalidated_);
+     if (indirect_read_only) {
+         // CP_EXEC_CS_INDIRECT reads the indirect buffer from DDR (TU_ACCESS_SYSMEM_READ):
+         // writeback + WFI suffices, CCU/UCHE invalidates only wipe hot L2 lines.
+--- a/cpp/pm4-a8xx/tests/a8xx_perf_rules_test.cpp
++++ b/cpp/pm4-a8xx/tests/a8xx_perf_rules_test.cpp
+@@ -2736,7 +2736,7 @@ void test_compositor_vsc(bool on) {
+ // DRAW, BIND B, DRAW, DRAW, BIND plain, DRAW, END_PASS. B reads colour attachment 0 (framebuffer fetch: fs_flags
+ // bits 8-15 = the colour mask) when `fetch`, else B is the plain pipeline again.
+ std::vector<uint8_t> make_fbf_batch(uint32_t render_mode, bool fetch, bool scissor, uint32_t w = 256u, uint32_t h = 256u, uint32_t cover = 243u,
+-                                    uint32_t record = 0u) {
++                                    uint32_t record = 0u, uint32_t between = 0u) {
+     Pipe plain = blend_pipe();
+     Pipe reader = blend_pipe();
+     if (fetch) reader.pl.fs_flags |= (1u << 8);
+@@ -2839,6 +2839,13 @@ std::vector<uint8_t> make_fbf_batch(uint32_t render_mode, bool fetch, bool sciss
+         cmds.push_back(c);
+     }
+     draw();
++    if (between == 1u) cmds.push_back(base(NM_CMD_WAIT_FENCE));   // no stages, no event
++    if (between == 2u) {                                          // the framebuffer-fetch-only barrier of nm-fbf-gmem
++        NmCommandRecord c = base(NM_CMD_BARRIER);
++        c.flags |= NM_CMD_FLAG_REQUIRES_CACHE_FLUSH | NM_CMD_FLAG_REQUIRES_CACHE_INVALIDATE;
++        c.inline_args[0] = 1u;
++        cmds.push_back(c);
++    }
+     bind(reader_off, reader_bytes);
+     draw();
+     draw();
+@@ -3463,6 +3470,39 @@ void test_pass_draws(bool on) {
+     std::printf("not armed: %zu words, sum %016llx\n", words.size(), (unsigned long long)sum);
+ }
+ 
++// Baldur nm-fbf-gmem=4: a fence or a framebuffer-fetch-only barrier between two draws must not drop what the colour and depth caches hold
++// of the draws before it (ccukeep-on: NM_A840_FBF_GMEM=4). ccukeep-off is upstream's stream of this commit, which does: so the
++// words 2, 3 and 4 need the clean before every invalidate (upstream 0156), in system memory as much as in tiles.
++void test_ccu_keep(bool on) {
++    for (uint32_t mode : {NM_RENDER_MODE_GMEM, NM_RENDER_MODE_SYSMEM}) {
++        unsigned lost[3]{};
++        for (uint32_t between = 0u; between < 3u; ++between) {
++            const std::vector<uint8_t> batch = make_fbf_batch(mode, true, true, 3040, 1904, 243u, 0u, between);
++            const NmPm4EmitConfig cfg = live_cfg(0x44050a31u);
++            NmPm4SegmentedResult r{};
++            CHECK(nm_pm4_a8xx_emit_batch_inprocess_borrowed(batch.data(), batch.size(), kAsGen, &cfg, &r) == NM_EMIT_OK, "emit");
++            // The draws: in system memory in the stream itself, in tile memory in the second-level buffer.
++            const std::vector<uint32_t> words = mode == NM_RENDER_MODE_GMEM ? std::vector<uint32_t>(r.ib2_words, r.ib2_words + r.ib2_word_count)
++                                                                            : std::vector<uint32_t>(r.words, r.words + r.word_count);
++            nm_pm4_a8xx_release_borrowed();
++            bool colour = false, depth = false;   // drawn since the last clean
++            unsigned draws = 0u;
++            for (const Op &op : decode_pkt7(words)) {
++                if (is_draw_op(op.opcode)) colour = depth = true, ++draws;
++                if (op.opcode != CP_EVENT_WRITE7) continue;
++                if (op.event == CCU_CLEAN_COLOR) colour = false;
++                if (op.event == CCU_CLEAN_DEPTH) depth = false;
++                lost[between] += (op.event == CCU_INVALIDATE_COLOR && colour) || (op.event == CCU_INVALIDATE_DEPTH && depth);
++            }
++            CHECK(draws == 4u, "mode %u: %u draws", mode, draws);
++        }
++        const bool tiles = mode == NM_RENDER_MODE_GMEM;
++        const unsigned fence = !on && tiles ? 2u : 0u, light = !on && !tiles ? 2u : 0u;
++        CHECK(lost[0] == 0u && lost[1] == fence && lost[2] == light, "mode %u: caches dropped without a clean: %u, fence %u (want %u), light %u (want %u)",
++              mode, lost[0], lost[1], fence, lost[2], light);
++    }
++}
++
+ int main(int argc, char **argv) {
+     static const char *const kModes[] = {"on",        "off",          "comp-off",  "lrz-off", "clear-off", "clip-off",
+                                          "fsync-on",  "fsync-refused", "fsync-off", "fbd-off", "fbd-all",   "fbd-spm",
+@@ -3472,7 +3512,7 @@ int main(int argc, char **argv) {
+                                          "gmemlrz-off", "fewdraw-on", "fewdraw-off", "compvsc-on", "compvsc-off", "learn-on", "learn-off",
+                                          "hazard-on", "hazard-off", "scoped-on", "scoped-off",
+                                          "cleanonly-on", "cleanonly-off", "fastsub-on", "fastsub-off",
+-                                         "passdraws-on", "passdraws-off"};
++                                         "passdraws-on", "passdraws-off", "ccukeep-on", "ccukeep-off"};
+     bool known = false;
+     for (const char *m : kModes) known = known || (argc >= 2 && std::strcmp(argv[1], m) == 0);
+     if (argc < 2 || argc > 3 || !known) {
+@@ -3502,6 +3542,16 @@ int main(int argc, char **argv) {
+     }
+     // iceland NM-P1: prof-on/prof-off run only the pass-profiler cases (caller arms explicitly
+     // in prof-on; the FFI device path arms under NATIVE_METAL_PROFILE_PASSES=1, default off).
++    const bool ccukeep_on = std::strcmp(argv[1], "ccukeep-on") == 0;
++    if (ccukeep_on || std::strcmp(argv[1], "ccukeep-off") == 0) {
++        test_ccu_keep(ccukeep_on);
++        if (g_fail) {
++            std::fprintf(stderr, "FAIL: %d check(s)\n", g_fail);
++            return 1;
++        }
++        std::printf("PASS: %s\n", argv[1]);
++        return 0;
++    }
+     const bool passdraws_on = std::strcmp(argv[1], "passdraws-on") == 0;
+     if (passdraws_on || std::strcmp(argv[1], "passdraws-off") == 0) {
+         test_pass_draws(passdraws_on);
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -7988,6 +7988,18 @@ - (int32_t)_commitBatchWithLiveSeeds:(NmV2CommandBatch *)batch
+                                    // S12-010 / S12-025 (lane G-HM): the state the compiler and the cache probe read
+                                    nm_v2_nmx_switch_on("NATIVE_METAL_DISABLE_RO_PRUNE", "nm-ro-prune=0") ? 1u : 0u,
+                                    nm_v2_nmx_switch_on("NATIVE_METAL_DISABLE_SHCACHE_GUARD", "nm-shcache-guard=0") ? 1u : 0u);
++                            // Baldur (nm-fbf-gmem=4): how many signatures have a record, how often one moved, and how many passes went to tiles.
++                            static const bool sByRecord = []() { const char *e = getenv("NM_A840_FBF_GMEM"); return e && e[0] == '4'; }();
++                            if (sByRecord) {
++                                NmV2FbfRecordStats r{};
++                                nm_v2_fbf_record_stats(&r);
++                                os_log(nm_v2_os_log(),
++                                       "nmv2-pass-emit-fbf signatures=%llu/256 made=%llu dropped=%llu to_tiles=%llu to_sysmem=%llu retries=%llu "
++                                       "passes=%llu tiles_asked=%llu restarts=%llu",
++                                       (unsigned long long)r.signatures, (unsigned long long)r.made, (unsigned long long)r.dropped,
++                                       (unsigned long long)r.to_tiles, (unsigned long long)r.to_sysmem, (unsigned long long)r.retries,
++                                       (unsigned long long)r.passes, (unsigned long long)r.tile_passes, (unsigned long long)r.restarts);
++                            }
+                         }
+                     }
+                 }
+--- a/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h
++++ b/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h
+@@ -141,6 +141,12 @@ int32_t nm_v2_device_border_table(NmV2Device *dev, NmV2ResourceInfo *out_res);
+ int32_t nm_v2_device_memory_stats(NmV2Device *dev, NmV2MemoryStats *out_stats);
+ int32_t nm_v2_device_get_telemetry(NmV2Device *dev, NmV2TelemetrySnapshot *out_snap);
+ int32_t nm_v2_device_reset_telemetry(NmV2Device *dev);
++
++/* Baldur (nm-fbf-gmem=4): counts of the pass records since the process began (metal-plan fbf_record.rs). */
++typedef struct NmV2FbfRecordStats {
++    uint64_t signatures, made, dropped, to_tiles, to_sysmem, retries, passes, tile_passes, restarts;
++} NmV2FbfRecordStats;
++void nm_v2_fbf_record_stats(NmV2FbfRecordStats *out);
+ int32_t nm_v2_device_wait_idle(NmV2Device *dev, uint64_t timeout_ns);
+ int32_t nm_v2_device_set_priority(NmV2Device *dev, uint32_t foreground, uint32_t background);
+ int32_t nm_v2_device_purge_pools(NmV2Device *dev);
+--- a/rust/metal-plan/src/fbf_record.rs
++++ b/rust/metal-plan/src/fbf_record.rs
+@@ -9,7 +9,9 @@
+ //! - It takes two times to move a pass, and of the last two in each memory the shorter one counts: one pass that was preempted (2.6 ms
+ //!   instead of 0.85, once in some hundred) must not send its signature elsewhere.
+ //! - A time measured at another clock of the GPU (342 to 1200 MHz) says little. So a pass over the limit runs once in the other memory
+-//!   every `RETRY` times.
++//!   every `RETRY` times. The first time comes earlier, by the signature's number: two displays count in step and would
++//!   all look back in the same picture.
++//! - After a GPU recovery all records start again. Its numbers are not given again (for 16 million signatures), so a time still under way finds no record.
+ 
+ use std::sync::{Mutex, OnceLock};
+ 
+@@ -28,6 +30,26 @@ struct Record {
+     /// Passes since the last one that ran in the other memory out of turn.
+     since_retry: u32,
+     used: u64,
++    /// Where its passes go, out of turn or not.
++    tiles: bool,
++}
++
++/// Counts since the process began, for the log.
++#[repr(C)]
++#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
++pub struct FbfRecordStats {
++    pub signatures: u64,
++    /// Records made for a new signature, and those given up for it because the table was full.
++    pub made: u64,
++    pub dropped: u64,
++    /// Signatures that moved to tile memory, and back.
++    pub to_tiles: u64,
++    pub to_sysmem: u64,
++    pub retries: u64,
++    pub passes: u64,
++    /// Chosen for tile memory. The emitter may still draw one in system memory (its time then counts there).
++    pub tile_passes: u64,
++    pub restarts: u64,
+ }
+ 
+ impl Record {
+@@ -57,6 +79,7 @@ struct Records {
+     records: Vec<Record>,
+     uses: u64,
+     last_number: u32,
++    stats: FbfRecordStats,
+ }
+ 
+ impl Records {
+@@ -65,12 +88,14 @@ impl Records {
+         let i = self.records.iter().position(|r| r.signature == signature).unwrap_or_else(|| {
+             self.last_number = self.last_number % 0xFF_FFFF + 1;
+             let new = Record { signature, number: self.last_number, ..Record::default() };
++            self.stats.made += 1;
+             if self.records.len() < RECORDS {
+                 self.records.push(new);
+                 return self.records.len() - 1;
+             }
+             let oldest = (0..RECORDS).min_by_key(|&i| self.records[i].used).unwrap_or(0);
+             self.records[oldest] = new;
++            self.stats.dropped += 1;
+             oldest
+         });
+         let r = &mut self.records[i];
+@@ -79,12 +104,32 @@ impl Records {
+         // With one time only, `time` is that one: it does not move the pass yet, either way.
+         let slow = sysmem > limit_us && r.us[0][1] != 0;
+         let tiles = slow && (gmem < sysmem || r.us[1][1] == 0);
+-        r.since_retry = if slow && gmem != 0 { r.since_retry + 1 } else { 0 };
++        r.since_retry = if slow && gmem != 0 { r.since_retry + 1 } else { r.number * 97 % (RETRY / 2) };
+         let retry = r.since_retry >= RETRY;
+         if retry {
+             r.since_retry = 0;
++            self.stats.retries += 1;
++        }
++        if tiles != r.tiles {
++            r.tiles = tiles;
++            *(if tiles { &mut self.stats.to_tiles } else { &mut self.stats.to_sysmem }) += 1;
+         }
+-        FbfChoice { gmem: tiles != retry, retry, number: r.number }
++        let gmem = tiles != retry;
++        self.stats.passes += 1;
++        self.stats.tile_passes += u64::from(gmem);
++        FbfChoice { gmem, retry, number: r.number }
++    }
++
++    /// Forgets every signature. Their numbers stay used, so the times of passes under way are ignored when they come.
++    fn restart(&mut self) {
++        if !self.records.is_empty() {
++            self.records.clear();
++            self.stats.restarts += 1;
++        }
++    }
++
++    fn stats(&self) -> FbfRecordStats {
++        FbfRecordStats { signatures: self.records.len() as u64, ..self.stats }
+     }
+ 
+     fn find(&mut self, number: u32) -> Option<&mut Record> {
+@@ -99,7 +144,22 @@ impl Records {
+     }
+ }
+ 
+-static RECORDS_OF_PROCESS: Mutex<Records> = Mutex::new(Records { records: Vec::new(), uses: 0, last_number: 0 });
++static RECORDS_OF_PROCESS: Mutex<Records> = Mutex::new(Records {
++    records: Vec::new(),
++    uses: 0,
++    last_number: 0,
++    stats: FbfRecordStats {
++        signatures: 0,
++        made: 0,
++        dropped: 0,
++        to_tiles: 0,
++        to_sysmem: 0,
++        retries: 0,
++        passes: 0,
++        tile_passes: 0,
++        restarts: 0,
++    },
++});
+ 
+ fn limit_us() -> u32 {
+     static LIMIT: OnceLock<u32> = OnceLock::new();
+@@ -125,6 +185,17 @@ pub fn fbf_record_measured(number: u32, gmem: bool, us: u32) {
+     }
+ }
+ 
++/// The GPU was reset or threw work of this process away: the records start again.
++pub fn fbf_record_restart() {
++    if let Ok(mut r) = RECORDS_OF_PROCESS.lock() {
++        r.restart();
++    }
++}
++
++pub fn fbf_record_stats() -> FbfRecordStats {
++    RECORDS_OF_PROCESS.lock().map(|r| r.stats()).unwrap_or_default()
++}
++
+ /// The times that count at present, in microseconds: in system memory, in tile memory; 0 = none yet.
+ pub fn fbf_record_times(number: u32) -> (u32, u32) {
+     let Ok(mut r) = RECORDS_OF_PROCESS.lock() else { return (0, 0) };
+@@ -211,6 +282,72 @@ mod tests {
+         assert_eq!(r.choose(8, 1500).number, 1);
+     }
+ 
++    #[test]
++    fn near_the_limit_and_with_equal_times() {
++        // A time that swings about the limit: in tiles nothing but a look back can bring the pass home, so it moves at most as often.
++        let r = &mut Records::default();
++        let mut noise = 1u32;
++        let mut swing = |us: u32| {
++            noise = noise.wrapping_mul(1_103_515_245).wrapping_add(12_345);
++            us * (90 + (noise >> 16) % 21) / 100 // 10 % either way
++        };
++        for _ in 0..20 * RETRY {
++            let c = r.choose(1, 1500);
++            let us = swing(if c.gmem { 1000 } else { 1500 });
++            r.measured(c.number, c.gmem, us);
++        }
++        let s = r.stats();
++        assert!(s.to_sysmem <= s.retries && s.retries <= 41 && s.tile_passes > s.passes * 9 / 10, "{s:?}");
++        // As slow in both: it may move every few passes, which costs nothing, and never faster than every second.
++        let r = &mut Records::default();
++        for _ in 0..1000 {
++            let c = r.choose(2, 1500);
++            let us = swing(2500);
++            r.measured(c.number, c.gmem, us);
++        }
++        let s = r.stats();
++        assert!(s.to_tiles + s.to_sysmem <= 500, "{s:?}");
++    }
++
++    #[test]
++    fn two_displays_look_back_in_different_pictures() {
++        let r = &mut Records::default();
++        let mut last = 0;
++        for picture in 1..=20 * RETRY {
++            let both: Vec<_> = [1, 2].map(|signature| r.choose(signature, 1500)).to_vec();
++            for c in &both {
++                r.measured(c.number, c.gmem, if c.gmem { 1300 } else { 2900 });
++            }
++            let retries = both.iter().filter(|c| c.retry).count();
++            assert!(retries <= 1, "picture {picture}");
++            if retries == 1 {
++                assert!(last == 0 || picture - last >= 16, "pictures {last} and {picture}");
++                last = picture;
++            }
++        }
++        assert!((36..=40).contains(&r.stats().retries), "{:?}", r.stats());
++    }
++
++    #[test]
++    fn after_a_recovery_the_records_start_again() {
++        let r = &mut Records::default();
++        assert_eq!(run(r, 1, 10, 2900, 1300), (8, 0));
++        let under_way = r.choose(1, 1500);
++        assert!(under_way.gmem);
++        r.restart();
++        r.restart(); // nothing left to forget: not counted
++        let c = r.choose(1, 1500);
++        assert!(!c.gmem && c.number != under_way.number);
++        r.measured(under_way.number, true, 1300); // from before
++        assert_eq!(r.find(c.number).map(|r| r.us), Some([[0; 2]; 2]));
++        let want = FbfRecordStats { signatures: 1, made: 2, to_tiles: 1, passes: 12, tile_passes: 9, restarts: 1, ..FbfRecordStats::default() };
++        assert_eq!(r.stats(), want);
++        for s in 0..RECORDS as u64 {
++            r.choose(100 + s, 1500);
++        }
++        assert_eq!((r.stats().signatures, r.stats().dropped), (RECORDS as u64, 1));
++    }
++
+     #[test]
+     fn the_limit() {
+         for (word, us) in [(None, 1500), (Some("1200"), 1200), (Some("99"), 1500), (Some("100001"), 1500), (Some("x"), 1500), (Some(""), 1500)] {
+--- a/rust/metal-plan/src/lib.rs
++++ b/rust/metal-plan/src/lib.rs
+@@ -24,7 +24,7 @@ pub mod resource;
+ pub mod sync;
+ 
+ pub use batch_builder::*;
+-pub use fbf_record::{fbf_record_measured, fbf_record_times};
++pub use fbf_record::{fbf_record_measured, fbf_record_restart, fbf_record_stats, fbf_record_times, FbfRecordStats};
+ pub use layout::*;
+ pub use render_pass::*;
+ pub use resource::*;
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -803,6 +803,8 @@ struct FbfStamps {
+     /// A part is free while nobody else holds its `Arc`; a commit that fails lets go of it by itself.
+     parts: Vec<Arc<()>>,
+     submits: std::collections::VecDeque<FbfStampedSubmit>,
++    /// The address space the records were made in.
++    generation: u64,
+ }
+ 
+ #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
+@@ -885,8 +887,12 @@ impl DeviceInner {
+ 
+     /// Gives the times of the submits that have retired to their records.
+     fn read_fbf_stamps(&mut self) {
++        let generation = self.backend.address_space_generation();
++        if std::mem::replace(&mut self.fbf_stamps.generation, generation) != generation {
++            metal_plan::fbf_record_restart(); // a device reset (or the first commit, which has nothing to forget)
++        }
+         let Some((as_gen, token, _, ptr)) = self.fbf_stamps.bo else { return };
+-        if as_gen != self.backend.address_space_generation() {
++        if as_gen != generation {
+             return;
+         }
+         let mut visible = false;
+@@ -1977,6 +1983,14 @@ pub extern "C" fn nm_v2_device_get_telemetry(
+     })
+ }
+ 
++/// Baldur (nm-fbf-gmem=4): the counts of this process's pass records, for the log.
++#[unsafe(no_mangle)]
++pub extern "C" fn nm_v2_fbf_record_stats(out: *mut metal_plan::FbfRecordStats) {
++    if !out.is_null() {
++        unsafe { out.write(metal_plan::fbf_record_stats()) };
++    }
++}
++
+ #[unsafe(no_mangle)]
+ pub extern "C" fn nm_v2_device_reset_telemetry(dev: *mut NmV2Device) -> i32 {
+     guard_ffi(|| {
+@@ -10551,6 +10565,7 @@ pub extern "C" fn nm_v2_wait_fence(
+                         Err(backend_xnu_adreno::XnuAdrenoError::IoKitError { status, .. })
+                             if status == K_IORETURN_ABORTED =>
+                         {
++                            metal_plan::fbf_record_restart();
+                             if let Ok(mut g) = d.inner.lock() {
+                                 let as_gen = g.backend.address_space_generation();
+                                 let fence = NmFenceToken::new(
+@@ -10665,7 +10680,10 @@ pub extern "C" fn nm_v2_wait_fence(
+                         g.sync_registry_generation();
+                         return NM_V2_ERR_FAULT;
+                     }
+-                    Err(_) => {
++                    Err(e) => {
++                        if matches!(e, backend_xnu_adreno::XnuAdrenoError::IoKitError { status, .. } if status == K_IORETURN_ABORTED) {
++                            metal_plan::fbf_record_restart();
++                        }
+                         let _ = g.backend.poll_status();
+                         return NM_V2_ERR_FAULT;
+                     }

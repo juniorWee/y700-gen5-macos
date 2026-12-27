@@ -1,0 +1,32 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 13:13:17
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-23 13:13:17
+@@ -462,7 +462,18 @@
+     if (!sandboxed) return false;
+     const int kFilterPath = 1;                  // SANDBOX_FILTER_PATH
+     const int kNoReport = 0x40000000;           // SANDBOX_CHECK_NO_REPORT
+-    return fn(getpid(), "file-write-create", kFilterPath | kNoReport, path) != 0;
++    // BALDUR: for a path that does not exist yet sandbox_check answers "denied" whatever the profile says (macOS 27: a file in a directory
++    // the profile opens is refused by the check and then created without trouble). So every sandboxed process went without a cache and
++    // compiled all its shaders again at each start (System Settings' pages: 32 to 96). The nearest directory that exists is asked about.
++    char at[1024];
++    if (strlcpy(at, path, sizeof(at)) >= sizeof(at)) return true;
++    while (access(at, F_OK) != 0) {
++        char *slash = strrchr(at, '/');
++        if (!slash || slash == at) break;
++        *slash = '\0';
++    }
++    char real[PATH_MAX];                        // the profile knows /private/var, not /var
++    return fn(getpid(), "file-write-create", kFilterPath | kNoReport, realpath(at, real) ? real : at) != 0;
+ }
+ 
+ static BOOL nm_v2_probe_writable_dir(NSFileManager *fm, NSString *dir, const char *metalFilePrefix) {
+@@ -502,7 +513,8 @@
+                      utf8, (int)getpid(), (unsigned)arc4random());
+     }
+     if (n <= 0 || (size_t)n >= sizeof(probePath)) return NO;
+-    if (nm_v2_shcache_create_denied(probePath)) return NO;  // S12-010: same, for the probe file
++    // S12-010: same, for the probe file. A Metal-named file may be allowed where its directory is not: that one is simply tried.
++    if (!(metalFilePrefix && metalFilePrefix[0]) && nm_v2_shcache_create_denied(probePath)) return NO;
+     const int fd = open(probePath, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+     if (fd < 0) return NO;
+     close(fd);

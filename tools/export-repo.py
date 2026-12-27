@@ -156,7 +156,7 @@ def main():
         copy(path, out / 'patches/nm' / path.name)
     for path in (LAB / 'patches/nmp3').glob('*.patch'):   # our patches on the nm-a840-p3 branch (0008 profiler words, 0009 capture wait)
         copy(path, out / 'patches/nmp3' / path.name)
-    for sub in ('nmp3v', 'nmshader', 'nmshader/mesa', 'nmgmem'):   # nmgmem: nmp3v + 0015, tile memory only for passes that draw much   # the profiler series with per-draw timings (0013, 0014); the fewer-compiles series (0009, mesa 0023)
+    for sub in ('nmp3v', 'nmshader', 'nmshader/mesa', 'nmgmem', 'nmdayg'):   # nmdayg: the everyday series with the rule by the record (0010 to 0014)   # nmgmem: nmp3v + 0015, tile memory only for passes that draw much   # the profiler series with per-draw timings (0013, 0014); the fewer-compiles series (0009, mesa 0023)
         for path in (LAB / 'patches' / sub).glob('*.patch'):
             copy(path, out / 'patches' / sub / path.name)
     # Written, but in no image: for people who want to go on from there.

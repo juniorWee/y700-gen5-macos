@@ -1,0 +1,51 @@
+Baldur: the pass profiler from the boot line: nm-prof=1, nm-prof-every=16|64|256 (nmgmem 0008)
+
+patches/nmgmem/0008 on patches/nmday (NativeMetal e6fc480 + mzakamin-hub's series at 9a11129 + 0001 to 0009), without a change. In this series
+because 0011 to 0013 stand on it, and so that the everyday plug-in can be profiled without another build. An everyday image has none of the words:
+then nothing here does anything.
+
+NATIVE_METAL_PROFILE_PASSES has no boot word; WindowServer gets its environment from the boot line only. The profiler waits for the fence of
+every submit it reports, so NATIVE_METAL_PROFILE_PASSES_EVERY=N arms every Nth submit only (if it has a render pass) and leaves the others as they are.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -3183,6 +3183,18 @@ static bool nm_v2_fbf_gmem_on(void) {
+     }();
+     return on;
+ }
++// Baldur: the pass profiler itself from the boot line (RAM boots only). nm-prof=1 -> NATIVE_METAL_PROFILE_PASSES=1; the report
++// of every Nth submit only with nm-prof-every=16|64|256 -> NATIVE_METAL_PROFILE_PASSES_EVERY (the profiler waits for the
++// fence of every submit it reports, so a report of every submit would serialise the frames it measures).
++__attribute__((constructor)) static void nm_v2_prof_bridge(void) {
++    if (getenv("NATIVE_METAL_PROFILE_PASSES") == nullptr && nm_v2_boot_word_present("nm-prof=1"))
++        setenv("NATIVE_METAL_PROFILE_PASSES", "1", 0);
++    if (getenv("NATIVE_METAL_PROFILE_PASSES_EVERY") == nullptr) {
++        if (nm_v2_boot_word_present("nm-prof-every=16")) setenv("NATIVE_METAL_PROFILE_PASSES_EVERY", "16", 0);
++        else if (nm_v2_boot_word_present("nm-prof-every=64")) setenv("NATIVE_METAL_PROFILE_PASSES_EVERY", "64", 0);
++        else if (nm_v2_boot_word_present("nm-prof-every=256")) setenv("NATIVE_METAL_PROFILE_PASSES_EVERY", "256", 0);
++    }
++}
+ // iceland NMX (patch 0039): on the Adreno 840 every render-encoder memory barrier is a full drain. Upstream's OPT-NM1
+ // sends a fragment -> fragment render-target barrier (RenderBox's in-encoder coverage read-back, -textureBarrier) as a
+ // framebuffer-fetch-only barrier: the pass may stay in GMEM, where only WFI + UCHE invalidate run (a shader that
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -9127,7 +9127,17 @@ fn batch_commit_impl(
+                 let has_work = (prepared.telemetry.gmem_pass_count
+                     + prepared.telemetry.sysmem_pass_count)
+                     >= 1;
+-                if prof_on && has_work && native_metal_schema::is_gen8_adreno_chip(d.chip_id) {
++                // Baldur: NATIVE_METAL_PROFILE_PASSES_EVERY=N arms (and so reports, and waits for) every Nth submit only.
++                static PROF_EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++                let prof_every = *PROF_EVERY.get_or_init(|| {
++                    std::env::var("NATIVE_METAL_PROFILE_PASSES_EVERY")
++                        .ok()
++                        .and_then(|v| v.parse::<u64>().ok())
++                        .filter(|v| *v >= 1)
++                        .unwrap_or(1)
++                });
++                let prof_due = g.telemetry.submit_count.saturating_add(1) % prof_every == 0;
++                if prof_on && has_work && prof_due && native_metal_schema::is_gen8_adreno_chip(d.chip_id) {
+                     let need_prof_alloc = match g.profile_ts_bo {
+                         Some((saved_gen, tok, va, ptr)) if saved_gen == as_gen && va != 0 && ptr != 0 => {
+                             prof_va = va;

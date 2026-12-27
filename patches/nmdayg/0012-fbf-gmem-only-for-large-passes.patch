@@ -1,0 +1,481 @@
+Baldur: boot words nm-fbf-gmem=2 and =3, tile memory only for framebuffer-fetch passes that draw much (nmgmem 0015)
+
+patches/nmgmem/0015 on this series. Here for its parts that 0013 uses (the cover in the BeginPass record, the planner's question); the words 2 and
+3 lost against 4 (rounds 131, 132 and 144) and are not for everyday use. Left out: the exception from the bandwidth model nm-gmem-bw=1 (upstream
+0178, not in 9a11129). The rest is the same code.
+
+nm-fbf-gmem=1 sends every eligible framebuffer-fetch pass of the A840 to tile memory; 2 sends only a pass whose draws together cover the
+target at least 2.0 times, 3 one that covers it at least 3.0 times.
+- The area of a draw is its scissor (viewport 0), clipped to the target; without a scissor since the pass began, the whole target. An
+  indirect draw counts once. The sum is taken after pass fusion, as the draw count is.
+- With 2 or 3, and only then, the ratio goes to the profiler in the BeginPass record: the pass's line ends with `cover=2.43`. No packet changes.
+- As with 1, the encoder writes its fragment -> fragment render-target barriers as framebuffer-fetch-only ones, before the planner knows
+  where the pass goes. A pass that stays in system memory has those instead of 0039's general barrier; the drain before each reading draw
+  (0038) stays. NOT SAFE ON THIS BASE WITHOUT 0014: at 9a11129 such a barrier drops the colour and depth caches without cleaning them.
+
+No word, 0 or 1: the plan and the stream are the ones before. Tests: fbf_gmem_by_drawn_area, use_resource_sp_stages_cs_tex_barrier
+(metal-plan), prof_pass_draw_tests, a8xx_perf_rules_test passdraws-on / passdraws-off.
+
+--- a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
++++ b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+@@ -213,6 +213,7 @@ typedef struct NmPm4PassProfileEntry {
+     uint32_t ts_end_slot;
+     uint32_t barriers_before;
+     uint32_t fs_stats;    /* bits0..5=max_full_regs, 6..11=max_half_regs, 12=spill, 13=w64, 14=late_z, 15=kill, 16=prefetch, 17..24=max_instrlen, 25=fb_fetch */
++    uint32_t cover;       /* Baldur nm-fbf-gmem=2, 3: how often the draws cover the target, in hundredths (the planner's); else 0 */
+ } NmPm4PassProfileEntry;
+ 
+ /* Baldur: what happens inside a render pass of more than NM_PM4_PROF_PASS_PIXELS pixels, for an armed batch and only with
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -5161,6 +5161,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                                 pe.ts_end_slot = prof_gmem_end;
+                                 pe.barriers_before = t_prof.cur_barriers;
+                                 pe.fs_stats = gmem_pstate.prof_fs_stats;
++                                pe.cover = static_cast<uint32_t>(cmd.inline_args[2] >> 32);
+                                 t_prof.cur_barriers = 0u;
+                                 t_prof.entries.push_back(pe);
+                             }
+@@ -5422,6 +5423,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                         if (sys_fb_raster_order) pe.flags |= (1u << 10);
+                         if (sys_has_any_barrier) pe.flags |= (1u << 11);
+                         if (raster_order_feedback) pe.flags |= (1u << 12);
++                        pe.cover = static_cast<uint32_t>(cmd.inline_args[2] >> 32);
+                         pe.c0_fmt = rp.color_count > 0u ? rp.colors[0].pixel_format : 0u;
+                         pe.ds_fmt = rp.has_depth_stencil ? rp.depth_stencil.pixel_format : 0u;
+                         pe.ts_start_slot = prof_sys_start;
+--- a/cpp/pm4-a8xx/tests/a8xx_perf_rules_test.cpp
++++ b/cpp/pm4-a8xx/tests/a8xx_perf_rules_test.cpp
+@@ -2735,7 +2735,7 @@ void test_compositor_vsc(bool on) {
+ // iceland FBF (0038): a 256 x 256 pass into a linear BGRA8 target: BEGIN_PASS, BIND plain, [viewport + scissor],
+ // DRAW, BIND B, DRAW, DRAW, BIND plain, DRAW, END_PASS. B reads colour attachment 0 (framebuffer fetch: fs_flags
+ // bits 8-15 = the colour mask) when `fetch`, else B is the plain pipeline again.
+-std::vector<uint8_t> make_fbf_batch(uint32_t render_mode, bool fetch, bool scissor, uint32_t w = 256u, uint32_t h = 256u) {
++std::vector<uint8_t> make_fbf_batch(uint32_t render_mode, bool fetch, bool scissor, uint32_t w = 256u, uint32_t h = 256u, uint32_t cover = 243u) {
+     Pipe plain = blend_pipe();
+     Pipe reader = blend_pipe();
+     if (fetch) reader.pl.fs_flags |= (1u << 8);
+@@ -2807,6 +2807,7 @@ std::vector<uint8_t> make_fbf_batch(uint32_t render_mode, bool fetch, bool sciss
+         c.payload_bytes = sizeof(rp);
+         c.inline_args[0] = 1;
+         c.inline_args[1] = 1;
++        c.inline_args[2] = static_cast<uint64_t>(cover) << 32;   // the planner's cover (nm-fbf-gmem=2, 3): for the profiler, nothing in the stream
+         cmds.push_back(c);
+         rels.push_back(NmRelocEntry{0, 0, 0, kColorVa, 2, 0});
+     }
+@@ -3312,7 +3313,7 @@ void test_profiler(bool prof_on) {
+ // armed stream has none of them. "rest" is the sum of the stream with every timestamp taken out: it must be the same in the
+ // passdraws-on and the passdraws-off run (the switch is read once per process, so the caller compares the two outputs).
+ void test_pass_draws(bool on) {
+-    static_assert(sizeof(NmPm4PassProfileDraw) == 64u && sizeof(NmPm4PassProfileEntry) == 40u);  // the mirrors in lib.rs
++    static_assert(sizeof(NmPm4PassProfileDraw) == 64u && sizeof(NmPm4PassProfileEntry) == 44u);  // the mirrors in lib.rs
+     constexpr uint32_t kA840 = 0x44050a31u;
+     constexpr uint64_t kTsVa = 0x0000000112000000ULL;
+     struct {
+@@ -3337,6 +3338,7 @@ void test_pass_draws(bool on) {
+         uint32_t slots = 0u, b0 = 0u, b1 = 0u;
+         const uint32_t ne = nm_pm4_a8xx_profile_take(e, 16, &slots, &b0, &b1);
+         CHECK(ne == 1u && e[0].kind == (k.sysmem ? 2u : 1u), "%s: %u entries, kind %u", k.name, ne, e[0].kind);
++        CHECK(e[0].cover == 243u, "%s: cover %u", k.name, e[0].cover);
+         CHECK(b0 == 0u && b1 == slots - 1u && e[0].ts_end_slot == slots - 2u, "%s: slots batch %u..%u pass ..%u of %u", k.name,
+               b0, b1, e[0].ts_end_slot, slots);
+         std::vector<uint32_t> stamps;   // slot numbers in the order of the stream
+@@ -3420,6 +3422,12 @@ void test_pass_draws(bool on) {
+     std::vector<uint32_t> words;
+     CHECK(emit(kA840, true, make_fbf_batch(NM_RENDER_MODE_SYSMEM, true, true, 3040, 1904), &words) == NM_EMIT_OK, "unarmed emit");
+     for (const Op &op : decode_pkt7(words)) CHECK(op.opcode != CP_REG_TO_MEM, "a timestamp in a stream that is not armed");
++    for (uint32_t mode : {NM_RENDER_MODE_SYSMEM, NM_RENDER_MODE_GMEM}) {
++        std::vector<uint32_t> with, without;
++        CHECK(emit(kA840, true, make_fbf_batch(mode, true, true, 3040, 1904), &with) == NM_EMIT_OK, "emit with a cover");
++        CHECK(emit(kA840, true, make_fbf_batch(mode, true, true, 3040, 1904, 0u), &without) == NM_EMIT_OK, "emit without a cover");
++        CHECK(!with.empty() && with == without, "mode %u: the planner's cover changes the stream", mode);
++    }
+     uint64_t sum = 1469598103934665603ULL;
+     for (uint32_t w : words) sum = (sum ^ w) * 1099511628211ULL;
+     std::printf("not armed: %zu words, sum %016llx\n", words.size(), (unsigned long long)sum);
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -3174,12 +3174,18 @@ static bool nm_v2_boot_word_present(const char *word) {
+ __attribute__((constructor)) static void nm_v2_fbf_gmem_bridge(void) {
+     if (getenv("NM_A840_FBF_GMEM") == nullptr && nm_v2_boot_word_present("nm-fbf-gmem=1"))
+         setenv("NM_A840_FBF_GMEM", "1", 0);
++    // Baldur: 2, 3 = only the passes whose draws cover the target that many times (the planner's fbf_gmem_wanted). The others stay in
++    // sysmem with the framebuffer-fetch-only barrier of 1, which cleans the colour but not the depth, and the drain before each reading draw.
++    if (getenv("NM_A840_FBF_GMEM") == nullptr && nm_v2_boot_word_present("nm-fbf-gmem=2"))
++        setenv("NM_A840_FBF_GMEM", "2", 0);
++    if (getenv("NM_A840_FBF_GMEM") == nullptr && nm_v2_boot_word_present("nm-fbf-gmem=3"))
++        setenv("NM_A840_FBF_GMEM", "3", 0);
+ }
+ static bool nm_v2_fbf_gmem_on(void) {
+     static const bool on = []() {
+         const char *e = getenv("NM_A840_FBF_GMEM");
+         const char *f = getenv("NATIVE_METAL_FORCE_SYSMEM");
+-        return e != nullptr && e[0] == '1' && !(f != nullptr && f[0] == '1');
++        return e != nullptr && e[0] >= '1' && e[0] <= '3' && !(f != nullptr && f[0] == '1');
+     }();
+     return on;
+ }
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -34,15 +34,44 @@ fn disable_cs_tex_membarrier_from(value: Option<&str>) -> bool {
+ /// S16 K3 GN-04 step 2: framebuffer-fetch passes the encoder defaulted to sysmem return to the GMEM decision on the
+ /// A840. Default off until the cfbf A/B passes: on with `NM_A840_FBF_GMEM=1` (the ObjC boot word `nm-fbf-gmem=1`
+ /// sets it at dylib load); off again with `NM_A840_FBF_GMEM=0`. An explicit `NATIVE_METAL_FORCE_SYSMEM=1` wins.
+-fn fbf_gmem_enabled_from(on: Option<&str>, force_sysmem: Option<&str>) -> bool {
+-    matches!(on, Some("1")) && !matches!(force_sysmem, Some("1"))
++///
++/// Baldur: 1 sends every such pass to GMEM, 2 or 3 (`nm-fbf-gmem=2`, `=3`) only one whose draws together cover the target that many
++/// times. GMEM first loads the whole target, 0.7 ms for the panel's, which only a pass that draws much wins back (rounds 116 to 119:
++/// 11 to 13 targets 2.97 -> 1.34 ms, below 2.6 targets slower). A draw covers its scissor, clipped to the target; without one, all.
++fn fbf_gmem_mode_from(on: Option<&str>, force_sysmem: Option<&str>) -> u32 {
++    match on {
++        _ if matches!(force_sysmem, Some("1")) => 0,
++        Some("1") => 1,
++        Some("2") => 2,
++        Some("3") => 3,
++        _ => 0,
++    }
++}
++
++/// Whether an eligible pass goes to GMEM: `drawn` is the sum of its draws' areas, `target` the target's, in pixels.
++fn fbf_gmem_wanted(mode: u32, drawn: u64, target: u64) -> bool {
++    mode == 1 || (mode >= 2 && drawn >= target.saturating_mul(u64::from(mode)))
++}
++
++fn scissor_area(s: &ScissorRect, width: u32, height: u32) -> u64 {
++    u64::from(s.width.min(width.saturating_sub(s.x))) * u64::from(s.height.min(height.saturating_sub(s.y)))
++}
++
++#[cfg(test)]
++thread_local! {
++    /// Test override of the mode (the real one is read once per process).
++    pub(crate) static FBF_GMEM_TEST: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+ }
+ 
+ #[inline]
+-fn fbf_gmem_enabled() -> bool {
+-    static FLAG: OnceLock<bool> = OnceLock::new();
+-    *FLAG.get_or_init(|| {
+-        fbf_gmem_enabled_from(
++fn fbf_gmem_mode() -> u32 {
++    #[cfg(test)]
++    if let Some(v) = FBF_GMEM_TEST.with(std::cell::Cell::get) {
++        return v;
++    }
++    static MODE: OnceLock<u32> = OnceLock::new();
++    *MODE.get_or_init(|| {
++        fbf_gmem_mode_from(
+             std::env::var("NM_A840_FBF_GMEM").ok().as_deref(),
+             std::env::var("NATIVE_METAL_FORCE_SYSMEM").ok().as_deref(),
+         )
+@@ -3511,14 +3540,35 @@ impl CommandPlan {
+             );
+         }
+         // Draws per pass after fusion (an indirect draw counts its maximum draw count), for the
+-        // single-draw Load+Store SYSMEM routing below.
++        // single-draw Load+Store SYSMEM routing below. And the sum of their areas, for nm-fbf-gmem=2 and 3 (an indirect draw once).
+         let pass_draw_counts = &mut scratch.pass_draw_counts;
++        let pass_drawn_areas = &mut scratch.pass_drawn_areas;
+         {
+             let mut scan_pid: u32 = 0;
++            let (mut width, mut height, mut draw_area) = (0u32, 0u32, 0u64);
+             for op in &self.ops {
+                 let draws = match op {
+-                    PlannedOp::BeginPass { pass_id, .. } => {
++                    PlannedOp::BeginPass { pass_id, desc, .. } => {
+                         scan_pid = *pass_id;
++                        (width, height) = desc.map_or((0, 0), |d| {
++                            let rp = &self.arenas.pass_descs[d as usize];
++                            (rp.render_width, rp.render_height)
++                        });
++                        draw_area = u64::from(width) * u64::from(height);
++                        continue;
++                    }
++                    PlannedOp::SetViewportScissor { scissor, viewport_index, .. } => {
++                        if *viewport_index == 0 {
++                            draw_area = scissor_area(scissor, width, height);
++                        }
++                        continue;
++                    }
++                    PlannedOp::SetViewportsScissors { entries } => {
++                        if let Some((_, scissor, _, _)) =
++                            entries.of(&self.arenas.viewports).iter().rfind(|e| e.2 == 0)
++                        {
++                            draw_area = scissor_area(scissor, width, height);
++                        }
+                         continue;
+                     }
+                     PlannedOp::EndPass { .. } => {
+@@ -3536,6 +3586,10 @@ impl CommandPlan {
+                         pass_draw_counts.resize(idx + 1, 0);
+                     }
+                     pass_draw_counts[idx] = pass_draw_counts[idx].saturating_add(draws);
++                    if idx >= pass_drawn_areas.len() {
++                        pass_drawn_areas.resize(idx + 1, 0);
++                    }
++                    pass_drawn_areas[idx] = pass_drawn_areas[idx].saturating_add(draw_area);
+                 }
+             }
+         }
+@@ -3598,6 +3652,7 @@ impl CommandPlan {
+                     let mut vis_buf_va = 0u64;
+                     let mut vis_buf_size = 0u64;
+                     let mut vis_flag_bit = 0u64;
++                    let mut fbf_cover_bits = 0u64;
+                     let mut vis_reloc: Option<(u32, u64, u32)> = None;
+                     if let Some(rp) = desc.map(|i| &arenas.pass_descs[i as usize]) {
+                         let mut pl = NmRenderPassBeginPayload {
+@@ -4447,13 +4502,21 @@ impl CommandPlan {
+                         // 1x passes with a colour attachment, no general mid-pass barrier; everything else keeps
+                         // the encoder's sysmem. Default off, on with the boot word nm-fbf-gmem=1
+                         // (NM_A840_FBF_GMEM=1 in the environment); an explicit NATIVE_METAL_FORCE_SYSMEM=1 wins.
+-                        let fbf_gmem_override = rp.render_mode == RenderMode::Sysmem
+-                            && fbf_gmem_enabled()
++                        let fbf_gmem_eligible = rp.render_mode == RenderMode::Sysmem
+                             && self.chip_id == 0x4405_0a31
+                             && has_fb_fetch_barrier
+                             && samples <= 1
+                             && rp.color_attachments.iter().any(|a| a.texture.id != 0)
+                             && !has_pass_flag(pass_flags, pass_id, PASS_FLAG_MIDPASS_BARRIER);
++                        let fbf_mode = fbf_gmem_mode();
++                        let drawn = pass_drawn_areas.get(pass_id as usize).copied().unwrap_or(0);
++                        let target = u64::from(rp.render_width) * u64::from(rp.render_height);
++                        let fbf_gmem_override = fbf_gmem_eligible && fbf_gmem_wanted(fbf_mode, drawn, target);
++                        // nm-fbf-gmem=2, 3: the ratio that decided, in hundredths, for the pass profiler's line (`cover=`);
++                        // at least 1, since 0 there means a pass that was not weighed.
++                        if fbf_gmem_eligible && fbf_mode >= 2 {
++                            fbf_cover_bits = (drawn.saturating_mul(100) / target.max(1)).clamp(1, u64::from(u32::MAX)) << 32;
++                        }
+                         if rp.render_mode == RenderMode::Gmem || fbf_gmem_override {
+                             let has_feedback =
+                                 has_pass_flag(pass_flags, pass_id, PASS_FLAG_SELF_FEEDBACK);
+@@ -4895,7 +4958,7 @@ impl CommandPlan {
+                         begin_pass_flags::RASTER_ORDER_FEEDBACK
+                     } else {
+                         0
+-                    } | vis_flag_bit;
++                    } | vis_flag_bit | fbf_cover_bits;
+                     commands.push(NmCommandRecord {
+                         opcode: CommandOpcode::BeginPass as u16,
+                         flags: if unsplittable {
+@@ -4908,7 +4971,7 @@ impl CommandPlan {
+                         resource_count: 0,
+                         payload_offset: pay_off,
+                         payload_bytes: pay_len,
+-                        // inline_args[2]: bit 0 = raster-ordered feedback, bit 1 = visibility accumulate.
++                        // inline_args[2]: bit 0 = raster-ordered feedback, bit 1 = visibility accumulate, bits 32..63 = fbf_cover_bits.
+                         // inline_args[3..4]: visibilityResultBuffer GPU VA and size (0 when unused).
+                         inline_args: [
+                             u64::from(pass_id),
+@@ -7704,6 +7767,7 @@ pub struct PrepareScratch {
+     hazards: HazardTracker,
+     pass_flags: Vec<u8>,
+     pass_draw_counts: Vec<u32>,
++    pass_drawn_areas: Vec<u64>,
+     pass_ds_read_only: Vec<bool>,
+     pass_depth_read_only: Vec<bool>,
+     pass_stencil_read_only: Vec<bool>,
+@@ -7738,6 +7802,8 @@ impl PrepareScratch {
+         self.pass_flags.resize(need_passes, 0);
+         self.pass_draw_counts.clear();
+         self.pass_draw_counts.resize(need_passes, 0);
++        self.pass_drawn_areas.clear();
++        self.pass_drawn_areas.resize(need_passes, 0);
+         self.pass_ds_read_only.clear();
+         self.pass_ds_read_only.resize(need_passes, false);
+         self.pass_depth_read_only.clear();
+@@ -10800,12 +10866,25 @@ mod occlusion_query_tests {
+         assert!(!disable_cs_tex_membarrier_from(Some("")));
+         assert!(!disable_cs_tex_membarrier_from(Some("0")));
+         assert!(disable_cs_tex_membarrier_from(Some("1")));
+-        // nm-fbf-gmem: default off, on only with NM_A840_FBF_GMEM=1, never over an explicit force-sysmem.
+-        assert!(!fbf_gmem_enabled_from(None, None));
+-        assert!(!fbf_gmem_enabled_from(Some("0"), None));
+-        assert!(fbf_gmem_enabled_from(Some("1"), None));
+-        assert!(fbf_gmem_enabled_from(Some("1"), Some("0")));
+-        assert!(!fbf_gmem_enabled_from(Some("1"), Some("1")));
++        // nm-fbf-gmem: default off, on only with NM_A840_FBF_GMEM=1, 2 or 3, never over an explicit force-sysmem.
++        assert_eq!(fbf_gmem_mode_from(None, None), 0);
++        assert_eq!(fbf_gmem_mode_from(Some("0"), None), 0);
++        assert_eq!(fbf_gmem_mode_from(Some("4"), None), 0);
++        for (word, mode) in [("1", 1), ("2", 2), ("3", 3)] {
++            assert_eq!(fbf_gmem_mode_from(Some(word), None), mode);
++            assert_eq!(fbf_gmem_mode_from(Some(word), Some("0")), mode);
++            assert_eq!(fbf_gmem_mode_from(Some(word), Some("1")), 0);
++        }
++        // 1 always, 2 from twice the target on, 3 from three times on, 0 never.
++        let panel = 3040 * 1904;
++        for (drawn, two) in [(0, false), (panel, false), (2 * panel - 1, false), (2 * panel, true), (u64::MAX, true)] {
++            assert!(!fbf_gmem_wanted(0, drawn, panel) && fbf_gmem_wanted(1, drawn, panel));
++            assert_eq!(fbf_gmem_wanted(2, drawn, panel), two, "{drawn}");
++            assert_eq!(fbf_gmem_wanted(3, drawn.saturating_add(panel), panel), two, "{drawn}");
++        }
++        // A scissor counts only as far as it lies on the target.
++        let area = |x, y, width, height| scissor_area(&ScissorRect { x, y, width, height }, 100, 50);
++        assert_eq!((area(0, 0, 100, 50), area(90, 40, 100, 50), area(100, 0, 5, 5), area(0, 0, 0, 50)), (5000, 100, 0, 0));
+ 
+         let mut reg = ResourceRegistry::new(1, MemoryLimits::default());
+         let buf = reg_buf(&mut reg, 10, 4096);
+--- a/rust/metal-plan/src/lib.rs
++++ b/rust/metal-plan/src/lib.rs
+@@ -1859,6 +1859,126 @@ mod tests {
+         );
+     }
+ 
++    /// Baldur (nm-fbf-gmem=2, 3): of the framebuffer-fetch passes the encoder gave sysmem, those whose draws cover the target two or
++    /// three times go to GMEM. The areas are the scissors', state from the draw before, and the ratio travels in the BeginPass record.
++    #[test]
++    fn fbf_gmem_by_drawn_area() {
++        use crate::batch_builder::FBF_GMEM_TEST;
++        use native_metal_schema::{CommandOpcode, LoadAction, PrimitiveType, RenderMode, StoreAction};
++
++        let mut reg = ResourceRegistry::new(1, MemoryLimits::default());
++        let mut cache = CacheOwnershipTracker::default();
++        let rt = reg
++            .register_resource(
++                NmResourceDescriptor {
++                    token: NmResourceToken { id: 840, generation: 1, kind: ResourceKind::Texture2D as u16, flags: 0 },
++                    gpu_addr: NmGpuAddress {
++                        va: ADRENO740_VA_START + 0x4800_0000,
++                        address_space_generation: 1,
++                        size_bytes: 4096 * 768,
++                        align_bytes: 4096,
++                        flags: 0,
++                    },
++                    visibility: NmVisibilityContract {
++                        coherency_mode: CoherencyMode::OwnedCoherent as u32,
++                        cpu_access_mask: 0,
++                        gpu_access_mask: 3,
++                        capability_flags: visibility_flags::GMEM_APPROVED_BY_BACKEND,
++                    },
++                    layout: ImageLayout::Linear as u16,
++                    pixel_format: PixelFormat::Bgra8Unorm as u16,
++                    width: 1024,
++                    height: 768,
++                    stride_bytes: 4096,
++                },
++                None,
++                None,
++            )
++            .unwrap();
++        let vp = ViewportRect { origin_x: 0.0, origin_y: 0.0, width: 1024.0, height: 768.0, znear: 0.0, zfar: 1.0 };
++        let sc = |width, height| ScissorRect { x: 0, y: 0, width, height };
++        // Each entry is one draw behind a new scissor (None: the state stays as it is). Returns (went to GMEM, hundredths).
++        let mut run = |mode: u32, chip: u32, fetch: bool, draws: &[Option<ScissorRect>]| {
++            FBF_GMEM_TEST.with(|c| c.set(Some(mode)));
++            let mut p = CommandPlan::new(860, BackendKind::XnuAdreno, 0, batch_flags::RELEASE_NO_SAMPLING | batch_flags::ALLOW_GMEM_BINNING);
++            p.set_chip_id(chip);
++            // A pass before it that covers its own target ten times: nothing of it may count for the next one.
++            for (n, body) in [&[None; 10][..], draws].into_iter().enumerate() {
++                p.begin_render_pass_with_desc(
++                    RenderPassDescriptor {
++                        color_attachments: vec![RenderPassAttachment {
++                            texture: rt,
++                            resolve_texture: None,
++                            load_action: LoadAction::Load,
++                            store_action: StoreAction::Store,
++                            clear_value: [0; 4],
++                        }],
++                        depth_stencil_attachment: None,
++                        render_width: 1024,
++                        render_height: 768,
++                        sample_count: 1,
++                        render_mode: RenderMode::Sysmem,
++                        stencil_clear_value: 0,
++                        stencil_flags: 0,
++                    },
++                    true,
++                )
++                .unwrap();
++                for (i, scissor) in body.iter().enumerate() {
++                    // By both calls; another viewport's scissor does not count.
++                    if let Some(s) = scissor {
++                        if i % 2 == 0 {
++                            p.set_viewport_and_scissor(vp, *s, 0).unwrap();
++                            p.set_viewport_and_scissor(vp, sc(1, 1), 1).unwrap();
++                        } else {
++                            p.set_viewports_and_scissors(vec![(vp, sc(1, 1), 1), (vp, *s, 0)]).unwrap();
++                        }
++                    }
++                    if fetch && n == 1 {
++                        p.explicit_barrier_ex(true, true, true);
++                    }
++                    p.draw_primitives(PrimitiveType::TriangleList, 0, 3, 1, 0).unwrap();
++                }
++                p.end_render_pass().unwrap();
++            }
++            let batch = p.freeze_to_batch(&reg, &mut cache, 1).unwrap();
++            FBF_GMEM_TEST.with(|c| c.set(None));
++            let hdr = validate_command_batch(&batch.batch_bytes, 1).unwrap();
++            let records = &batch.batch_bytes[hdr.commands_offset as usize..];
++            let cover = (0..batch.command_count)
++                .map(|i| unsafe { core::ptr::read_unaligned(records.as_ptr().cast::<native_metal_schema::NmCommandRecord>().add(i)) })
++                .filter(|c| c.opcode == CommandOpcode::BeginPass as u16)
++                .nth(1)
++                .unwrap()
++                .inline_args[2] >> 32;
++            assert_eq!(batch.telemetry.gmem_pass_count + batch.telemetry.sysmem_pass_count, 2);
++            (batch.telemetry.gmem_pass_count == 1, cover)
++        };
++        let a840 = 0x4405_0a31;
++        let whole = Some(sc(1024, 768));
++        let small = Some(sc(64, 64));
++        let two_whole = [whole, small, small, whole];
++        let small_ones = [small; 36];
++        // The word off or 1: as before, and no ratio.
++        assert_eq!(run(0, a840, true, &two_whole), (false, 0));
++        assert_eq!(run(1, a840, true, &two_whole), (true, 0));
++        assert_eq!(run(1, a840, true, &small_ones), (true, 0));
++        // 2: from twice the target on. A draw without a scissor of its own counts with the last one, or the whole target.
++        assert_eq!(run(2, a840, true, &two_whole), (true, 201));
++        assert_eq!(run(2, a840, true, &[whole, small, None, None]), (false, 101));
++        assert_eq!(run(2, a840, true, &small_ones), (false, 18));
++        assert_eq!(run(2, a840, true, &[None, None]), (true, 200));
++        assert_eq!(run(2, a840, true, &[Some(sc(1024, 767)), Some(sc(1024, 768))]), (false, 199));
++        assert_eq!(run(2, a840, true, &[Some(sc(u32::MAX, u32::MAX)); 2]), (true, 200));
++        assert_eq!(run(2, a840, true, &[Some(sc(8, 8))]), (false, 1));
++        // 3: the same from three times on.
++        assert_eq!(run(3, a840, true, &two_whole), (false, 201));
++        assert_eq!(run(3, a840, true, &[whole; 3]), (true, 300));
++        // Not a pass the word is for: one that reads nothing, another chip.
++        assert_eq!(run(2, a840, false, &two_whole), (false, 0));
++        assert_eq!(run(2, 0x4305_0a01, true, &two_whole), (false, 0));
++    }
++
+     #[test]
+     fn phase3_layer4_and_layer5_msaa4x_resolve_vp16_present_edr() {
+         use native_metal_schema::{LoadAction, PrimitiveType, RenderMode, StoreAction};
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -654,6 +654,7 @@ struct NmPm4PassProfileEntry {
+     ts_end_slot: u32,
+     barriers_before: u32,
+     fs_stats: u32,
++    cover: u32,
+ }
+ 
+ /// Baldur (nm-prof-pass=1): mirror of `NmPm4PassProfileDraw` (pm4_a740_cabi.h): one draw, or one tile, of a large pass.
+@@ -695,6 +696,7 @@ fn prof_pass_flag_words(e: &NmPm4PassProfileEntry) -> String {
+     if on(10) { s.push_str(" overlap"); }
+     if on(11) { s.push_str(" barrier"); }
+     if on(12) { s.push_str(" order"); }
++    if e.cover != 0 { s.push_str(&format!(" cover={:.2}", e.cover as f64 / 100.0)); }
+     s
+ }
+ 
+@@ -19151,6 +19153,7 @@ mod prof_pass_draw_tests {
+         assert_eq!(prof_pass_flag_words(&entry(2, 1 << 3 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11, 2)), " c0=ubwc,load,store overlap barrier");
+         assert_eq!(prof_pass_flag_words(&entry(1, 1 << 2 | 1 << 4 | 1 << 7 | 1 << 12, 2)), " c0=tiled ds=plain,store order");
+         assert_eq!(prof_pass_flag_words(&entry(1, 0, 2)), " c0=linear");
++        assert_eq!(prof_pass_flag_words(&NmPm4PassProfileEntry { cover: 243, ..entry(1, 0, 2) }), " c0=linear cover=2.43");
+     }
+ 
+     #[test]
+@@ -19185,6 +19188,6 @@ mod prof_pass_draw_tests {
+     #[test]
+     fn mirror_has_the_size_of_the_c_struct() {
+         assert_eq!(core::mem::size_of::<NmPm4PassProfileDraw>(), 64);
+-        assert_eq!(core::mem::size_of::<NmPm4PassProfileEntry>(), 40);
++        assert_eq!(core::mem::size_of::<NmPm4PassProfileEntry>(), 44);
+     }
+ }

@@ -1291,8 +1291,12 @@ in the seventh night queue. Still two of three.
 `memory-kernel.txt` at 39 s has the three lines the ring had lost: `level 1 at 101 ms`, run 1 `left alone` as always, and `run 2, 133 MiB at 0x8b0000000: left alone, the
 image has no table of free memory (owned_memory_outside_ranges)`. The table is the loader's, and only an image whose `board.toml` asks for it gets one
 (`owned_memory_outside_ranges = 16` under the payload's `adt`, as "Who owns what there" says): `mem123-lab.sh` adds that line before it builds, `memvideo-lab.sh` did not, so
-rounds 130 and 143 tested nothing, as the rule says they must not without the table. The script now adds the same line; `memvideo3-lab` runs in the tenth night queue. Still two
-of three.
+rounds 130 and 143 tested nothing, as the rule says they must not without the table. The script now adds the same line; `memvideo3-lab` ran in the tenth night queue as round 147.
+
+**Round 147 (28 December, 04:07): the third clean round.** `memvideo3-lab`, 900 s, no panic, the video round as in rounds 130 and 143 (Safari 1,628 pictures, none
+dropped). With the table the test ran: `run 2, 133 MiB at 0x8b0000000: no other owner, and free in the firmware's map`, written in 175 ms, read at once with 0 of 34,048 pages
+differing, one atomic instruction in each page, `tested 133 MiB at 0x8b0000000: ok` at 104 s and again at 814 s, after the film and the encodes (`read before the reports:
+0 differ`). Three of three, the last under a film, so step 2 above (`=2`, the round that gives macOS the pages) is next; it needs someone at the tablet with a large document.
 
 ## The 45 % pass, draw by draw
 
