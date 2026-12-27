@@ -215,6 +215,20 @@ macOS there instead, a tablet that should only charge would start a whole system
 **What remains before the write to `boot_b`:** the power key (the owner, about 28 December), then **R4 from start 1** (the RAM is lost, starts 1 and 2 do not count any more), and R5:
 `baldur-m3-meas117c-lab.img` from RAM, after its restart `fastboot boot out/twin.img`. R3 and a look at the picture while somebody is there.
 
+**28 December 2026, 02:03 to 02:37, nobody at the tablet.** The same script, log `logs/ramtests-135.log` (private), run as the fifth night queue after the lab's rounds of the night, the
+charger attached, the battery at 100 %. Everything from RAM; nothing was written.
+
+| test | result | measured |
+|---|---|---|
+| **R1** | **good** again: Android from stage0, with root | `Kernel code` at `cc010000`, its kernel 23 s after the OKAY |
+| **R2** | **good**: macOS, restart after 300 s, Android back 6 minutes after the OKAY | log 135; macOS at second 55 of the kernel's clock, as on 26 December |
+| **R4**, starts 1 to 3 | macOS each time, as it should be | logs 136 to 138, 300 s each, Android back 6 minutes after each OKAY; the twin's macOS has no `baldur-start-counter`, so no counter lines |
+| **R4**, start 4 | **macOS, by the timing** (no root 4 minutes after the OKAY, Android 6 minutes after it, as after a run of 300 s); no kernel log of this start: the script's pull came back empty and the next queue's round then overwrote the flash ring | **proves nothing**, as "Through Android or not" says: Android ran between every two starts and had the counter's line in its own memory |
+
+So the counter is still untested, and this way cannot test it. **Next for R4:** a twin whose macOS restarts straight into fastboot, `autoreset=<s>` in its line (not seen on this tablet yet;
+a twin of the `grow380-lab` words with `autoreset=330 baldur-start-counter=1`), so that nothing runs between the four starts; the script then reads `start counter: found, start N`
+in each log and expects Android at once from the fourth. Until that, or an attended R4 with the tablet kept in fastboot by hand, W4 waits.
+
 ## Limits
 
 - **One key.** Volume Down and Power are on the power chip, behind another bus, and are not read. No touch.
