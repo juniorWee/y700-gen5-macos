@@ -632,7 +632,7 @@ to the new guard in a long row of rounds; how fast is what this test tells.
 
 ## The memory path
 
-Item 2 of `docs/plan-performance.md`, built on 26 December and **not yet run on the tablet**. Two things, one word each:
+Item 2 of `docs/plan-performance.md`, built on 26 December, run once on 27 December (round 106, half an answer: see "Round 106" below). Two things, one word each:
 
 - The bandwidth counter (`baldur-mem`, `package/BaldurPower/BandwidthCounter.h`). It counted right in every start and was refused, because the driver
   took the register's upper bits for part of the count. At the start 16, 48 and 400 MiB are now read, which shows how wide the count is, and the counter
@@ -665,7 +665,28 @@ panic. The counter and the cache pass or fail by themselves: a refused read of t
 `is refused (64 bits at once)`: the kernel's guarded read, which survives a refusal, loads 64 bits, and the registers have 32. One more round with
 `baldur-llcc=1 baldur-llcc-bare=1` reads them plainly. If the tablet starts anew in that one, the cache is out of reach: no `baldur-llcc` at all.
 
+### Round 106 (27 December): the counter counts, its peak is wrong, the cache is unknown
+
+Kernel 118 ran its 900 s and restarted; Android came back by itself. The kernel's ring of 512 KiB held only seconds 224 to 884: the network stack's
+socket dumps (`so_gencnt .. t_state ..`, one block per connection, every few seconds) fill it faster than anything else, and the unified log does not carry
+the kernel's own lines. So the counter's width lines, the five `Llcc: before:` lines, the `90 s later` line and the power chip's lines were gone.
+`board.toml` carries `msgbuf=1048576` since 27 December (the kernel's cap): about 22 minutes of ring, the whole round.
+
+What survived:
+
+| Line | Round 106 |
+| --- | --- |
+| `20 s by the work`, five of them | 150 to 241 MB/s on average, 13,370 to 23,583 at most; rung 0.5 to 0.7 of 9; memory 3221 MHz on average; 0 waited |
+| `300 s by the work`, two of them | 2,099 and 197 MB/s on average, **309,744 and 156,735 at most** |
+
+The count is no longer refused and the averages are what an idle desktop should show. The peaks are not: 309,744 MB/s is more than three times what the bus can carry
+(85 GB/s), so the 2 ms windows' peak is wrong, by the width or by the window's division. The policy follows the average (rung 1.9 of 9 while the reports were
+written), so it was not misled, but nothing may be built on the peak before the raw-register lines of a round with the larger ring have been read.
+
 ### The rounds after it
+
+The images `baldur-m3-mem118-1-lab.img`, `-2-` and `-3-` were built on 27 December (kernel 123, which also holds `baldur-more-memory` at its absent setting; `baldur-video-plugin=0`;
+the ring of 1 MiB); they wait for the first start of kernel 123 (the `shader` round) and run after tonight's list, each only if the one before passed by the rules below.
 
 `baldur-lab=880` in `package/BaldurDesktop/lab.sh` is this test and nothing else: twice in turn, `baldur-membench` in modes 1, 2 and 3 (`memory-1.txt`,
 `memory-2.txt`) and the Safari-sized window of frosted glass, moved by the program and by a finger (`drag-wide-1.txt`, `drag-wide-2.txt`). The first round's image

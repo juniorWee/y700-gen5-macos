@@ -395,7 +395,7 @@ kernel_args = [
   # Report a copied frame as shown; without it nothing retires and WindowServer stops after one frame per 5 s (m3-log12, retire=0).
   "offline-legacy-cpu-present=1",
   "ml-timeout-sched-preemption=0", "ml-timeout-interrupt-masked=0",
-  "fb-half=2", "fb-bgra=1", "vsync=120", "vsync-fixed=1", "stderr-log=1", "msgbuf=524288",
+  "fb-half=2", "fb-bgra=1", "vsync=120", "vsync-fixed=1", "stderr-log=1", "msgbuf=1048576",
   # sample=1 logs how much of a frame is black. The display waits for the GPU's fence only while the Adreno driver has one.
   "baldur-gop-sample=1",
   # The loader takes exactly owned_memory_size (payload.adt below).

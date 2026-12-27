@@ -64,7 +64,8 @@ count for more than a higher clock. A calculation from three rounds, whose clock
 
 ## 2. The memory path
 
-**Built on 26 December, not yet run:** kernel 118, image `baldur-m3-mem118-lab.img`. How it is used, what to read and when to stop: `performance.md`, "The memory path".
+**Built on 26 December; the first round ran on 27 December (round 106):** the counter counts and its averages are plausible, its 2 ms peak is wrong (above the bus), and the
+cache's lines were lost to the kernel's ring, now 1 MiB. The three `baldur-lab=880` images are built and queued. How it is used, what to read and when to stop: `performance.md`, "The memory path".
 It is a driver of our own (`package/BaldurPower/BaldurLlcc.*`), not a kernel patch as written below.
 
 ### 2a. The bandwidth counter counts, and is refused
