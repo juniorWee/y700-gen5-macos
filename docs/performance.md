@@ -1469,6 +1469,22 @@ Rounds: `images/baldur-m3-checks124-lab.img` and its control `images/baldur-m3-c
 
 Passes with 5 % or more on the forks and the starts, nothing slower by more than 2 %, and no new line in the kernel's log. Then the word goes into the day image's first line. Under 5 %: leave it out, the checks are worth more.
 
+**Rounds 123 and 124 (27 December): passes, 11 to 13 % on the forks and the starts.** `checks124` (log 123, `kern_feature_overrides` 72772) and the control
+`checks124c` (log 124, 0), 502 s each, back to back, the same clocks (`kernel-load.txt`: levels 14.3/27 and 8.0/26 against 18.7/27 and 8.6/26, the faster round the
+lower), no `FAILED` pass, no panic, the same 33 kinds of `BALDUR` lines (one camera line about a pin's state in 123 only, which comes and goes with the timing).
+Medians of seven:
+
+| | checks off | control | |
+|---|---|---|---|
+| 1000 forks | 1.93 s | 2.21 s | −12.7 % |
+| 400 program starts | 1.30 s | 1.46 s | −11.0 % |
+| 1,000,000 system calls | 0.76 s | 0.83 s | −8.4 % |
+| 8 × 256 MB of fresh memory | 1.06 s | 1.21 s | −12.4 % |
+| 200,000 bytes through a pipe | 0.36 s | 0.35 s | +0.01 s, the figures' own step |
+
+The first run of the control (kernel 124's first start) was skipped by the queue (its log number was taken), so the control ran once, after the word. The word
+`validation_disables=0x11C44` goes into the day image's first line; a lab image for hunting a crash is started without it.
+
 ### Video corrections
 
 `baldur-video-fix=1`: eight corrections, listed in `baldur-video.md`. Image `images/baldur-m3-video124-lab.img`: the words and the Metal plug-in of the video round above with this one, without `baldur-torch=2`
@@ -1479,6 +1495,13 @@ word is for has to be tried by hand once: in Chrome, two videos in two tabs, clo
 
 `baldur-bt-fix=1`: three corrections, listed in `baldur-bluetooth.md`. Image `images/baldur-m3-bt124-lab.img`, 460 s. Passes when `bluetooth.txt` says what it says in the control `checks124c`, and the log has
 `baldur-bt-fix=1: the corrections of the HCI shim are on`. What it is for needs the owner and a Bluetooth mouse: pair it, let the tablet sleep, wake it, move the mouse; the pointer must be as smooth as before the sleep.
+
+**Round 125 (27 December): no harm; the announcement fell before the log.** `bt124-lab`, 462 s, no panic. `bluetooth.txt` says what the control's says (driver up with
+the same firmware, `BlueTool`, `bluetoothd` and the HID devices; only pids, times and the order of two lines differ). The line `baldur-bt-fix=1: the corrections of the
+HCI shim are on` is not in the kernel log: the driver parses its words and prints its start line at 44.3 s, and the flash ring begins at 44.5 s (in the control that start
+line is the ring's first Bluetooth line, in this round it is not; this round took no `dmesg.txt`). The word is on the second line like `baldur-bt=2`, which the same call
+read, and the image holds the corrections' code. So: nothing broke; whether the corrections were on is read in the next round that writes `dmesg.txt`; what they do needs
+the owner's mouse. The word waits outside the day image until then.
 
 ## Open and next
 
