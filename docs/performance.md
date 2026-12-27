@@ -1425,6 +1425,14 @@ its shaders in order); a pass whose signature last measured more than 1.5 ms in 
 and the large 6-draw passes qualify at once, the backdrop pass (0.8 ms) and the many-draw passes (0.2 to 0.5) never. Whether the drag's pictures a second move at all when only
 those two go remains the open question; the finger's drag has 12 to 18 % of its pictures late under every rule so far.
 
+Built the same day by the community-sync session as patch 0016 of `patches/nmgmem`, `nm-fbf-gmem=4`: a signature is the target's size, the draw count and the fragment
+shader of each draw in order; a pass goes to tiles after two times above 1.5 ms in system memory (one time can be a held-up pass: 2.6 ms once in round 131 for a signature
+whose median is 0.85) and comes back after two times in tiles that were no shorter; one pass in 256 of a signature over the limit runs in the other memory, since a time
+from another GPU clock says little; only WindowServer's targets over 2 million pixels; `rec=2931/1290` at the end of a pass's line gives the two times, ` retry` the pass
+out of turn. In rounds 116, 118 and 119 every signature but one was either always above 1.5 ms or always below 0.92, which is why the time can be the rule. Reviewed by
+GPT-6.3 Astra (thrown-away submits, the order of the times, an address left armed). The image `pass45g4-lab` (g3's words with a 4, 72,253,440 bytes) runs in the eighth
+night queue; the rule and what passes are in `plan-performance.md`, item 4.
+
 ### System memory against tiles
 
 Compare this one pass and nothing else: **2.9 ms in system memory** (and the time in `pass45`, which has the waits in it) against the pass's own time in `pass45g`.

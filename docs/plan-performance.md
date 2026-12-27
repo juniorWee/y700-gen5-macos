@@ -168,6 +168,22 @@ covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`
   `nm-fbf-gmem=2` and `=3` (at least 2.0 and 3.0 times the target) ran on 28 December as rounds 132 and 131: the two heavy passes go to tiles and halve, but so does every pass of
   many small draws without a scissor (one target a draw by the rule), each losing 0.4 to 0.7 ms; the finger's drag stays at 131 a second with 3 and falls to 126 with 2. Neither word
   goes into the everyday image. Next: tiles by the record, a pass's signature and its last measured time (`performance.md`, "Rounds 131 and 132").
+- **Built 28 December, not run: tiles by the record, `nm-fbf-gmem=4`** (`patches/nmgmem` 0016; `images/baldur-m3-pass45g4-lab.img`, 72,253,440
+  bytes, from `local/scripts/pass45-lab.sh I`; its words are those of `pass45g3` with a 4).
+  - *Why the time and not the area.* In rounds 116, 118 and 119, all in system memory, a signature (target size, draws, the fragment shader of each draw) was either always above
+    1.5 ms (348 passes, 1.7 to 3.7 ms) or always below 0.92 (353 passes). One was both: 11 draws, nine times in rounds 116 and 119, 0.87 and 1.7 ms.
+  - *The rule.* Only WindowServer, only targets of more than 2 million pixels. A new signature stays in system memory; after two times above 1.5 ms it goes to tiles; after two times there
+    that are no shorter it comes back. Two times and not one, because a single pass can be held up (one of 2.6 ms in round 131 with a median of 0.85). One pass in 256 of a signature
+    above the limit runs in the other memory, because the GPU's clock (342 to 1200 MHz) makes an old time worthless. `nm-fbf-gmem-us=N` sets another limit; the image does not use it.
+  - *What it costs.* Each such pass has a timestamp before and behind it in every submit; nothing waits for them, but the barrier behind the second is a full one. The
+    times per draw are off, they would lengthen the passes they judge.
+  - *Expected (estimate).* Round 131's passes with the light ones back in system memory: 6.1 → 4.8 ms of GPU time a picture in the middle; round 116, all in system memory, had 6.5.
+  - *Passes the round if*, in `prof-glass-2.txt` (`python3 -I tools/glass-rec.py FILE` checks the first two):
+    1. the 16-draw pass and the large 6-draw pass say GMEM, about 1.3 ms, `rec=` about 2900/1300, but for the first two or three and the lines with `retry`;
+    2. every other pass on the full target says SYSMEM, with a first time in `rec=` under 1500: the backdrop 0.7 to 0.8 ms, the passes of many small draws 0.2 to 0.5
+       (a rare pass of 11 to 13 draws that takes over 1.5 ms may go to tiles as well);
+    3. both drags reach pass45's pictures a second (131 by a finger, 130 by the program) and at most its share of late ones (12 to 14 % by a finger);
+    4. the photographs show no block or line that pass45 does not have.
 
 ## 5. macOS told to draw less
 
