@@ -114,7 +114,7 @@ It is a driver of our own (`package/BaldurPower/BaldurLlcc.*`), not a kernel pat
 | A | Series in use | The base |
 | B | 0212 with 0213 and 0214 of `test/a840-driver3` (`9c4cf0e`) and our 0002 to 0007 as they are rebased for 0212 | Are the results right? What do the 32 lanes cost? |
 | C | B with yzddmr6's Mesa patch 0022 (`511603d`) | Blurs with many samples; the glass pyramid too |
-| D | C with the new hang rule in the kernel | Do the 3 s and 8 s kernels survive? |
+| D | C with the new hang rule in the kernel | Ran 28 December as round 129: the 3 s and 8 s kernels right in all ten minutes, 7 of 8, no restart |
 | E | D with `NATIVE_METAL_TIER2_ARGBUF=1` | Argument buffers, which both programs ask for (untested) |
 
 - **The compiler patch.** ir3 fills the registers before the first texture fetch and then has to spill. On the A830 a blur of 243 samples went from 26 to 0.39 ms.
@@ -124,6 +124,8 @@ It is a driver of our own (`package/BaldurPower/BaldurLlcc.*`), not a kernel pat
   and after 32 restarts in one start the GPU is given up (`BaldurGpuRecover.h:80-82`). yzddmr6 gives 10 s since 0.15.0, after Core ML jobs of 0.7 s had caused 147 restarts in 7 minutes. counhopig `ffa618c` is better: while the
   status says the GPU is shading, 10 s; when it is not, 0.5 s; then only the culprit's jobs are dropped. Check the bit on our chip first (theirs is bit 22 of `RBBM_STATUS`).
   `baldur-gpuhang=<s>` must still recover.
+  **Status, 2026-12-28.** Our rule of that kind, `baldur-gpuhang-mode=2` with a cap of 30 s (kernel 126; `performance.md`, "The hang rule"), passed round 129: 28 jobs of
+  2.5 to 8 s that the old rule would have restarted finished, none restarted, 7 of 8 tests right; it goes into day107's first boot line.
 - **Measured by.** The benchmark in each image; then Photoshop (a large blur, Camera Raw, a filter gallery) and Resolve (a 4K timeline with a grade, an export) by the
   owner, with the kernel log read for `hang` afterwards.
 - **What stays limited.** No indirect command buffers, no ray tracing, and 4 GiB a program because each one's addresses lie between 4 and 8 GB
@@ -223,7 +225,7 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
 - **Change.** The method of UniXNU-iceland (`iceram_more`, `patches/xnu-12377/0014`) and mccding (`ae01ac7`, `55b5bfa`): add the runs behind a word and test every page before macOS gets it. First
   only read and compare a pattern (one start), then hand over the smaller run, then both.
 - **Measured by.** `hw.memsize`, the page test's line, a night of use without a panic; swap figures with a large document.
-- **Status, 2026-12-27.** `baldur-more-memory` in kernel 123; the first image `images/baldur-m3-mem123-lab.img` with `=1` (tests, gives nothing) ran as round 121 and passed: the 133 MiB at `0x8b0000000` hold their contents for 13 minutes under macOS, `tested .. ok` twice, no panic (`performance.md`, "Round 121"). One clean round of three; the second runs on kernel 124 tonight, the third (`memvideo-lab`, a film under the test, kernel 126) after it; `=2` waits for all three. **The 759 MiB run is
+- **Status, 2026-12-27.** `baldur-more-memory` in kernel 123; the first image `images/baldur-m3-mem123-lab.img` with `=1` (tests, gives nothing) ran as round 121 and passed: the 133 MiB at `0x8b0000000` hold their contents for 13 minutes under macOS, `tested .. ok` twice, no panic (`performance.md`, "Round 121"). Two clean rounds of three: round 127 on kernel 124 the same, no page wrong ("Round 127"); the third (`memvideo-lab`, a film under the test, kernel 126) runs in the fourth night queue; `=2` waits for all three. **The 759 MiB run is
   out:** its first 96 MiB are `lcp_dare_region`, which the hypervisor lends to protected owners. The 133 MiB run has no other owner. So item 9 is 133 MiB for now (1 %), and 796 (6 %) if the 663 MiB
   behind the reservation are ever taken as a run of their own. Owners, log lines and the rule from `=1` to `=2` to `=3`: `performance.md`, "More memory".
 - **Expected.** 7 % more memory with both runs, 1 % with the smaller alone. It helps when memory is short and otherwise not at all.
@@ -265,8 +267,8 @@ upright desktop on the same panel size. It would save the turn (0.95 to 1.2 ms o
   What it would take to go further: first measure how much time services spend on the fast cores (`proc_pid_rusage`, `ri_user_ptime` and `ri_system_ptime` against the whole, under the 20-minute load). Only if that is
   more than a few per cent: forbid the fast cores to take a service's work (the steal path in `sched_clutch.c`, by `trp_apptype`), about 40 lines behind `baldur-ecore-daemons=1`.
 - **The kernel's own checks off.** Found on 27 December (`community.md`): `validation_disables=0x11C44` on the first boot line switches off what a DEVELOPMENT kernel checks and Apple's does not. yzddmr6 got
-  16 to 18 % off every program start by leaving the assertions out. Built, not run: `images/baldur-m3-checks124-lab.img` and its control `-checks124c-`; `performance.md`, "The kernel's checks". Two rounds of 500 s,
-  so it can go before anything larger.
+  16 to 18 % off every program start by leaving the assertions out. Ran 27 December as rounds 123 and 124 (`performance.md`, "The kernel's checks"): forks 12.7 %, program starts 11 %, system calls 8 % and
+  fresh memory 12 % faster, nothing else changed; in day107's first boot line (`local/scripts/d107.sh`).
 - **The clock read without a trap.** yzddmr6 issue 364: 170 → 40 ns. No such patch was found in our tree; measure with a small loop first.
 - **Storage completions on their own thread.** chenyuhao0628 `5f07be9`: random reads +36 %. Ours reads 4 KiB in 55 us and 2,050 MB/s in sequence, so late in the list.
 

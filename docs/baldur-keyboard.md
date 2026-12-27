@@ -121,6 +121,12 @@ picture. The film of the same round shows macOS's own picture. The choice made f
 
 `baldur-osk --where KEY` prints where a key of the docked keyboard is on the glass, worked out from the layout: for such tests only.
 
+**Round 128 (28 December, 00:13): no result for the lift; kernel 125 starts and runs.** `osk-lift-lab`, 622 s, no panic; the kernel's `BALDUR Lift: /dev/baldurlift ready,
+3040x1904, the keyboard may have 944 rows` and the keyboard's `keyboard: lifts the picture`. But every line of `lift.txt` and `keys.txt` says `TextEdit does not run`: the test's
+`open -a TextEdit` as the user brought no window (the panel's pictures show the empty desktop), so nothing was tapped into, the keyboard came once on a tap (an `AXTextArea`
+under the finger) and went a second later when the focus moved to a window, and the kernel never printed a `rows up` line. The test has to open TextEdit the way the video round
+opens Safari, and wait for its window, before the round can say anything about the lift. Until it does, the day image carries `baldur-osk-lift=0`.
+
 ## Files
 
 `package/BaldurGopDisplay`: `PanelLiftMessage.h` (what the two sides say to each other), `PanelLift.h` (geometry, clock, bands, fingers; no kernel headers,

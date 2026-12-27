@@ -874,6 +874,11 @@ anyway (`NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS`), so a cap above it changes nothing
 the change, would take 15 s for the desktop's sake (a hung shader freezes the picture for the cap's length) and have 30 chosen where the work is heavy. A program that
 ends now waits the cap and 3.5 s for the GPU before it gives its memory up. Image `pluginD2-lab` (D's words without `baldur-torch=2`, with `baldur-osk-lift=0`, on
 kernel 126, which is 125 with this change): queued after the keyboard's round. Passes with `kernel8` right ten times in a row and `verdict: 7 of 8` (`lanes` stays with the compiler).
+
+**Round 129 (28 December, 00:25): passes.** `pluginD2-lab` on kernel 126 (the cap at its default of 30 s), 900 s, no panic, `verdict: 7 of 8 tests right; WRONG: lanes`; `kernel8`
+right in every one of the ten minutes (7,996 to 8,349 ms on a GPU that warmed from 1200 to about 760 MHz on average), `kernel3` too. The rule's lines: 28 jobs `finished after more
+than` 2.5 to 8 s with every look seeing the GPU work, `the old rule would have restarted the GPU`; none `worked too long`, none restarted. So `baldur-gpuhang-mode=2` goes
+into the day image, with the cap at its default.
 Then the rule goes into the everyday image.
 
 ### Round 112 (27 December): image Dh, the recovery under the new rule
@@ -1126,7 +1131,7 @@ So: the plug-in and the HDR formats go on as "What follows" says; the encoder's 
 - **A restart in the first minutes, before any test:** olivezane saw one once with this kind of plug-in. Start the same image again. If it comes back,
   `PLUGIN=0 local/scripts/video121-lab.sh` builds the same image without the plug-in.
 
-## More memory (27 December, not run)
+## More memory (27 December; rounds 121 and 127 clean)
 
 Item 9 of `plan-performance.md`: 892 MiB of RAM lie below macOS's window (0x8c0000000), in two runs that Android's boot loader lists as memory. Boot argument
 `baldur-more-memory`: 0 or absent nothing at all, today's map; `1` only tests the pages; `2` tests, then gives macOS the run at 0x8b0000000; `3` tests, then gives it both.
@@ -1224,6 +1229,10 @@ and nobody else writes there. One clean round of the three that step 1 asks for;
 third night queue; the third carries a load: `memvideo-lab` (`local/scripts/memvideo-lab.sh`, built 27 December, 72,159,232 bytes), the video image's words and plug-in with
 `baldur-more-memory=1` and `baldur-osk-lift=0`, without the encoder test and `baldur-shots=0` so that the line stays under 1023 characters, on kernel 126: lab.sh plays the film
 from about 120 s, between the test's read after 60 s and its read before the reports. It runs in the fourth night queue, after the third. Step 2 (`=2`, macOS gets the pages) waits for all three.
+
+**Round 127 (28 December, 00:00): the second clean round.** `mem124-lab` (the same words on kernel 124, the 1 MiB ring; its build tag still says `mem123-lab`), 902 s, no
+panic: run 2 at `0x8b0000000` written in 175 ms, `a changed word is noticed`, 0 of 34048 pages differ at once (145 ms), after 60 s (123 ms) and before the reports (174 ms, this
+time whole in the log), `tested 133 MiB at 0x8b0000000: ok` twice. Two of three.
 
 ## The 45 % pass, draw by draw
 
@@ -1436,7 +1445,7 @@ passes** and takes the place of `work/nm-pool` in the everyday image, with `patc
   other round of the benchmark with the old plug-in (tag `6000dd666e98`, for example `workbench-lab`), since what that one compiled is still on the tablet's disk. Everyday use has filled a part of
   it already: `shader-lab` says how many it took from the cache, `pluginA-lab` cannot. The kernels differ too, 123 and 119. `before` and `after` in one start have none of these doubts.
 
-## The community's fixes of 27 December (not run)
+## The community's fixes of 27 December (rounds 123 to 126)
 
 What was new in the other ports on 27 December is in `community.md`, "What is new, 2026-12-27". Three things were taken, each behind a word, in kernel 124. Built and tested on the Mac only;
 **no round has been run.** Without the words the kernel does what 123 does. Images by `local/scripts/sync124-lab.sh`; every round cool, under 35 °C, monitor off; nobody has to touch the tablet but in the last one.
@@ -1508,6 +1517,20 @@ HCI shim are on` is not in the kernel log: the driver parses its words and print
 line is the ring's first Bluetooth line, in this round it is not; this round took no `dmesg.txt`). The word is on the second line like `baldur-bt=2`, which the same call
 read, and the image holds the corrections' code. So: nothing broke; whether the corrections were on is read in the next round that writes `dmesg.txt`; what they do needs
 the owner's mouse. The word waits outside the day image until then.
+`bt124b-lab` is built for that: the same words with the glass pass's round (`baldur-lab=480`), which writes `dmesg.txt` at 172 s, when the ring still holds the
+start; it runs in the sixth night queue of 28 December, repacked from kernel 126's package.
+
+## The everyday image day107 (28 December, built, not run)
+
+Built by `local/scripts/d107.sh` from kernel 126's package and the plug-in `work/nmday` (the series in use with nmhdr 0008 and nmshader 0009, round 120):
+`images/baldur-m3-day107.img`, 72.2 MB. Its words against day106: on the first boot line, which the kernel reads and which had room (992 of 1023 characters),
+`validation_disables=0x11C44` (rounds 123 and 124), `baldur-gpuhang-mode=2` (rounds 112 and 129; the cap of 30 s is the default) and `baldur-video-fix=1`
+(round 126); on the second (1004 characters) `baldur-osk-lift=0` (kernel 125 lifts the picture for the keyboard unless told not to; round 128 proved nothing
+yet) in place of `iceland-gpu-dcvs-max=18`, the default; the torch stays, `baldur-lab-apps=0` goes (it means nothing without the lab). `baldur-bt-fix=1` and
+`baldur-video-enc=1` stay out. `day107-check-lab` is the same image for the lab: no torch, pictures every 10 s, `baldur-lab=600 baldur-lab-apps=0`, so it runs
+no test, collects the reports and restarts after 600 s. It passes when the kernel log shows the first line's three words in force (the checks line, `GpuHang`
+with mode 2, `Video: start: … fix=1`), `Lift:` saying the picture is not lifted until the user chooses, no panic, and the reports say what day106's say. Then
+day107 is the everyday image and the candidate for `boot_b`'s twin.
 
 ## Open and next
 

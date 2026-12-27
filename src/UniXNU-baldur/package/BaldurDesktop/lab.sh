@@ -278,12 +278,13 @@ lifted_keyboard() {
     key() { at=$($osk --where "$1"); [ -n "$at" ] && tap "${at% *}" "${at#* }" "$2"; }      # its place is worked out from the layout, not read from the keyboard
     state() { echo "$1: $($as_user $tool --characters TextEdit)"; }
     i=0; while [ $i -lt 120 ]; do i=$((i + 1)); echo "line $i of a page that is longer than the screen is high"; done >$text
-    chmod 666 $text
+    chmod 666 $text; chown "$user" $text                                    # TextEdit opens no file that is root's (round 128: nothing came up)
     before=$($as_user defaults read org.baldur.osk Lift 2>/dev/null)        # what is chosen here must not stay chosen
     {
         $osk --lift on
         $as_user open -a TextEdit $text
-        sleep 8
+        for i in $(seq 1 30); do [ "$($as_user $tool --characters TextEdit 2>/dev/null)" != "TextEdit does not run" ] && break; sleep 2; done   # its first start compiles shaders
+        sleep 3
         $as_user $tool --fill TextEdit
         sleep 2
         state 'opened'
