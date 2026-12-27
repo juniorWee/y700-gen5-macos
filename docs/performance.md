@@ -1202,7 +1202,9 @@ the flash (`logs/m3-log121/*/msgbuf.txt`; with `baldur-lab=900` no `dmesg.txt.gz
 
 No panic (the two `gPanicBase` lines at 43 s are the usual ones of every start). So the run at `0x8b0000000` holds its contents for 13 minutes under a running macOS,
 and nobody else writes there. One clean round of the three that step 1 asks for; the second is `mem124-lab` (the same words on kernel 124, the 1 MiB ring) in the
-third night queue; the third has to carry a load (a film in the video image's words), and is not built yet. Step 2 (`=2`, macOS gets the pages) waits for all three.
+third night queue; the third carries a load: `memvideo-lab` (`local/scripts/memvideo-lab.sh`, built 27 December, 72,159,232 bytes), the video image's words and plug-in with
+`baldur-more-memory=1` and `baldur-osk-lift=0`, without the encoder test and `baldur-shots=0` so that the line stays under 1023 characters, on kernel 126: lab.sh plays the film
+from about 120 s, between the test's read after 60 s and its read before the reports. It runs in the fourth night queue, after the third. Step 2 (`=2`, macOS gets the pages) waits for all three.
 
 ## The 45 % pass, draw by draw
 
@@ -1268,31 +1270,43 @@ the same in all), the window 1400 x 900 points. The drag itself did not change: 
 | Pass | `pass45` | `pass45g` (tile memory) | `pass45d` (no drains) | `pass45s` (overlap) |
 |---|---|---|---|---|
 | 16 draws, the program moves the window | 2,965 us | **1,341 us** | 2,895 us | 2,997 us |
-| 6 draws, the finger | 822 us | 940 us | 815 us | 793 us |
+| 6 draws covering the target 2.3 to 2.6 times, in both drags | 725 us | 870 us | 717 us | 733 us |
+| 6 draws covering it 4.4 to 6 times, the finger's drag only | 2,925 us | 1,255 us | 2,904 us | 2,925 us |
 | 1 draw | 22 us | 891 us (GMEM; 12 where it stayed SYSMEM) | 17 us | 19 us |
 | 10 draws | 137 us | 809 us | 141 us | 128 us |
 | 22 draws | 194 us | 846 us | 202 us | 164 us |
 | 31 to 36 draws | 387 to 454 us | 989 to 1,033 us | 384 to 453 us | 343 to 408 us |
 
 **Where the time goes.** In the 16-draw pass the six large draws (3.9 to 5.8 Mpx each, `blends` or `reads`) take 300 to 575 us each, 0.095 to 0.150 ns a pixel,
-and the ten small ones 3 to 26 us; the gaps are 8 to 18 us in all, 0.5 % of the pass. In the finger's 6-draw pass one draw is 80 % of it: draw 0, the
+and the ten small ones 3 to 26 us; the gaps are 8 to 18 us in all, 0.5 % of the pass. In the small 6-draw pass one draw is 80 % of it: draw 0, the
 whole target (5.79 Mpx) with `blends`, 630 to 660 us, 0.11 ns a pixel, the same in every round; its shader was made before the reports began, so its name is not
 in them. The reading draws cost no more a pixel than the blending ones (0.14 against 0.14 ns).
 
 **By the table above: a, memory.** The large draws run at the bus (0.094 ns a pixel for 8 bytes at 85 GB/s), with or without `reads`, on a `linear` target. `g` proves it:
-the same 16-draw pass is 2.2 times shorter in tile memory. b is out: the gaps are nothing, and `d` changes nothing. c is out: `reads` costs what `blends` costs,
+the same 16-draw pass is 2.2 times shorter in tile memory, and the large 6-draw pass 2.3 times. b is out: the gaps are nothing, and `d` changes nothing. c is out: `reads` costs what `blends` costs,
 and `s` changes nothing (the drag's late pictures were fewest there, 47 to 50 against 57 to 113, within the rounds' spread).
 
 **Why `nm-fbf-gmem=1` is not the answer as it stands.** Every pass in tile memory first loads the whole linear target, 650 to 850 us for two tiles (`load=` in
-`sums`), and stores it back: a pass of one draw goes from 22 to 891 us, the finger's from 822 to 940, the many passes of 10 to 36 small draws from 0.1 to 0.4 ms
-to 0.8 to 1.0 ms. Only a pass whose draws cover the target about twice over gains. What would gain everywhere: a target that is compressed (`ubwc`, so that
-the load and the draws move fewer bytes), or a load of only the tiles the pass's draws touch; and for the finger's pass, draw 0 is WindowServer's choice to
-repaint the whole backdrop, which no plug-in word changes. **Next:** `nm-fbf-gmem=2`, tile memory only for passes whose summed draw area is at least twice the
-target (the 16-draw pass gains 1.6 ms, the others keep SYSMEM), measured by the same four reports; and the `ubwc` question for the full-screen targets.
-Neither word goes into the everyday image yet.
+`sums`), and stores it back: a pass of one draw goes from 22 to 891 us, the small 6-draw pass from 725 to 870, the many passes of 10 to 36 small draws from 0.1 to 0.4 ms
+to 0.8 to 1.0 ms. Only a pass whose draws cover the target more than about three times gains: the 16-draw pass (6 to 13 times) and the large 6-draw one (4.4 to 6);
+the small 6-draw pass (2.3 to 2.6) loses, and no pass of the drags lies between 2.6 and 4.4. What would gain everywhere: a target that is compressed (`ubwc`, so that
+the load and the draws move fewer bytes), or a load of only the tiles the pass's draws touch; and for the small 6-draw pass, draw 0 is WindowServer's choice to
+repaint the whole backdrop, which no plug-in word changes. **Next:** tile memory only for passes whose summed draw area is a multiple of the
+target's (the 16-draw and the large 6-draw passes gain 1.6 ms each, the others keep SYSMEM), measured by the same four reports; and the `ubwc` question for the
+full-screen targets. Neither word goes into the everyday image yet. (The first version of this section had one row "6 draws, the finger, 822 us": a median over the two
+6-draw passes together, which the community-sync session took apart.)
 
 A small fault of the reports: `steps-samples.txt.gz` of all four rounds begins with a line of a program's stderr (`IOServiceMatchingfailed for:
 AppleM2ScalerParavirtDriver`) before the gzip data, so it does not unpack; the step in `lab.sh` has to keep stderr out of the file.
+
+**Built 27 December, not run: `nm-fbf-gmem=2` and `=3`** (`patches/nmgmem`, 0015). A pass that reads its own target goes to tile memory only when its draws together cover
+the target at least 2.0 or 3.0 times. A draw counts with its scissor, clipped to the target, and without one as the whole target; the sum is the `area=` of the reports, and the pass's
+line gets it as `cover=`. The logs above say why there is a 3. The 6-draw row of the table is two passes: a small one in both drags, area 2.3 to 2.6, 725 us in system memory and 870 in
+tiles, and a large one in the finger's drag only, area 4.4 to 5.1, 2,932 us and 1,255. No pass lies between 2.6 and 4.4. So 2 also moves the small one, which loses 0.15 ms; 3 moves only those that gain. Images `pass45g2-lab` (2) and
+`pass45g3-lab` (3), on kernel 126 with `baldur-osk-lift=0`; rounds 116 to 119 ran on kernel 120, so compare within the round: the passes with `GMEM` against those with `SYSMEM`, and their
+`cover=`. To expect: the 16-draw pass at about 1.3 ms and the finger's large 6-draw pass at about 1.25 ms, both `GMEM`; the passes of 1 to 36 small draws `SYSMEM` as in `pass45`; the
+small 6-draw pass `GMEM` at 0.87 ms with 2, `SYSMEM` at 0.73 ms with 3. The open question is whether the drag's pictures a second move at last. As with 1, a pass that stays in
+system memory has the light barrier and depends on the drain before each reading draw, so the photographs have to be looked at for the green block.
 
 A pass can have two causes; then the shares say which comes first. A gain counts when it is more than 10 % of the pass in both halves (program and finger) at the same
 GPU clock. `s` and `d` only count when the photographs of the round are right (`s`) or when nobody means to keep it (`d`).

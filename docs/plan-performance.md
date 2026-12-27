@@ -160,9 +160,10 @@ covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`
 - **Status, 27 December (rounds 116 to 119, `performance.md` "Rounds 116 to 119").** (a) holds: the large draws run at the bus, 0.095 to 0.150 ns a pixel, with or without
   reads; the gaps are 0.5 % of the pass, so (b) is out and the drain-less round changes nothing; reads cost what blends cost, so (c) is out and the overlap round changes nothing.
   Tiles win the one pass they were meant for, 2.97 → 1.34 ms for the 16-draw pass, and lose everywhere else, because every pass in tiles loads the whole linear target (0.7 ms):
-  the finger's pass 0.82 → 0.94 ms, the small passes 0.1 to 0.4 → 0.9 ms. The drag's pictures a second did not move in any round. So the rule "tiles only above so many covered
+  the small 6-draw pass (2.3 to 2.6 times the target) 0.73 → 0.87 ms, the passes of many small draws 0.1 to 0.4 → 0.9 ms; the large 6-draw pass (4.4 to 6 times) 2.9 → 1.26 ms. The drag's pictures a second did not move in any round. So the rule "tiles only above so many covered
   pixels a pixel of the target" is the next build (`nm-fbf-gmem=2`, twice the target), with compressed full-screen targets as the other lever; and the finger's pass is 80 % one
   draw, WindowServer repainting the whole backdrop, which is item 5's question, not this one's.
+  Built 27 December, not run: `nm-fbf-gmem=2` and `=3` (at least 2.0 and 3.0 times the target), images `pass45g2-lab` and `pass45g3-lab`; the logs speak for 3 (`performance.md`, same section).
 
 ## 5. macOS told to draw less
 
@@ -222,7 +223,7 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
 - **Change.** The method of UniXNU-iceland (`iceram_more`, `patches/xnu-12377/0014`) and mccding (`ae01ac7`, `55b5bfa`): add the runs behind a word and test every page before macOS gets it. First
   only read and compare a pattern (one start), then hand over the smaller run, then both.
 - **Measured by.** `hw.memsize`, the page test's line, a night of use without a panic; swap figures with a large document.
-- **Status, 2026-12-27.** `baldur-more-memory` in kernel 123; the first image `images/baldur-m3-mem123-lab.img` with `=1` (tests, gives nothing) ran as round 121 and passed: the 133 MiB at `0x8b0000000` hold their contents for 13 minutes under macOS, `tested .. ok` twice, no panic (`performance.md`, "Round 121"). One clean round of three; the second runs on kernel 124 tonight, the third has to carry a load and is not built yet; `=2` waits for all three. **The 759 MiB run is
+- **Status, 2026-12-27.** `baldur-more-memory` in kernel 123; the first image `images/baldur-m3-mem123-lab.img` with `=1` (tests, gives nothing) ran as round 121 and passed: the 133 MiB at `0x8b0000000` hold their contents for 13 minutes under macOS, `tested .. ok` twice, no panic (`performance.md`, "Round 121"). One clean round of three; the second runs on kernel 124 tonight, the third (`memvideo-lab`, a film under the test, kernel 126) after it; `=2` waits for all three. **The 759 MiB run is
   out:** its first 96 MiB are `lcp_dare_region`, which the hypervisor lends to protected owners. The 133 MiB run has no other owner. So item 9 is 133 MiB for now (1 %), and 796 (6 %) if the 663 MiB
   behind the reservation are ever taken as a run of their own. Owners, log lines and the rule from `=1` to `=2` to `=3`: `performance.md`, "More memory".
 - **Expected.** 7 % more memory with both runs, 1 % with the smaller alone. It helps when memory is short and otherwise not at all.
