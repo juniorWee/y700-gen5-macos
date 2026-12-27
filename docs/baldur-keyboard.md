@@ -143,6 +143,15 @@ and the keyboard remembers. The keys of the test are the docked layout's places 
 on the globe switched to the nine-key layout. The round proves nothing about the lift, and the test has to dock the keyboard first (and give the choice back after), as it
 does with the lift's choice. Next round after that.
 
+**Round 148 (28 December, 04:26): the kernel lifts the picture, seen for the first time; the test still ran on the nine keys.** `osk-lift-lab` with the test docking the keyboard
+(`--float off`), 622 s, no panic. The kernel's log has the lines the test is for: `BALDUR Lift: 800 rows up, the keyboard has 800: 30 pictures in 174 ms, at most 10 ms apart` at
+139.0 s and `0 rows up .. 31 pictures in 174 ms` at 145.6 s, and the panel's picture at 96 s shows it: the whole desktop, Dock included, 800 rows up over the docked 26-key
+keyboard, line 27 of the page at the top where line 1 was, the lift key lit. But the first two thirds of the test ran on the keyboard the user chose last, nine keys in Chinese,
+which the keyboard remembers like the floating one, and `--float off` does not touch: the nine keys are a block of their own, neither docked nor floating, and never lift. The taps
+meant for the 26 keys hit the nine (`你`, a page of digits), so the insertion points say nothing yet; a tap that hit the language key late in the test gave the 26 keys in English,
+docked, and with them the lift. The tool now takes `--nine on|off` and `--chinese on|off` as well, and the test sets all three before it opens the page and gives them back
+after. Runs again in the thirteenth night queue; what is measured then is the insertion points and the keys, since the lift itself is seen.
+
 ## Files
 
 `package/BaldurGopDisplay`: `PanelLiftMessage.h` (what the two sides say to each other), `PanelLift.h` (geometry, clock, bands, fingers; no kernel headers,

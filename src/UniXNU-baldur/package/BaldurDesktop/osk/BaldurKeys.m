@@ -1333,6 +1333,18 @@ void baldurKeysFloat(bool floating) {       // from the command line, for a test
     gLog("keyboard: %s, %.0f x %.0f", gFloating ? "floating" : "docked", gPanel.frame.size.width, gPanel.frame.size.height);
     if (gChanged) gChanged();
 }
+void baldurKeysLayout(bool chinese, bool nine) {   // from the command line, for a test that needs the 26 keys in English (round 148): what the globe and the nine-key keys do
+    if (gSystem.locked() || (chinese == gChinese && nine == gNine)) return;
+    if (!__atomic_load_n(&gShown, __ATOMIC_RELAXED)) {          // the next show takes it
+        gChinese = chinese;
+        gNine = nine;
+        [gStore setBool:chinese forKey:@"Chinese"];
+        [gStore setBool:nine forKey:@"NineKeys"];
+        return;
+    }
+    language(chinese, nine);
+    gLog("keyboard: %s, %s keys", chinese ? "Chinese" : "English", nine ? "nine" : "26");
+}
 void baldurKeysLift(bool lift) {
     if (gWish == lift) return;
     const bool before = wishes();

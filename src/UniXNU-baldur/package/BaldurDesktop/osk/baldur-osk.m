@@ -12,6 +12,7 @@
 // CLI:
 //   baldur-osk --probe | --once | --show | --hide | --toggle | --auto on|off | --keyboard own|apple | --lift on|off | --float on|off | --where KEY [--stderr]
 //   --float: floating or docked, what the key on the keyboard chooses; a test docks the keyboard, since only the docked one lifts the picture.
+//   --nine, --chinese: the nine keys and the language, what the keys on the keyboard choose; a test wants the 26 keys in English (--where knows those).
 //   --lift: how what is typed into stays visible: the whole picture goes up (BaldurLift.h), or its window (BaldurRoom.h). Also a key on the keyboard.
 //   --where: for a test, where a key of the docked keyboard is, in the display's pixels: a letter, space, return, delete, lift, hide
 #import <AppKit/AppKit.h>
@@ -731,7 +732,7 @@ int main(int argc, char **argv) {
         gLog = os_log_create(APP_ID, "osk");
         tb_osk_init(&gPolicy);
         bool doProbe = false, doOnce = false, doShow = false, doHide = false, doToggle = false;
-        int automatic = -1, apple = -1, lift = -1, floating = -1;
+        int automatic = -1, apple = -1, lift = -1, floating = -1, nine = -1, chinese = -1;
         for (int i = 1; i < argc; ++i) {
             if (!strcmp(argv[i], "--stderr")) gStderr = true;
             else if (!strcmp(argv[i], "--probe")) doProbe = true;
@@ -743,23 +744,27 @@ int main(int argc, char **argv) {
             else if (!strcmp(argv[i], "--keyboard") && i + 1 < argc) apple = !strcmp(argv[++i], "apple");
             else if (!strcmp(argv[i], "--lift") && i + 1 < argc) lift = !strcmp(argv[++i], "on");
             else if (!strcmp(argv[i], "--float") && i + 1 < argc) floating = !strcmp(argv[++i], "on");
+            else if (!strcmp(argv[i], "--nine") && i + 1 < argc) nine = !strcmp(argv[++i], "on");
+            else if (!strcmp(argv[i], "--chinese") && i + 1 < argc) chinese = !strcmp(argv[++i], "on");
             else if (!strcmp(argv[i], "--where") && i + 1 < argc) {
                 CGPoint p;
                 if (!baldurKeysWhere(argv[++i], &p)) return 1;
                 return printf("%.0f %.0f\n", p.x, p.y) < 0;
             } else {
-                fprintf(stderr, "usage: baldur-osk [--probe|--once|--show|--hide|--toggle|--auto on|off|--keyboard own|apple|--lift on|off|--float on|off|--where KEY] [--stderr]\n");
+                fprintf(stderr, "usage: baldur-osk [--probe|--once|--show|--hide|--toggle|--auto on|off|--keyboard own|apple|--lift on|off|--float on|off|--nine on|off|--chinese on|off|--where KEY] [--stderr]\n");
                 return 2;
             }
         }
 
         if (!loadUaBackend()) note("Accessibility Keyboard: %s", gUa.error);
 
-        if (automatic >= 0 || apple >= 0 || lift >= 0 || floating >= 0) {
+        if (automatic >= 0 || apple >= 0 || lift >= 0 || floating >= 0 || nine >= 0 || chinese >= 0) {
             if (automatic >= 0) CFPreferencesSetAppValue(CFSTR("AutoShow"), automatic ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
             if (apple >= 0) CFPreferencesSetAppValue(CFSTR("AppleKeyboard"), apple ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
             if (lift >= 0) CFPreferencesSetAppValue(CFSTR("Lift"), lift ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
             if (floating >= 0) CFPreferencesSetAppValue(CFSTR("Floating"), floating ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
+            if (nine >= 0) CFPreferencesSetAppValue(CFSTR("NineKeys"), nine ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
+            if (chinese >= 0) CFPreferencesSetAppValue(CFSTR("Chinese"), chinese ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(APP_ID));
             CFPreferencesAppSynchronize(CFSTR(APP_ID));
             notify_post(PREFS_NOTIFY);
             return 0;
@@ -838,6 +843,8 @@ int main(int argc, char **argv) {
             if (lift == readPref(CFSTR("Lift"), false)) baldurKeysLift(lift);       // else nobody has chosen yet
             const bool floating = readPref(CFSTR("Floating"), true);
             if (floating == readPref(CFSTR("Floating"), false)) baldurKeysFloat(floating);      // a test docks the keyboard (--float off)
+            if (readPref(CFSTR("NineKeys"), true) == readPref(CFSTR("NineKeys"), false) && readPref(CFSTR("Chinese"), true) == readPref(CFSTR("Chinese"), false))
+                baldurKeysLayout(readPref(CFSTR("Chinese"), false), readPref(CFSTR("NineKeys"), false));     // both chosen: a test wants the 26 keys in English
             if (apple == gApple) return;
             if (shown) setKeyboard(false, NULL);        // the other one takes its place
             gApple = apple;

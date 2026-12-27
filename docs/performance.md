@@ -1481,8 +1481,8 @@ second timestamp in every submit that carries such a pass.
 
 GPT-6.3 Astra's review of the round agrees (pass; into the everyday candidate after a soak on the daily build) and adds what the day rounds and the port have to answer: the
 records of 3.6 ms and the first passes at 2.77 ms are the cold clock's, so a sample at a clock far from the one the pass will run at should count less; a signature (target,
-draws, shaders) can stand for a heavy pass and a cheap one at once when the same draws cover a different area; records should start afresh after sleep and after a GPU
-recovery, with timestamps still in flight thrown away by a reset generation; a signature near the limit wants hysteresis or a least stay in each memory; the probes, if
+draws, shaders) can stand for a heavy pass and a cheap one at once when the same draws cover a different area; records should start afresh after a GPU recovery, with timestamps still in flight thrown
+away by a reset generation (the everyday port does that; over a sleep it keeps them, so that the cold clock is not learnt twice); a signature near the limit wants hysteresis or a least stay in each memory; the probes, if
 they ever cost a picture, should be staggered. Its acceptance numbers for the drag round on the candidate: by a finger at least 150 a second with at most 5 % later than
 1/120 s, by the program 140 and 10 %, at most 2 % later than 1/60 s, the swap to the panel at most 7 ms, the heavy passes 1.2 to 1.5 ms. The 600 s and 900 s rounds must show
 no hang, recovery or corrupt picture and no cheap pass promoted for good; a real monitor beside the panel and twenty sleeps are the owner's tests, since the lab has

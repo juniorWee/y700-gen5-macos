@@ -281,9 +281,11 @@ lifted_keyboard() {
     chmod 666 $text; chown "$user" $text                                    # TextEdit opens no file that is root's (round 128: nothing came up)
     before=$($as_user defaults read org.baldur.osk Lift 2>/dev/null)        # what is chosen here must not stay chosen
     floating=$($as_user defaults read org.baldur.osk Floating 2>/dev/null)  # round 145: the keyboard came floating, as last chosen, and a floating keyboard lifts nothing
+    nine=$($as_user defaults read org.baldur.osk NineKeys 2>/dev/null)      # round 148: nine keys in Chinese, as last chosen; the places of --where are the 26 keys' in English
+    chinese=$($as_user defaults read org.baldur.osk Chinese 2>/dev/null)
     {
         $osk --lift on
-        $osk --float off
+        $osk --float off --nine off --chinese off
         $as_user open -a TextEdit $text
         for i in $(seq 1 30); do [ "$($as_user $tool --characters TextEdit 2>/dev/null)" != "TextEdit does not run" ] && break; sleep 2; done   # its first start compiles shaders
         pgrep -l -x TextEdit || echo 'no TextEdit process'                  # round 140: not found by its name; the tablet's macOS is in Chinese, and the tool now looks at the bundle too
@@ -304,6 +306,8 @@ lifted_keyboard() {
     } >$says 2>&1
     case $before in 0) $osk --lift off ;; 1) $osk --lift on ;; *) $as_user defaults delete org.baldur.osk Lift ;; esac
     case $floating in 0) $osk --float off ;; 1) $osk --float on ;; *) $as_user defaults delete org.baldur.osk Floating ;; esac
+    case $nine in 0) $osk --nine off ;; 1) $osk --nine on ;; *) $as_user defaults delete org.baldur.osk NineKeys ;; esac
+    case $chinese in 0) $osk --chinese off ;; 1) $osk --chinese on ;; *) $as_user defaults delete org.baldur.osk Chinese ;; esac
     pkill -x TextEdit
     report lift.txt 10 "cat $says"
     rm -f $says $text
