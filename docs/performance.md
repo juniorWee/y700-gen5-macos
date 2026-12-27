@@ -849,8 +849,20 @@ page foresaw. The program lost that one job and the benchmark left `kernel8` out
 of the other tests as in B and C.
 
 **D passes the driver's question and fails its own limit.** The 10 s cap on a working job is too short for real work on a warm tablet: Resolve's export and Photoshop's
-largest filters run longer. The cap is only there against a shader that never ends, so 30 s costs nothing but a longer freeze in that one case. Next: the cap behind a word
-(`baldur-gpuhang-long=<s>`, default 30), the same image built anew, and `kernel8` right ten times in a row. Then the rule goes into the everyday image.
+largest filters run longer. The cap is only there against a shader that never ends, so 30 s costs nothing but a longer freeze in that one case. Done the same evening:
+the cap is `baldur-gpuhang-long=<s>` (1 to 600; absent: 30), `work/drivers/gpuhang/patches/0002`, host tests 6 runs. Why 30 and not less: the plug-in gives a job up after 30 s
+anyway (`NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS`), so a cap above it changes nothing, and `kernel8`, 9.8 s at 1200 MHz, is 34 s at the lowest clock; GPT-6.3 Astra, who reviewed
+the change, would take 15 s for the desktop's sake (a hung shader freezes the picture for the cap's length) and have 30 chosen where the work is heavy. A program that
+ends now waits the cap and 3.5 s for the GPU before it gives its memory up. Image `pluginD2-lab` (D's words without `baldur-torch=2`, with `baldur-osk-lift=0`, on
+kernel 126, which is 125 with this change): queued after the keyboard's round. Passes with `kernel8` right ten times in a row and `verdict: 7 of 8` (`lanes` stays with the compiler).
+Then the rule goes into the everyday image.
+
+### Round 112 (27 December): image Dh, the recovery under the new rule
+
+`baldur-m3-pluginDh-lab.img` (D without the benchmark, `baldur-gpuhang=120`). At 165.9 s the driver armed the deliberate hang (`the CP now waits on a word nobody writes`);
+0.7 s later `fence 4152 hangs: nothing works any more, 501 ms after the first look, 0 of 2 looks saw it work`, the job thrown away, `hang test verdict: … restarts 0 -> 1,
+ring retired 4152: PASS`, the restart in 22 ms. One hang in the whole round, the desktop lived to the restart at 900 s, the reports of 300 s are complete. **Dh passes:** a
+GPU that stands is still caught within a second, and the program that hung it is the one told.
 
 ## Images B, C and D (built 26 December, not run)
 
@@ -895,7 +907,7 @@ Apple's variants it takes on this GPU is not known. `mps` slower in C than in B 
 `work/drivers/gpuhang/patches/0001`, after counhopig's `ffa618c` for the Adreno 830, written anew for this driver.
 
 - **The rule.** Every 500 ms, as before, the driver looks at the job the GPU is on. While bit 22 of `RBBM_STATUS` says that something behind the command
-  processor works, the job gets 10 s. When nothing works at two looks in a row, it is a hang after about 0.5 s.
+  processor works, the job gets 30 s (`baldur-gpuhang-long=<s>`, 1 to 600; it was 10 until round 111). When nothing works at two looks in a row, it is a hang after about 0.5 s.
 - **What is thrown away.** The job that hung and the other queued jobs of the same program; they are answered with an error. WindowServer's jobs, the
   kernel's and every other program's run again, as before. The limits of the restarts are unchanged (one a second, 5 a minute, 32 a start).
 - **Dropped work is not reported as done.** The plug-in takes a job for finished when the shared status page has passed its number. For 60 s after a drop
@@ -907,12 +919,13 @@ Apple's variants it takes on this GPU is not known. `mps` slower in C than in B 
   is not locked out after three hangs; WindowServer and the kernel never lose queued jobs.
 - **The bit.** Mesa's register file has it at the same place in its separate A8XX description (`GPU_BUSY_IGN_AHB_CP`). It has not been seen on our chip:
   D's first round is that measurement.
-- **Tested.** On this Mac only, with the driver's real submit code and pretended registers: an 8 s job lives, a job that works longer than 10 s and one that stands
-  still are caught, the right jobs are dropped, and without the word everything is as today. `python3 work/drivers/gpuhang/tests/run-host-tests.py`. The
+- **Tested.** On this Mac only, with the driver's real submit code and pretended registers: an 8 s job lives, a job that works longer than the cap and one that stands
+  still are caught, the right jobs are dropped, and without the word everything is as today. `python3 work/drivers/gpuhang/tests/run-host-tests.py` (in the published
+  tree `experiments/gpuhang-tests/run-host-tests.py`). The
   closing program's longer wait is compiled but has no test.
 
 **What it does not solve.** The GPU has one ring, so an 8 s job still freezes the picture for 8 s; it only no longer kills it. A job of many passes that
-never ends is stopped after about 11.5 s, not 10. The plug-in itself waits 30 s for a job (`NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS`), which is enough.
+never ends is stopped about 1.5 s after the cap. The plug-in itself waits 30 s for a job (`NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS`): a cap above 30 only decides who gives up first.
 
 ### What the first round must show
 
@@ -924,10 +937,10 @@ Each round starts cool, after a quarter of an hour of rest in Android: A, B, C, 
 
    | Line in D | Reading |
    |---|---|
-   | `rule 2: 10 s while the GPU works, …` | The word has arrived. Without it the round says nothing |
+   | `rule 2: 30 s while the GPU works, …` (`10 s` before patch 0002) | The word has arrived. Without it the round says nothing |
    | `fence N finished after more than M ms, X of Y looks saw it work (status 0x…); the old rule would have restarted the GPU` | A job the old rule kills has lived. For `kernel8` X must be all or nearly all of Y: that proves the bit |
    | `fence N hangs: nothing works any more, …` during `kernel3` or `kernel8`, X = 0 | The bit does not stand on this chip while a shader runs: the rule is wrong for it |
-   | `fence N hangs: it has worked too long, …` | More than 10 s. For `kernel8` look at the GPU's clock first: its length is measured just before, and a clock that then falls by a fifth makes 10 s of 8 |
+   | `fence N hangs: it has worked too long, …` | Longer than the cap. For `kernel8` look at the GPU's clock first: its length is measured just before, and a clock that then falls by a fifth makes 10 s of 8 |
    | `fence N thrown away, and K more of the same program` | Follows each hang; the program gets an error |
 
 3. **Round 60's green area** (`corner-block.md`): a dark green area with stairs along its side at the left edge, a third of the way down. Look through all pictures

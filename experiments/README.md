@@ -10,3 +10,4 @@ Things that are written but in no image, and tests that do not belong to one dri
 | `opengl-rig/` | Apple's OpenGL on our Metal plug-in, on a Mac without an Adreno: finds missing methods, refused calls and crashes. See its [README](opengl-rig/README.md) |
 | `sleep-test/` | `./run.sh`: the kernel's half of the system sleep with eight threads as cores, on a Mac. See [docs/baldur-sleep.md](../docs/baldur-sleep.md) |
 | `securetoken-tests/` | `python3 test_securetoken.py`: the key store's password check for "Open Anyway", on a Mac. See [docs/baldur-securetoken.md](../docs/baldur-securetoken.md) |
+| `gpuhang-tests/` | `python3 run-host-tests.py`: the GPU hang rule (`baldur-gpuhang-mode=2`, `baldur-gpuhang-long`) over the real submit code with pretended registers, on a Mac. See [docs/performance.md](../docs/performance.md), "The hang rule" |

@@ -5,8 +5,10 @@
 //                          processor stands. Standing still from one look to the next is a hang, and so is a third look with progress. A single
 //                          compute dispatch, during which the command processor always stands still, gets 0.5 to 1.5 s.
 //   baldur-gpuhang-mode=2  the rule below. While the status register says that something behind the command processor is at work, a job gets
-//                          10 s; when nothing is, two looks in a row (0.5 s) are enough. After a restart the other queued jobs of the program
+//                          30 s; when nothing is, two looks in a row (0.5 s) are enough. After a restart the other queued jobs of the program
 //                          that hung the GPU are thrown away too, so that each cannot hang it again; everybody else's run as before.
+//   baldur-gpuhang-long=<s> how long a working job may take, 1 to 600 s; absent: 30. The cap is only there against a shader that never ends:
+//                          a tablet capped by heat to 900 MHz makes 12 s of a 9.8 s job, and a film's export or a large blur takes longer.
 //
 // The rule is counhopig's (xiaomipad-8pro-macos-linux ffa618c, BSD-2-Clause-Patent, for the Adreno 830), written anew for this driver. Two things
 // differ. It looks every 250 ms there and every 500 ms here, so "0.5 s without work" is counted from the first look that saw none, not from the last
@@ -25,7 +27,7 @@ enum {
     BGH_STATUS_WORKING = 1u << 22,
     BGH_CP_WORDS = 11,             // NativeAdrenoRing::progressState (6) and bvProgressState (5)
     BGH_PROGRESS_RETRIES = 3,      // as msm's DRM_MSM_HANGCHECK_PROGRESS_RETRIES
-    BGH_WORKING_US = 10000000,     // no job may work longer than this without a finished fence
+    BGH_WORKING_US = 30000000,     // no job may work longer than this without a finished fence (bgh_state.working_us, when it is set)
     BGH_IDLE_US = 400000,          // two looks in a row: the period is 500 ms, less the time a look can wait for the driver's lock
     BGH_PERIOD_US = 500000,
     BGH_ASK_US = 60000000          // how long waiters ask the kernel after jobs were thrown away (longer than the 30 s a program waits)
@@ -39,6 +41,7 @@ struct bgh_state {
     unsigned retries;              // looks that saw the command processor move, of BGH_PROGRESS_RETRIES
     uint32_t cp[BGH_CP_WORDS];
     uint64_t now_us, armed_us, progress_us, idle_us;
+    uint64_t working_us;           // how long a working job may take; 0: BGH_WORKING_US. Set once, from baldur-gpuhang-long; no look changes it
     // For the log only.
     unsigned looks, working, old_retries;
     int old_rule;                  // today's rule would have restarted the GPU by now
@@ -47,6 +50,9 @@ struct bgh_state {
 
 // Nothing is pending. The next job starts from the beginning, however long the GPU has rested.
 static inline void bgh_rest(struct bgh_state *s) { s->armed = 0; }
+
+// How long a working job may take: the word's figure, else the default. The one place that reads working_us.
+static inline uint64_t bgh_working_us(const struct bgh_state *s) { return s->working_us ? s->working_us : BGH_WORKING_US; }
 
 // One look while work is pending. now_us 0: there is no clock, and a look counts as one period.
 static inline enum bgh_verdict bgh_look(struct bgh_state *s, uint64_t now_us, uint32_t fence, const uint32_t cp[BGH_CP_WORDS], uint32_t status) {
@@ -92,7 +98,7 @@ static inline enum bgh_verdict bgh_look(struct bgh_state *s, uint64_t now_us, ui
         return BGH_GO_ON;
     }
     if (s->idle && now_us - s->idle_us >= BGH_IDLE_US) return BGH_HUNG_IDLE;
-    if (now_us - s->progress_us >= BGH_WORKING_US) return BGH_HUNG_WORKING;
+    if (now_us - s->progress_us >= bgh_working_us(s)) return BGH_HUNG_WORKING;
     return BGH_GO_ON;
 }
 #endif

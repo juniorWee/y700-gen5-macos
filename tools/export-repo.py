@@ -168,6 +168,7 @@ def main():
     tree(drivers / 'sleep/public', out / 'experiments/sleep-test')
     tree(drivers / 'opengl/tests', out / 'experiments/opengl-rig')
     edit(out / 'experiments/opengl-rig/rig.sh', re.escape('$here/../../../..'), '$here/../..')
+    tree(drivers / 'gpuhang/tests', out / 'experiments/gpuhang-tests', ['work/drivers/gpuhang/tests/build/'])   # the hang rule's host tests (performance.md)
     tree(drivers / 'securetoken/tests', out / 'experiments/securetoken-tests', ['work/drivers/securetoken/tests/build/', 'work/drivers/securetoken/tests/compile.sh'])
     edit(out / 'experiments/securetoken-tests/test_securetoken.py', re.escape('here.parents[3]'), 'here.parents[1]')
     # PinnedExtentsTable.h says where the macOS file lies on ONE tablet's flash: with another tablet's table the driver would write into foreign data.

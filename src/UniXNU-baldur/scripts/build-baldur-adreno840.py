@@ -330,13 +330,13 @@ def main():
     for old, new in (('    if(poisoned)flags|=NativeAdrenoStatusPoisoned;\n',
                       '    if(poisoned || baldur_gpu_hang_ask(g.clock.now_us?g.clock.now_us(g.clock.cookie):0))flags|=NativeAdrenoStatusPoisoned;\n'),
                      ('static void publishSharedStatus()\n',
-                      'extern "C" {bool baldur_gpu_hang_ask(uint64_t now_us);bool baldur_gpu_hang_patient(void);}\n'
+                      'extern "C" {bool baldur_gpu_hang_ask(uint64_t now_us);unsigned baldur_gpu_hang_tries(void);}\n'
                       'static bool baldurClosePause() {IOLockUnlock(g.lock);IOSleep(10);IOLockLock(g.lock);waitRetireIdleLocked();return true;}\n'
                       'static void publishSharedStatus()\n'),
                      # A program that ends waits 2 s for the GPU and then gives up, its memory held until the next start. Under rule 2 somebody
-                     # else's job may run for 10 s: it waits in pieces, with the driver's lock free in between for the hang check and the others.
+                     # else's job may run for 30 s: it waits in pieces, with the driver's lock free in between for the hang check and the others.
                      ('        status=core_->releaseAll(&g.clock,2000000);\n',
-                      '        unsigned tries=baldur_gpu_hang_patient()?24:1;\n'
+                      '        unsigned tries=baldur_gpu_hang_tries();\n'
                       '        do status=core_->releaseAll(&g.clock,tries>1?500000:2000000);\n'
                       '        while(status==kIOReturnTimeout && --tries && baldurClosePause() && live_);\n'),
                      ('        if(!status && space_)status=g.submit->forgetVm(space_->vm(),&g.clock,2000000);\n',
@@ -392,7 +392,7 @@ def main():
         ('static uint32_t baldur_lost_fences[256];\n',
          'extern "C" {void (*native_adreno_board_wake)(void);}\n'
          'static uint32_t baldur_lost_fences[256];\n'),
-        # baldur-gpuhang-mode=2 (BaldurGpuHang.h): a job may work for 10 s as long as the status register says that it works.
+        # baldur-gpuhang-mode=2 (BaldurGpuHang.h): a job may work for 30 s (baldur-gpuhang-long=<s>) as long as the status register says that it works.
         ('static bool baldurFenceLost(uint32_t fence)\n',
          '#include "BaldurGpuHang.h"\n'
          'static bgh_state baldur_hang;\n'
@@ -403,13 +403,19 @@ def main():
          '    static unsigned mode=~0u;\n'
          '    if(mode==~0u) {\n'
          '        unsigned value=0;\n'
-         '        mode=PE_parse_boot_argn("baldur-gpuhang-mode",&value,sizeof value) && value==BGH_MODE_BUSY?BGH_MODE_BUSY:BGH_MODE_OLD;\n'
-         '        if(mode==BGH_MODE_BUSY)IOLog("BALDUR GpuHang: rule 2: 10 s while the GPU works, 0.5 s while it does not\\n");\n'
+         '        const unsigned chosen=PE_parse_boot_argn("baldur-gpuhang-mode",&value,sizeof value) && value==BGH_MODE_BUSY?BGH_MODE_BUSY:BGH_MODE_OLD;\n'
+         '        unsigned seconds=BGH_WORKING_US/1000000u;\n'
+         '        if(PE_parse_boot_argn("baldur-gpuhang-long",&seconds,sizeof seconds) && (seconds<1u || seconds>600u))seconds=BGH_WORKING_US/1000000u;\n'
+         '        baldur_hang.working_us=uint64_t(seconds)*1000000u;       /* before the mode is seen: whoever sees the mode sees the cap */\n'
+         '        mode=chosen;\n'
+         '        if(mode==BGH_MODE_BUSY)IOLog("BALDUR GpuHang: rule 2: %u s while the GPU works, 0.5 s while it does not\\n",seconds);\n'
          '    }\n'
          '    return mode;\n'
          '}\n'
          '/* The driver\'s lock is held (publishSharedStatus). After jobs were thrown away, waiters ask the kernel for a while. */\n'
          'extern "C" bool baldur_gpu_hang_patient(void) {return baldurHangMode()==BGH_MODE_BUSY;}\n'
+         '/* How often a program that ends waits for the GPU: half a second a try but the last, 2 s; so the cap on a working job and 3.5 s more. Old rule: 2 s. */\n'
+         'extern "C" unsigned baldur_gpu_hang_tries(void) {return baldurHangMode()==BGH_MODE_BUSY?unsigned(bgh_working_us(&baldur_hang)/500000u)+4u:1u;}\n'
          'extern "C" bool baldur_gpu_hang_ask(uint64_t now_us) {return baldur_hang_ask_until && now_us<baldur_hang_ask_until;}\n'
          '/* A job that today\'s rule would have taken for a hang has finished. */\n'
          'static void baldurHangFinished()\n'
