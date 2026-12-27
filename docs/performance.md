@@ -864,6 +864,11 @@ Then the rule goes into the everyday image.
 ring retired 4152: PASS`, the restart in 22 ms. One hang in the whole round, the desktop lived to the restart at 900 s, the reports of 300 s are complete. **Dh passes:** a
 GPU that stands is still caught within a second, and the program that hung it is the one told.
 
+### Round 113 (27 December): `workbench-lab` once more, kernel 117
+
+The night's reference run of the everyday candidate's words with the benchmark, 1,500 s. `5 of 8`, the same three wrong as A; `coreimage` 708 ms, `mps` 9,451, `faces` 4,454,
+`film` 10,685, `slices` 355,229 million steps/s in minute 10, GPU speed 98 %: kernels 117 and 119 give the same figures here, as "Images B, C and D" expected.
+
 ## Images B, C and D (built 26 December, not run)
 
 Lab images for item 3 of `plan-performance.md`, each one change further than the last. Everything here comes from the sources, from host tests and from the
@@ -961,10 +966,14 @@ One round each is a first look: a difference of a few per cent needs a second ro
 word out. If B fails, C and D are not run. Photoshop and Resolve by the owner come after D has passed, with the kernel log read for
 `hang` afterwards.
 
-## The monitor's waiting and the GPU's floor (27 December, not run)
+## The monitor's waiting and the GPU's floor (27 December; run once without a monitor, round 114)
 
 Items 8a and 10c of `plan-performance.md`, one word each, both off when absent. Everything here comes from the sources, from host tests and from two small
-models; **no round has been run.** Kernel 120 has both, and `images/baldur-m3-dp120-lab.img` has both words on.
+models. Kernel 120 has both, and `images/baldur-m3-dp120-lab.img` has both words on.
+
+**Round 114 (27 December), without the monitor.** The night ran the image with nothing plugged in: `Dp: display: the copy thread sleeps until the GPU's interrupt and the
+refresh (baldur-dp-wait=2)`, `published, nothing plugged in`, `iceland-gpu: while pictures move the clock stays at 726 MHz or more`; 900 s, no hang, no panic, the GPU at
+342 MHz whenever the log looked (nothing moved). So both words do no harm to a start; what they are for is still unmeasured, and needs the person and the monitor.
 
 ### `baldur-dp-wait=2`: the monitor's thread sleeps
 
@@ -1049,10 +1058,10 @@ Its words are `grow-check`'s with `baldur-dp-wait=2 iceland-gpu-floor=726 baldur
     WAIT= FLOOR= TAG=dp120c local/scripts/dp120-lab.sh      # the control: the same kernel, neither word
     FLOOR= TAG=dp120w local/scripts/dp120-lab.sh            # only the monitor's word
 
-## The video round (27 December, not run)
+## The video round (27 December; run as round 115)
 
 Steps b, c and d of item 6 in `plan-performance.md`: hardware decoding for programs in a sandbox, HDR films, and the encoder. What was built and why is in `baldur-video.md`, "Video for
-sandboxed programs and the encoder". Tested on the Mac only; **no round has been run.**
+sandboxed programs and the encoder". Tested on the Mac first; the round ran on 27 December (below the table).
 
 Image: `images/baldur-m3-video121-lab.img`, kernel 121, Metal plug-in `work/nmhdr` (the series in use + formats 540 and 543). Words: `grow-check.sh`'s with `baldur-video-enc=1
 baldur-lab-video=1 baldur-lab=900 baldur-lab-collect=100`, without `iceland-gpu-dcvs-max=18` (its default) and the monitor's sound, which keeps the line at 1013 characters. Nobody has to touch
@@ -1071,6 +1080,23 @@ the tablet. The test starts when the decoder is there (about 120 s) and the tabl
 
 For comparison, Apple's encoder on this Mac with the same films: 54.0 dB on average and 52.5 at the worst (8 bit), 58.2 and 56.6 (10 bit), 53.7 and 48.8 for the export from H.264. Between 30 and
 40 dB the encoder works but gives away quality. `video-encode-software.txt` has the same two seconds from macOS's own HEVC encoder on the processors.
+
+**Round 115 (27 December), against the table.**
+
+| Report | Result |
+|---|---|
+| `video-state` | `addon /private/var/ngpu/video over /System/Library/Video/Plug-Ins: 0`, `BaldurVideoService.bundle` there: **passes** |
+| `video-safari` | 1,628 pictures in 56 s, 0 dropped, error 0; the kernel's session closed with `close-status 0`: **passes**. 9.3 W while the film played, 10.7 before it (Safari had just loaded) |
+| `video-desktop` | 10.8 W over 20 s of desktop, 15.0 before (the test programs were starting): the price of playing is not readable from this pair; another time with a quieter desktop |
+| `video-sandbox` | `video test: all ok`, every clip `hardware 1`, the owner `VTDecoderXPCServ…`: **passes**, the sandbox held |
+| `video-layers` | formats 540 and 543 ok (farthest value 0.002 and 0.000 away); SDR layers 0 and 2 of 255 off, PQ layers 18 and 19 (the test's own limit holds): **passes** |
+| `video-encode`, `-10bit` | hardware 1, 60 in and out, 241 and 239 pictures/s, 9.8 Mbit/s; 55.6 dB on average and 54.3 at the worst (8 bit), 61.2 and 59.6 (10 bit): **passes**, above Apple's encoder on the Mac (54.0 / 58.2) |
+| `video-export` (720p H.264 → HEVC) | status 0, 600 pictures, 4.5 s for 20 s of film, 54.3 dB on average, 50.1 at the worst: **passes** |
+| `video-export-4k` (4K 10-bit HEVC → 1080p HEVC) | status 0, 600 pictures, **37.2 s for 20 s of film: fails the speed rule**; 10.2 W. The 12.7 dB of this line compares pictures of two sizes and says nothing (the test's own limit is 0 for it). Decoding 4K is 135 pictures/s and encoding 1080p 240, so the 16 pictures/s are the scaling in between: `AppleM2ScalerParavirtDriver` is not there and the scaler is software |
+| `video-encode-software` | Apple's own HEVC encoder on the processors, 60 pictures in 21.6 s (3 a second): what the hardware saves |
+| `video-after` | `video test: all ok`: **passes**, the encoder did not take the decoder with it |
+
+So: the plug-in and the HDR formats go on as "What follows" says; the encoder's word waits for the 4K export, where the missing scaler, not the encoder, costs the time.
 
 **What follows.**
 

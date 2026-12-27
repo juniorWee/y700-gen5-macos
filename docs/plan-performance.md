@@ -184,6 +184,10 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
 - **Expected.** Playing and exporting without the processors, which are the hottest part of the chip. ProRes, 4:2:2 and HEVC 4:4:4 stay in software: for Resolve use optimised media in HEVC or
   H.264 4:2:0.
 - **Risk.** Low for a to c. The encoder has never run: a wrong command stops the video processor, not macOS (expected, not proven).
+- **Status, 27 December (round 115, `performance.md` "The video round").** b and c pass: the plug-in decodes in hardware from inside a sandbox, Safari played 1,628 pictures in 56 s with
+  none dropped, formats 540 and 543 are right. d: the encoder works, 240 pictures/s at 1080p, 55.6 dB (8 bit) and 61.2 dB (10 bit), the 720p export in 4.5 s; the 4K to 1080p export
+  takes 37 s for 20 s of film because the scaling between decoder and encoder is software (no `AppleM2ScalerParavirtDriver`). So the plug-in goes into the day image (kernels from 121 on
+  have it on), `nmhdr/0008` joins the plug-in series, `baldur-video-enc=1` waits for a scaler. a and e: not run.
 
 ## 7. The upright framebuffer, measured first
 
