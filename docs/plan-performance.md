@@ -255,7 +255,7 @@ upright desktop on the same panel size. It would save the turn (0.95 to 1.2 ms o
 
 ## Small things on the way
 
-- **Fewer shader compiles.** Built, not run: `images/baldur-m3-shader-lab.img`. NativeMetal PRs 124 and 126 stop compiling one shader up to 30 times, but the passes that did so came after the NativeMetal
+- **Fewer shader compiles.** Ran 27 December (round 120, `performance.md` "Fewer shader compiles"): passes, no shader compiled twice in any of 36 programs, so the 30-compiles question is closed for our series; the plug-in goes into the everyday image. Was: `images/baldur-m3-shader-lab.img`. NativeMetal PRs 124 and 126 stop compiling one shader up to 30 times, but the passes that did so came after the NativeMetal
   we use; ours compiles each shader once, and each vertex shader twice, which the port ends. Little to gain (15 to 20 % of the compile time at best, 1 % over all); the new count in the log shows whether anything is compiled again.
 - **Services on the small cores.** UniXNU PR 442, `sched-daemon-ecore` in UniXNU-iceland (their `0016-scheduler-ipc-debug.patch`, about 120 lines). Looked at on 27 December, not taken: our kernel does it already.
   `0008-sm8850-amp-edge-scheduler.patch` gives the ordinary and background work of every group, services and programs alike, to the six cores of the first cluster, nothing changes that later (Apple's

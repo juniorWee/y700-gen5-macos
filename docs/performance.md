@@ -1364,6 +1364,15 @@ by a signal. `compiled again` is the same shader with the same constants a secon
 These reports are all there are: with `baldur-lab=900` lab.sh leaves out its common ones (`collect`: `system.txt`, `crashes.tar.gz`, `log.txt.gz`), also after the benchmark. That
 holds for `pluginA-lab` to `pluginD-lab` as well: `work.txt`, `work-kernel.txt` and `work-plug-in.txt.gz` come, no crash report does.
 
+**Round 120 (27 December), kernel 123's first start.** 902 s, no panic, the kernel's new memory patch silent without its word. `work.txt`: `5 of 8 tests right; WRONG:
+lanes, kernel3, kernel8`, A's verdict; the benchmark compiled 33 shaders in 421 ms, 1 from the cache, none twice; its short form at the end took 34 from the cache and
+compiled none (18 refused: the matrix shader the compiler cannot take, asked for each time). `first-starts.txt`: every run `3 of 4 right; WRONG: lanes`, 31 shaders compiled
+in each of the four, `from-the-cache` compiled none. The compiler's time: `before` 575 and 368 ms, `after` 577 and 517, the warm-up 369: the two `before` runs differ by
+56 % between themselves, so the gain cannot be read from this round (the short form follows ten minutes of benchmark on a warm tablet); nothing failed. `shaders.txt`: 36
+count lines, `compiled again` 0 in every program (WindowServer 67 shaders, replayd 76, the Dock's extra 70; 20 from the cache where a program had run before): **the question
+about 30 compiles is closed for our series.** One crash report in the round (CacheDeleteExtension, the system's), none naming `nm_v2_shader_counts_at_exit`. **The plug-in
+passes** and takes the place of `work/nm-pool` in the everyday image, with `patches/nmhdr/0008`.
+
 - **The plug-in passes** when `work.txt` has the verdict of `pluginA-lab`'s, all `before` and `after` runs have the same tests right and the same number compiled, `from-the-cache`
   compiled none, and no crash report names the function above. Then it may take the place of `work/nm-pool`, together with `patches/nmhdr/0008` (the two fit in either order).
 - **The gain** is `after` against `before` in milliseconds of the count line, the mean of two each. The benchmark mostly computes: the same within 3 % is what to expect, and no failure.
