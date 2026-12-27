@@ -1287,6 +1287,13 @@ at once) or never began, and nothing says which: the round proves nothing for or
 lines read at 38 s of the test while the ring still has them; `memvideo2-lab` is the same image on that package (`local/scripts/memvideo-lab.sh memvideo2`) and runs
 in the seventh night queue. Still two of three.
 
+**Round 143 (28 December, 03:13): the test says why it did not run; the image lacked the loader's table.** `memvideo2-lab`, 900 s, no panic, the video round as before.
+`memory-kernel.txt` at 39 s has the three lines the ring had lost: `level 1 at 101 ms`, run 1 `left alone` as always, and `run 2, 133 MiB at 0x8b0000000: left alone, the
+image has no table of free memory (owned_memory_outside_ranges)`. The table is the loader's, and only an image whose `board.toml` asks for it gets one
+(`owned_memory_outside_ranges = 16` under the payload's `adt`, as "Who owns what there" says): `mem123-lab.sh` adds that line before it builds, `memvideo-lab.sh` did not, so
+rounds 130 and 143 tested nothing, as the rule says they must not without the table. The script now adds the same line; `memvideo3-lab` runs in the tenth night queue. Still two
+of three.
+
 ## The 45 % pass, draw by draw
 
 Item 4 of [plan-performance.md](plan-performance.md). Round 88 left one full-screen pass of the glass window at 2.7 to 3.6 ms, 2.9 in the middle: 6 draws
