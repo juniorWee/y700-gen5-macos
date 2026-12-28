@@ -183,6 +183,9 @@ collect() {
     report processes.txt 10 'ps axo pid,ppid,uid,%cpu,%mem,rss,state,etime,time,command'
     report hardware.txt 40 'system_profiler SPDisplaysDataType SPAudioDataType SPUSBDataType SPBluetoothDataType SPPowerDataType SPNetworkDataType'
     report bluetooth.txt 60 '/private/var/ngpu/bin/baldur-bt-status'
+    # The on-screen keyboard's choices (Floating, NineKeys, Chinese, Lift) and the kernel's offer of the layer: the lift happens only docked, on the 26 keys,
+    # and the owner's own keyboard had neither (28 December, the first attended day109).
+    console_user && report keyboard.txt 10 "launchctl asuser $uid sudo -H -u $user defaults read org.baldur.osk; sysctl -b debug.baldur_lift | xxd | head -2"
     report crashes.tar.gz 20 'boot=$(sysctl -n kern.bootsessionuuid)
         find /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports -name "*.ips" -exec grep -li "$boot" {} + 2>/dev/null |
             head -60 | tar czf - -T - 2>/dev/null'

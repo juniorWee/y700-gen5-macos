@@ -1783,3 +1783,17 @@ the panel and twenty sleep cycles (the owner); the first day of use. The way bac
 - The pretended finger moves in straight lines at constant speed; a real finger does not.
 - One round, one tablet, one temperature. Numbers move with heat; the measurement ran after the processor clocks settled
   (`baldur-cpu-load=2`), with no monitor attached.
+
+## The everyday image day109 (28 December, 10:47; the everyday image since 11:00): day108 with the keyboard's lift, the owner at the tablet
+
+`local/scripts/d109.sh`: day108's words with `baldur-osk-lift=1`, package 126f (`logs/package126f.log`: the Y700 menu comes back after a choice that only
+switches something; the lab's `keyboard.txt` report). The owner saw the lift and took it (docs/baldur-keyboard.md, "28 December, the owner's first look"); the
+word is read by the keyboard and the display driver's layer, which round 152 tested, so no round of the three precedes it; `day109-check` runs in the next night
+queue for the record. **First attended boot, log 153 (10:20 to 10:37, 15 minutes, a 4K60 monitor part of the time):** no panic; three findings of the owner's.
+(1) Monitor first at the side, then a hub with keyboard and mouse at the bottom: the keyboard stays dark (docs/baldur-usb.md, "The order of plugging matters";
+the usb-plug-order session adds the rule, kernel 128). (2) The first opening of the Apps window drops frames; Safari's drags and above all resizes on the panel
+still feel late (the gpu-governor session measures both in the lab before anything is changed). (3) With the monitor attached the same is much worse: `BALDUR
+Dp: display: 300 pictures: made in 4723 us on average (the copy itself 4207), the longest 13912 us` at 4K60, the copy of plan item 8b, the owner's second
+priority; the dp-direct session builds the direct scan-out (kernel 127). The USB 2 lines were seen at the bottom connector and later at the side with the
+owner's hub (`05e3:0610`, a keyboard, a receiver, a network adapter). **Round 154, `day109-look`, 600 s:** no panic, six lifts (docs/baldur-keyboard.md), one
+CacheDeleteExtension crash file at boot as in every round, 32 pictures, reports as round 149's plus `keyboard.txt`.

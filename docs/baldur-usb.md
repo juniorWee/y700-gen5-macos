@@ -33,6 +33,14 @@ A hub, keyboards and a network adapter are recognised at the side connector; not
 
 `baldur-usb-port=2` moves the bottom connector's data lines every 2 s. A charger there can notice that, so it is not the default.
 
+**The order of plugging matters with `=2` (28 December, the owner, day109).** The USB 2 lines go to one connector at a time, and `=2` stops looking as soon as a
+device answers. Monitor first at the side, then a hub with keyboard and mouse at the bottom: the lines stay at the side (the monitor's own hub answered there) and
+the keyboard stays dark. Keyboard first at the bottom, then the monitor at the side: both work, since DisplayPort needs no USB 2 lines. The kernel log of that day
+(log 153) shows the owner's hub (`05e3:0610` with a keyboard, a receiver and a network adapter) once at the bottom, once at the side. What is missing is a rule for
+a plug at the other connector while the lines are busy: move to the newest plug, and come back if nothing answers there within a few seconds, so that a charger
+cannot take the lines away. The plug itself is seen at the bottom (GPIO 60 and the charger) and at the side (the DisplayPort connector's side-band switch), but not
+yet by this driver. Until then: plug the keyboard and mouse first, or into the monitor's own hub.
+
 ## What it does
 
 1. Reads the state it finds (fastboot has just used the controller as a device). A block without clock or power is never accessed. If the

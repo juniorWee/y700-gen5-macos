@@ -268,6 +268,11 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
 - **8b, large.** The monitor's pipe reads WindowServer's surface. For our display controller the source is UniXNU-iceland, `hakios_iceland_dpu.c:2926-2946`
   (`icedpo_direct=1`, no dock result yet); on other chips it runs: chenyuhao0628 `7cbb759` (1440p60, 1,383 of 1,383 pictures), yzddmr6 `a81cf47` and `7d75086` (4K60). The monitor needs no turn, so it is easier than
   the panel, and it teaches the SMMU part of item 12. The copy stays for every picture that does not fit.
+  **Status 28 December, 11:10: started, the owner's call.** The first attended day109 (log 153, a 4K60 monitor attached) measured the copy at `made in 4723 us on
+  average (the copy itself 4207), the longest 13912 us` a picture, and Safari's drags and resizes stutter on the monitor; the owner asked for this item next. The
+  dp-direct session builds it as `work/drivers/dp-direct/` on kernel 127 (`local/scripts/kernel127.sh`), behind `baldur-dp-direct=1`, off by default, with
+  `images/baldur-m3-dpdirect-lab.img` for a 600 s round with the owner's monitor; the acceptance is the same line without the copy, every picture shown, no
+  underrun.
 - **Expected.** 3 ms of processor a picture and 2 GB/s at 4K60 gone, and with them some of the heat the owner feels with the monitor attached.
 - **Risk.** Medium, for the monitor only: underruns, a picture shown before it is finished.
 

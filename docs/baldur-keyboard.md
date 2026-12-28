@@ -162,6 +162,18 @@ window); hidden, `0 rows up .. 49 pictures in 203 ms`. The pictures: the page li
 down with them. The keys test after it typed 7 and 16 characters as it should. The keyboard's own choices (floating, nine keys, Chinese) were given back at the end.
 What the lab cannot judge is how it feels: `baldur-osk-lift` goes into the everyday image after the owner has seen it once.
 
+**28 December, 10:20 to 11:01: the owner's first look (day109, logs 153 and 154).** `day109` is day108's words with `baldur-osk-lift=1` (`local/scripts/d109.sh`).
+On the first boot (log 153, 15 minutes, no lab) the keyboard did not lift: the owner's own choice was the nine Chinese keys, and after a change to the 26 keys
+still nothing moved. The kernel log has no `BALDUR Lift:` line from 116 s to 968 s (the ring had lost the start), so the keyboard never asked: the conditions of
+`carry()` (docked, not the nine keys, the lift chosen) were not all met, most likely the floating keyboard remembered from an earlier day, which takes over as soon
+as the nine keys are left. The second boot was `day109-look` (log 154: the everyday words with `baldur-lab=600 baldur-lab-apps=0 baldur-lab-collect=100`, the
+collection at 500 s with the new `keyboard.txt` report): docked, 26 keys, Chinese, the lift chosen; six lifts of 800 rows (45 to 60 pictures in 194 to 201 ms, at
+most 11 ms apart) and six back; `keyboard.txt` says `Floating = 0; NineKeys = 0; Chinese = 1; Lift = 1`, the kernel's offer 3040 x 1904 with up to 944 rows. The
+owner: it works; into the everyday image (day109, docs/performance.md). Two things follow. **The nine keys, the owner's daily layout, do not lift** (a block of their
+own; `refresh()` ends the lift with `m.nine`), so a lift for them is the next piece of this driver. And the lab's `collect()` writes `keyboard.txt` (the choices and
+`debug.baldur_lift`) in every round from package 126f on. The same package makes the Y700 menu come back after a choice that only switches something, since by
+touch one sets several things in a row (`BaldurMenu.m`, `keep`; the entries that open something else or turn the picture over close it as before).
+
 ## Files
 
 `package/BaldurGopDisplay`: `PanelLiftMessage.h` (what the two sides say to each other), `PanelLift.h` (geometry, clock, bands, fingers; no kernel headers,

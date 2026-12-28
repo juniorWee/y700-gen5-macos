@@ -228,7 +228,10 @@ static BOOL somethingPlays(void) {
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) NSLog(@"BaldurMenu: %@: %@", tool, error);
 }
-- (void)turn:(NSMenuItem *)sender { [self run:@"baldur-rotated" args:@[@"--set", @(sender.tag).stringValue]]; }
+// A choice closes the menu, as in every macOS menu; by touch the user often sets several things in a row (the owner, 28 December), so after a choice that only
+// switches something the menu comes back. Entries that open something else (the keyboard, the settings, pairing) or turn the picture over close it as before.
+- (void)keep { dispatch_async(dispatch_get_main_queue(), ^{ [self.item.button performClick:nil]; }); }
+- (void)turn:(NSMenuItem *)sender { [self run:@"baldur-rotated" args:@[@"--set", @(sender.tag).stringValue]]; [self keep]; }
 - (void)keyboard:(id)sender { (void)sender; notify_post("org.baldur.osk.toggle"); }     // it runs already: at once
 - (BOOL)keyboardSetting:(NSString *)name otherwise:(BOOL)otherwise {
     CFPreferencesAppSynchronize(CFSTR("org.baldur.osk"));
@@ -237,10 +240,10 @@ static BOOL somethingPlays(void) {
 }
 - (BOOL)keyboardIsAutomatic { return [self keyboardSetting:@"AutoShow" otherwise:YES]; }
 - (BOOL)keyboardIsApple { return [self keyboardSetting:@"AppleKeyboard" otherwise:NO]; }
-- (void)apple:(id)sender { (void)sender; [self run:@"baldur-osk" args:@[@"--keyboard", self.keyboardIsApple ? @"own" : @"apple"]]; }
+- (void)apple:(id)sender { (void)sender; [self run:@"baldur-osk" args:@[@"--keyboard", self.keyboardIsApple ? @"own" : @"apple"]]; [self keep]; }
 - (BOOL)keyboardLifts { return [self keyboardSetting:@"Lift" otherwise:liftIsStandard() > 0]; }
-- (void)lift:(id)sender { (void)sender; [self run:@"baldur-osk" args:@[@"--lift", self.keyboardLifts ? @"off" : @"on"]]; }
-- (void)automatic:(id)sender { (void)sender; [self run:@"baldur-osk" args:@[@"--auto", self.keyboardIsAutomatic ? @"off" : @"on"]]; }
+- (void)lift:(id)sender { (void)sender; [self run:@"baldur-osk" args:@[@"--lift", self.keyboardLifts ? @"off" : @"on"]]; [self keep]; }
+- (void)automatic:(id)sender { (void)sender; [self run:@"baldur-osk" args:@[@"--auto", self.keyboardIsAutomatic ? @"off" : @"on"]]; [self keep]; }
 - (BOOL)buttonWanted { return ![NSUserDefaults.standardUserDefaults boolForKey:@"KeyboardButtonHidden"]; }
 - (void)showButton {
     if (!self.buttonWanted) {
@@ -257,12 +260,13 @@ static BOOL somethingPlays(void) {
     (void)sender;
     [NSUserDefaults.standardUserDefaults setBool:self.buttonWanted forKey:@"KeyboardButtonHidden"];
     [self showButton];
+    [self keep];
 }
 - (NSInteger)darkAfter {                                         // minutes; 0: never
     NSNumber *kept = [NSUserDefaults.standardUserDefaults objectForKey:@"DarkAfterMinutes"];
     return kept ? kept.integerValue : 5;
 }
-- (void)chooseMinutes:(NSMenuItem *)sender { [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:@"DarkAfterMinutes"]; }
+- (void)chooseMinutes:(NSMenuItem *)sender { [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:@"DarkAfterMinutes"]; [self keep]; }
 - (void)look:(NSTimer *)timer {
     (void)timer;
     const double idle = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType);
@@ -279,12 +283,13 @@ static BOOL somethingPlays(void) {
     self.watch = [NSTimer scheduledTimerWithTimeInterval:self.dark ? 0.5 : 5 target:self selector:@selector(look:) userInfo:nil repeats:NO];
     self.watch.tolerance = self.dark ? 0.1 : 2;
 }
-- (void)portrait:(id)sender { (void)sender; [self run:@"baldur-rotated" args:@[@"--portrait", portraitAllowed() ? @"off" : @"on"]]; }
+- (void)portrait:(id)sender { (void)sender; [self run:@"baldur-rotated" args:@[@"--portrait", portraitAllowed() ? @"off" : @"on"]]; [self keep]; }
 - (void)turnOver:(id)sender { (void)sender; tellKernel(@"BaldurTurn", @0); }
 - (BOOL)turnsBySensor { return ![NSUserDefaults.standardUserDefaults boolForKey:@"TurnLocked"]; }
 - (void)sensor:(id)sender {
     if (sender) [NSUserDefaults.standardUserDefaults setBool:self.turnsBySensor forKey:@"TurnLocked"];
     self.told = tellKernel(@"BaldurTurnBySensor", @(self.turnsBySensor));      // the backlight's service comes half a minute after the desktop
+    if (sender) [self keep];
 }
 // D65, what pictures and the web are made for; without it the panel's own, bluer white.
 - (BOOL)whiteIsD65 { return ![NSUserDefaults.standardUserDefaults boolForKey:@"PanelWhite"]; }
@@ -292,6 +297,7 @@ static BOOL somethingPlays(void) {
     (void)sender;
     [NSUserDefaults.standardUserDefaults setBool:self.whiteIsD65 forKey:@"PanelWhite"];
     tellKernel(@"BaldurWhiteD65", @(self.whiteIsD65));
+    [self keep];
 }
 // What the built-in speakers do with the sound (package/BaldurAudio/hal/SpeakerEffect.h).
 - (NSInteger)sound {
@@ -301,8 +307,9 @@ static BOOL somethingPlays(void) {
 - (void)chooseSound:(NSMenuItem *)sender {
     [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:@"Sound"];
     tellKernel(@"BaldurSound", @(sender.tag));
+    [self keep];
 }
-- (void)restBattery:(id)sender { (void)sender; tellBattery(@"BaldurHoldCharge", @(self.rest.state != NSControlStateValueOn)); }
+- (void)restBattery:(id)sender { (void)sender; tellBattery(@"BaldurHoldCharge", @(self.rest.state != NSControlStateValueOn)); [self keep]; }
 - (void)chargeLimit:(id)sender {
     (void)sender;
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Battery-Settings.extension"]];
@@ -328,9 +335,11 @@ static BOOL somethingPlays(void) {
     [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:@"Click"];
     self.clicksTold = tellKernel(@"BaldurHapticStrength", @(sender.tag));
     tellKernel(@"BaldurClick", @1);      // to feel it
+    [self keep];
 }
 - (void)chooseTorch:(NSMenuItem *)sender {
     const int error = torch_set((int)sender.tag);
+    [self keep];
     if (!error) return;
     NSLog(@"BaldurMenu: torch %ld -> %s", (long)sender.tag, strerror(error));
     NSBeep();
