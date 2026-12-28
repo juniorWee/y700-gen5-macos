@@ -2272,14 +2272,123 @@ cluster's level miss together and in block 3 alone. The word does what it says: 
 **The reason.** The pictures go with the fast cluster's level, and one rule of ours takes that level away altogether: at 104 °C a cluster drops to level 1 of 26, and climbs from there each 250 ms by one level, by four under 78 °C (`BaldurCpuFreq.cpp`, `kEmergency`). The log looks at it every 20 s. In the blocks of the eight long starts 24 of 668
 looks, 3.6 %, had the fast cluster at 104 °C or more, each time at level 1, with and without the GPU's word. How often it drops, for how long, and what that costs in pictures, those looks cannot tell. "Safari's 7 ms a picture are next" was said above for this case: this is the part of it that is ours, the clock those 7 ms run at.
 
-**First only a count, no rule changed.** In the kernel, for each cluster: every entry into the steps at 100 and 104 °C with its time, the temperature, the level before, how long until the level is back, and what holds the cluster in each look (heat, battery, saving, or nothing: the work asks for no more). Entries, not looks: several looks in a row are one.
-The times are the kernel's, as those of the pictures, so a drop can be laid beside the late pictures of the same second. It needs a new kernel; `frames-login`'s words with it, two starts. **Worth a change only if,** in the counted minutes of Safari's resize, a drop to level 1 comes at least twice a minute on average, and at least a fifth of the pictures later
-than 1/60 s lie between a drop and the level's return, at least twice the share of the time that these stretches take up. Otherwise the rule stays as it is and there is nothing to mend.
+**First only a count, no rule changed** (`package/BaldurPower/HeatCount.h`, kernel 134). After each Load line the kernel's log has a numbered "BALDUR Heat" line for each cluster: how many drops to level 1, how long there, how long until back; how often 100 °C was reached; what held the level (the work, heat, battery or saving, nothing),
+sampled four times a second. Then every drop: its time in ms, the level allowed and given before, the temperature then and the highest, ms at level 1, ms until back (`+`: until the next drop). The report is copied at once and told line by line after the levels are set, so that the log never stands before a step down. The measuring program
+tells the time of every picture later than 1/60 s by the same clock ("late, us").
+
+- A **drop** is the rule taking what it allows from above level 1 to level 1. Several hot looks in a row, or a new one before the level has risen, are one. It is **over** when as much is allowed as before it, or all that battery, Low Power Mode and the panel allow by then.
+- These are levels that were asked for. Whether and when the cluster follows is not known, and a peak between two looks, 250 ms apart, is not seen.
+- Of the step at 100 °C only the sums are told, not each time.
+
+**The image is `frames-drops`,** `frames-login`'s words (992 characters) on kernel 134; two starts, runner 50 minutes, the battery full, 30.9 °C at the start and within 1 °C. `python3 -I work/drivers/resize-lab/tools/read_drops.py N N` reads and judges them.
+
+**Worth a change only if,** written before they run, for the fast cluster, minutes 3 to 7 of each block, both starts together:
+1. at least two drops a minute, over the whole minutes, counting only those that took the clock down (more than level 1 was given before);
+2. in the measured movements at least a fifth of the pictures later than 1/60 s come between a drop and the level's return, and that share is at least twice the share of the movements' time that lies there.
+
+A minute with anything missing is left out, and a start needs 15 of its 20. Otherwise the rule stays as it is and there is nothing to mend. A yes says that late pictures and drops come together, not that the one makes the other: a heavy second makes both. Each start by itself, both kinds of floors and the slow cluster are told beside it.
 
 **The change that would follow is not decided.** The idea is half the levels in place of level 1. It weakens a guard, so before it is written these have to be known: what Android's zones at 112 and 114 °C protect, whether the firmware's hold at 105 °C works under macOS too, and from where level 1 has to come after all. In any case the rule must never raise a level while
 it is hot (a cluster below half stays there, as now from 100 °C), the lab has to stop by itself, and two starts have to begin with different settings, because the heat of one block goes into the next.
 
-After that: the first Apps window, made ready after the login, which needs the program "Siri AI" sampled in its first opening.
+### What the count says (rounds 182 and 183, 29 December)
+
+`frames-drops` twice, nobody at the tablet. All 56 minutes were read, nothing is missing in the kernel's log or in the lists of late pictures, no STOPPED, no level refused.
+
+| The fast cluster, minutes 3 to 7 of each block | 182 | 183 | Together | Needed |
+|---|---|---|---|---|
+| Drops to level 1 a minute | 2.05 | 2.40 | **2.23** (89 in 40 minutes, each with more than level 1 given before) | 2: met |
+| Late pictures that come before the level is back | 66.2 % | 63.3 % | **64.6 %** (2766 of 4279) | 20 %: met |
+| The movements' time that lies there | 34.6 % | 44.8 % | 39.7 % | |
+| The first share by the second | 1.91 | 1.41 | **1.63** | 2: **missed** |
+
+**The verdict, by the rule written before: the rule at 104 °C stays as it is.** The second condition is missed, by both starts together and by each alone. With the usual floors there are 2.90 drops a minute, 81.9 % of the late pictures in 49.7 % of the time (1.65 times); with the lower ones 1.55, 43.4 % and 29.7 % (1.46 times). Neither kind meets both.
+
+**182 began at 24.9 °C, outside the 1 °C that was asked for. That weakens it; it was not struck out.** This was decided afterwards, with the numbers known. Strictly there are not two starts as they were asked for; neither reading gives a reason to change the rule.
+
+- In the number of drops the difference shows in the first block only: 0.4 drops a minute against 2.0, the battery at 34.5 against 37.5 °C at its end. From the second block on both have the same: 1.2 and 1.2, 2.0 and 1.8, 4.6 and 4.6 a minute.
+- The cool block speaks for a change in the second condition (2.85 times), and against it in the first. Without it the two starts have 2.49 drops a minute and 1.46 times; without either first block 2.57 and 1.45. Whoever strikes 182 out has 183 alone, which misses too, and by the letter no verdict: the rule stays then as well.
+- So no third start is needed for this no. 182's first block is not to be used as a control for anything else.
+
+**What the drops are.** Nearly all come within half a second of one moment: about 0.7 s after the finger begins to pull. So the likely cause is the resize itself, begun after a rest with level 19 to 26 allowed. Level 1 is then allowed for one look, 250 ms, and at the next look it is cooler; from there what is allowed goes up mostly one level
+a look, 5.8 s in the median, as the rule does between 78 and 88 °C. The highest temperature read was 107.4 °C. The slow cluster dropped once and three times in the whole starts, never in a counted minute. In both starts heat holds the fast cluster 56 and 57 % of the time.
+
+**Found by looking, no test.** The second condition took the whole way back as "the drop". The late pictures are crowded into its first second and a half; the four seconds after that are nearly like any others and thin it out. In the 40 minutes are 200 movements, 80 of them with a drop within 0.55 s of the start of the counting, the other 120 with
+none. The counting starts 0.8 s after the finger is sent off, and the times are from there:
+
+| Later than 1/60 s, in a movement | with a drop (80) | without (120) |
+|---|---|---|
+| In the 4 s | 34.6 | 12.6 |
+| In the first 1.25 s | 21.6 | 3.4 |
+| From 1.5 s on | 11.5 | 9.0 |
+
+- It is not only that hot minutes have more of both. In the 29 minutes that have movements of both kinds those with a drop have 14.8 more, in 27 of the 29.
+- Those movements were hardly worse before it. Where the drop came 0.1 s before the counting or later (31), the 0.7 s before the counting had 0.9 late pictures, against 0.6 without a drop; in the first 1.25 s of the counting there are 18.8 more than in the other movements of the same minute (20 minutes have both).
+- In those 29 minutes the movements with a drop have 970 late pictures more than at the average of the others beside them, of 4279 in all. That is a difference that was seen, not a gain to expect: a movement that gets hotter may also be a heavier one. It points strongly to the drop and does not prove it.
+
+**This does not turn the verdict round.** It was found in the numbers that it would have to be tested on, and by looking for it. It makes a new question, to be asked on new starts with conditions of its own.
+
+**So what comes next** is what was to follow a no: the first Apps window after the login. The program "Siri AI" has to be sampled in its first opening, before anything is made ready for it.
+
+How that is done stands in "Next: what the first Apps window waits for".
+
+**The new question, behind it: not the drop, but the way back.** Nothing is written, and it touches a rule against heat, so it needs the owner's yes. The drop to level 1 at 104 °C, the steps at 100 and 93 °C and every ceiling stay. Only this: after such a drop, at a look under 88 °C, what is allowed goes up by four levels and not by one, to half
+(level 12) at most; there, or at the next look of 93 °C or more, it ends, and today's rule goes on. It never lowers what today's rule would allow. The cluster could be at level 9 after half a second, where it is at 3 now.
+
+It gives heat back sooner, and the next look comes 250 ms later. So **before it is written** it has to be known what the firmware's hold at 105 °C does under macOS and what Android's zones at 112 and 114 °C protect. And it has to give up by itself for the rest of the start, back to today's way: at the first reading of 108 °C, at a second drop
+within 2 s of the first, and at any look without a temperature.
+
+It would be a word that is off by default and can be switched while macOS runs. Two starts, 30.9 °C within 1 °C, blocks 0 1 1 0 and 1 0 0 1. Minutes 3 to 7 count, at least 15 of 20 in a start; a block is the mean of its minutes, a pair is the same block of the two starts, once with and once without. It goes on only if:
+
+1. over **all** counted movements, with a drop or not, there are on average at least a tenth fewer pictures later than 1/60 s in the first 1.5 s of the counting, and fewer in at least three of the four pairs. All, because a quicker way back also changes which movements get a drop. Those with one are told beside it;
+2. over the whole 4 s there are on average no more late pictures and no fewer pictures a second;
+3. there are at most a tenth more drops a minute, the highest reading of the blocks with it is at most 1 °C above that of the blocks without, and none in the whole start reaches 108 °C;
+4. the battery warms at most 0.25 °C more in a block, and the power in the Load lines of these minutes is on average at most 0.5 W more;
+5. the host test shows that the new way never adds a level at a reading of 88 °C or more, never passes half or a ceiling, and ends as said, also when it is switched in the middle, with a drop after a drop and without a reading.
+
+The heat of one block goes into the next, so each pair is told by itself as well.
+
+### Next: what the first Apps window waits for
+
+**What is known.** In all fourteen starts of 28 and 29 December the first opening after the login has gaps of 50 to 490 ms, most of them 0.6 to 1.7 s after the call. In thirteen of them the gaps over 40 ms add up to 404 to 999 ms in the first 1.75 s (round 160 told only its first twelve gaps). The program is "Siri AI", and it was at
+work for 40 to 90 % of a core.
+
+**What was taken for granted, and may be wrong.** The later openings have such gaps, too: from 0.7 s on a picture comes only every 0.1 s, because the window is there and nothing moves. So a gap in the first opening is a fault only if something had to be shown in it, and no round so far can tell.
+
+**The round, `baldur-lab=690`, no rule and no setting changed.** The first opening at the same moment after the login as before (one second later), once more as it is, and six times with "Siri AI" ended and started anew by launchd. Three things look on:
+
+| What | How often | What it says | What it costs |
+|---|---|---|---|
+| `baldur-watch`, new | every 2 ms | processor time of the main thread and of the whole program, whether it wanted a processor and had none, faults, pages read, messages; the same for WindowServer, the Dock, the icon service, `lsd`, `cfprefsd` and `siriactionsd`; every 0.1 s who else works | reads counters, stops nobody |
+| a film of the panel, every 32nd point | every picture | what changed from one picture to the next | a small copy for each picture |
+| `spindump` | every 10 ms | the stacks of those seven, in order of time | stops them for a moment each time |
+
+`sample`, used before, adds everything up and cannot say what happened in one gap. Started anew the program is looked at with all three, without the stacks, not at all, not at all, without the stacks, with all three: that shows what the looking costs. At the end the programs' own log lines of the openings with stacks. `python3 -I
+work/drivers/resize-lab/tools/read_apps.py N N` reads and judges two starts.
+
+**A change is worth looking for only if,** written before the first start, in both starts:
+
+1. **It can be seen.** A gap is no new picture for more than 40 ms, within 2.5 s of the call. It counts as seen if at least 2 % of the film's points (the window has about half of them) differ clearly between the picture before and the one after. The first opening has at least 150 ms of seen gaps, and at least 100 ms more than the
+   second one of the same start.
+2. **One thing holds it, the same in both.** Every 10 ms of the seen gaps belongs to one case: the main thread worked; it wanted a processor and had none; it waited while another thread of its own, WindowServer or another of the seven worked; it waited and none of them worked. One case has at least half of the time.
+
+If one of the two fails, nothing is made ready after the login and the matter is closed as it stands. No verdict if an opening of the two is not whole, or if the first one has more than 1.25 s of gaps: then the looking has made them.
+
+**What the change would be** depends on two more answers, which are no conditions:
+
+3. **Does it come back when the program is started anew?** Yes, if the four that were filmed have at least half of the first one's seen gaps in the middle.
+4. **Which function,** from the stacks of those gaps, read by hand: the same one in both starts for at least half of the samples of that case.
+
+| It worked itself | and it comes back anew | the program draws its window for the first time: open it once unseen after the login, if there is a way that nobody sees and nobody else notices |
+|---|---|---|
+| It worked itself | and it does not | something was read or built once for the whole system (icons, a cache): have that done after the login |
+| It wanted a processor | | the rush after the login: nothing to make ready. Who takes the processors, and whether that is ours |
+| It waited for WindowServer or for the graphics driver | | ours: the plug-in, a task of its own |
+| It waited for another program | | ask that one after the login |
+| It waited and none of them worked | | the log lines and the messages have to say for whom; if they do not, no change |
+
+**Whatever it is then has to pass its own test:** three starts with it and three without. The seen gaps of the first opening at most half on average, and fewer in each start with it than in any without; no window or sound that the user did not ask for; at most two seconds of processor in the first minute; the later openings as before. Two starts
+that look are no measure of a gain.
 
 ### Seen beside it: pictures in a page that are black
 
@@ -2292,12 +2401,13 @@ a canvas and reads them back (`toDataURL`): it looks as if they were read before
 |---|---|---|
 | *Put aside:* lower floors for the clocks | `frames-floors`, then half an hour: +17 pictures a second, the battery's condition just missed; then three starts on the new base: +8, and four conditions missed. **Put aside for everyday use** | "What the three starts say" |
 | *Put aside:* the GPU's cap by its own heat | the word `iceland-gpu-thermal=2`, `frames-heat`: the clock is higher, block 4 is 7.7 better and block 3 is 8.2 worse, 0.9 W more; five conditions missed. **Not for the resize** | "What the GPU's cap by its own heat says"; again only for work that the GPU holds back |
-| **First: count what a processor cluster does at 104 °C** | every drop to level 1 with its time and length, beside the late pictures; no rule changed; needs a new kernel | "Next: count what a processor cluster does at 104 °C" |
+| *Done:* what a processor cluster does at 104 °C | `frames-drops`, two starts: 2.2 drops a minute, 65 % of the late pictures in 40 % of the time. **The rule stays** | "What the count says" |
+| *A new question, needs the owner's yes:* the way back after such a drop | four levels a look and not one, under 88 °C and up to half; the drop itself stays | first what guards at 105, 112 and 114 °C; then the five conditions at the end of "What the count says" |
 | *Put aside (4 above):* Safari draws at the panel's rate | `work/drivers/safari-rate`, one default in `tune.sh`; or by hand in Safari's Feature Flags, without any image | `resize-safari-sixty` says "at rest" below 70 (or the comparison is void) and `-every` above 100, at least 80 sizes a second, and the window's late pictures no more; then the patch's own round, and the battery's power on a page that animates |
 | *No gain for movements of seconds (3 above):* the processors' boost while something moves | the word `baldur-cpu-boost=1`; 1003 characters leave room for it in the lab image | `resize-safari-boost` at least 5 percentage points fewer late than both runs without it; again in a round of pairs; then heat and the battery's power over half an hour |
 | *Open (5 above):* the GPU's clock at the start of a movement | `iceland-gpu-floor`, `iceland-gpu-burst-busy`, one at a time | "its first way" at least 5 percentage points fewer late in `frames-top`, with the cap at 1200 MHz in both; then a trace |
 | *Not the cause of the first opening's stall (7 above):* shaders ready before they are needed | a warm-up after a new build of the plug-in | a compile lies inside a gap of the first opening, on two starts with the cache emptied |
-| **For the Apps window:** made ready after the login | to be written, for the one operation the samples name; the program is "Siri AI", and it has to be sampled in its first opening | the first opening of three starts with and three without |
+| **Next, for the Apps window:** first looked at, `baldur-lab=690`, two starts | the counters, a film and the stacks of "Siri AI" in its first opening; no rule changed. What is made ready then depends on it | the two conditions in "Next: what the first Apps window waits for"; then three starts with and three without |
 
 ### What to accept
 

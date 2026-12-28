@@ -381,3 +381,13 @@ yzddmr6's v0.16.0 brought to TB323FU, macOS 27.3.1, BSD-2-Clause-Patent. Its `do
 
 Nothing new since the morning: MiaM1ku, Nothing1024, buhuisi, UniXNU-iceland, minghangfeng-maker, yzddmr6 (one branch in TurnipMetal), seilent, 5aaee9, daisukiKaffuChino, miner7222, wzfh001. Seen by name and not fetched: ck66/y700-macos-build,
 Tonywusuowei/y700-macos-field-report, PolCPP/unixnu-y700-gen3, liangshuobo/tb321fu-macos-ci, NurdyansaWink/legion-y700-gen3-macos-pcmode, paijipao123/y700-macos-asphalt, wf1nder/drakenfruit, xin1104/oneplus-pad-pro-macos.
+
+## What came in, 2026-12-29: the first pull requests
+
+simonpham, who runs the port on a Y700 Gen 5 of their own, sent two requests to BaldurVideo on 28 December (16:57 UTC): the power-off's four resets held
+together for 400 us as Qualcomm's own driver does (a film could stop the whole tablet with a quiet chip), and a message's IOSurface numbers taken from
+the call instead of the shared debugging list (two programs at once could swap pictures and overrun a stack array). Both were checked (the Qualcomm
+sequence read, GPT-6.3 Astra's review, 21 host tests, lab round 184) and merged as their commits on 29 December; the table is in docs/baldur-video.md,
+the checks in work/drivers/video-pr/README.md. The owner's rule for contributions: a reasonable change is merged as the contributor's commit, a change
+with a real problem gets the problem written on the request; nothing of theirs is re-committed as ours. The lab's `src/` carries the same diffs so that
+the export matches the merged tree.
