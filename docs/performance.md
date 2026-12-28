@@ -2359,36 +2359,84 @@ work for 40 to 90 % of a core.
 
 | What | How often | What it says | What it costs |
 |---|---|---|---|
-| `baldur-watch`, new | every 2 ms | processor time of the main thread and of the whole program, whether it wanted a processor and had none, faults, pages read, messages; the same for WindowServer, the Dock, the icon service, `lsd`, `cfprefsd` and `siriactionsd`; every 0.1 s who else works | reads counters, stops nobody |
-| a film of the panel, every 32nd point | every picture | what changed from one picture to the next | a small copy for each picture |
+| `baldur-watch`, new | every 2 ms | processor time of the main thread and of the whole program, whether that thread was ready to run, faults, pages read, messages; the same for WindowServer, the Dock, the icon service, `lsd`, `cfprefsd` and `siriactionsd`; every 0.1 s who else works | reads counters, stops nobody |
+| a film of the panel, every 32nd point (since kernel 136 also where the GPU turns the picture: before, such a film stayed empty) | every picture | what changed from one picture to the next | some 5000 points read from memory for each picture, on the display's thread |
 | `spindump` | every 10 ms | the stacks of those seven, in order of time | stops them for a moment each time |
 
-`sample`, used before, adds everything up and cannot say what happened in one gap. Started anew the program is looked at with all three, without the stacks, not at all, not at all, without the stacks, with all three: that shows what the looking costs. At the end the programs' own log lines of the openings with stacks. `python3 -I
+`sample`, used before, adds everything up and cannot say what happened in one gap. Started anew the program is looked at with all three, without the stacks, not at all, not at all, without the stacks, with all three: that shows a gross disturbance, not that the first opening had none, for it comes only once in a start. At the end the programs' own log lines of the openings with stacks. `python3 -I
 work/drivers/resize-lab/tools/read_apps.py N N` reads and judges two starts.
 
 **A change is worth looking for only if,** written before the first start, in both starts:
 
-1. **It can be seen.** A gap is no new picture for more than 40 ms, within 2.5 s of the call. It counts as seen if at least 2 % of the film's points (the window has about half of them) differ clearly between the picture before and the one after. The first opening has at least 150 ms of seen gaps, and at least 100 ms more than the
-   second one of the same start.
-2. **One thing holds it, the same in both.** Every 10 ms of the seen gaps belongs to one case: the main thread worked; it wanted a processor and had none; it waited while another thread of its own, WindowServer or another of the seven worked; it waited and none of them worked. One case has at least half of the time.
+1. **It can be seen.** A gap is no new picture for more than 40 ms, within 2.5 s of the call, the wait for the first one included. It counts as seen if at least 2 % of the film's points (the window has about half of them) differ clearly between the picture before and the one after. The first opening has at least 150 ms of seen gaps, and at least 100 ms more than the
+   second one of the same start. So a seen gap is a pause that ends in a step; whether a picture was due earlier the counters and the stacks have to show, and a pause that the animation wants looks the same.
+2. **One thing is at work in it, the same in both.** Every 10 ms of the seen gaps belongs to the first of these that fits: the main thread worked 5 ms or more; it was ready in at least half of the looks and got less; the other threads of the program worked 5 ms or more together; so did WindowServer or another of the seven, the busiest counts; none of them
+   did. One case has more than half of the time.
 
-If one of the two fails, nothing is made ready after the login and the matter is closed as it stands. No verdict if an opening of the two is not whole, or if the first one has more than 1.25 s of gaps: then the looking has made them.
+If one of the two fails, nothing is made ready after the login and the matter is closed as it stands. No verdict if one of the four openings is not whole, if a picture beside a gap is missing in the film, if the counters miss more than a tenth of
+the seen gaps of a first one, or if a first opening has more than 1.25 s of gaps over 40 ms in the first 1.75 s: then the looking has made them.
 
 **What the change would be** depends on two more answers, which are no conditions:
 
-3. **Does it come back when the program is started anew?** Yes, if the four that were filmed have at least half of the first one's seen gaps in the middle.
-4. **Which function,** from the stacks of those gaps, read by hand: the same one in both starts for at least half of the samples of that case.
+3. **Does it come back when the program is started anew?** Yes, if all four that were filmed are whole and have at least half of the first one's seen gaps in the middle. Not known if one is missing.
+4. **Which function,** from the stacks of those gaps, read by hand: the same one in both starts for at least half of the samples of that case. The counters show only who worked at that moment. That the program waited for it, the stacks or the log lines have to
+   show; without that, and without stacks, no change.
+
+The table says where to look then, not what is proven:
 
 | It worked itself | and it comes back anew | the program draws its window for the first time: open it once unseen after the login, if there is a way that nobody sees and nobody else notices |
 |---|---|---|
 | It worked itself | and it does not | something was read or built once for the whole system (icons, a cache): have that done after the login |
 | It wanted a processor | | the rush after the login: nothing to make ready. Who takes the processors, and whether that is ours |
-| It waited for WindowServer or for the graphics driver | | ours: the plug-in, a task of its own |
-| It waited for another program | | ask that one after the login |
+| It waited, WindowServer worked, and the stacks wait for it or for the graphics driver | | ours: the plug-in, a task of its own |
+| It waited, another program worked, and the stacks wait for that one | | ask that one after the login |
 | It waited and none of them worked | | the log lines and the messages have to say for whom; if they do not, no change |
 
 **Whatever it is then has to pass its own test:** three starts with it and three without. The seen gaps of the first opening at most half on average, and fewer in each start with it than in any without; no window or sound that the user did not ask for; at most two seconds of processor in the first minute; the later openings as before. Two starts
 that look are no measure of a gain.
+
+### What the first Apps window waited for (rounds 185 and 186, 29 December)
+
+**Nothing is made ready after the login. By the written conditions there is no verdict,** because in round 185 the counters miss 42 of the 211 ms, more than the tenth allowed. The matter is closed all the same: both conditions had to hold in both starts, and in round 186 neither does, whatever the missing time is given to. So
+even a complete count could not have made both starts pass.
+
+| | Round 185 | Round 186 | Asked for |
+|---|---|---|---|
+| Seen gaps, first opening | 211 ms (51 and 159) | 167 ms (52 and 115) | 150 ms: both |
+| The same, second opening | 0 ms | 89 ms | |
+| Difference | 211 ms | **78 ms** | 100 ms: **only 185** |
+| The largest case | other threads of the program, 101 ms | WindowServer, 67 ms | the same one: **no** |
+| ... with all the missing time added | 142 of 211 ms | **77 of 167 ms** | more than half: **not in 186** |
+| Seen gaps, started anew, all four | 0 ms | 0 ms | does it come back: **no** |
+
+Which points count as changed does not decide it: with 0.5 % or 5 % in place of 2 % the numbers are the same. In round 186 the first condition is missed by 22 ms, and even with all the missing time the largest case reaches only 46 %.
+
+**Most of the old gap time does not count as seen.** Of 511 and 651 ms in gaps over 40 ms before 1.75 s, 211 and 167 can be seen. What can be seen: the window comes with a step of 0.05 s, and all its icons come in one step. They are there 0.82 and 0.84 s after the call, in the second opening after 0.19 and 0.31 s, and after 0.36 to 0.38 s
+in a program started anew.
+
+**`spindump` took its arguments on the tablet:** it ended with 0 in all eight openings and wrote the stacks of all seven programs, some 790 samples in 8 s.
+
+**Did the looking matter?** Hardly in the openings anew, and for the first one it stays open:
+
+| Started anew, both rounds | Pictures in 2.5 s | First picture after | Gaps between pictures over 40 ms before 1.75 s, without the first wait |
+|---|---|---|---|
+| not looked at (4) | 270 to 273 | 79 to 82 ms | none |
+| counters and film (4) | 267 to 271 | 83 to 99 ms | none |
+| stacks, too (4) | 266 to 270 | 85 to 103 ms | none |
+
+About 1 % fewer pictures, and the first one some 10 ms later. In the first opening the tablet is busy with the login, and there the watcher itself had to wait for up to 43 and 61 ms, against 10 ms later. Its gaps (511 and 651 ms) and pictures (198 and 168) lie within those of the starts nobody looked at (404 to 999 ms, 146 to 252
+pictures). That range is wide: there is no sign of a gross disturbance, but how much the looking cost the first opening cannot be told.
+
+**Seen in the stacks afterwards, not asked before, so a lead and no result** (counted by script from `spindump`'s timeline). In both starts, in the gap that ends with the icons, most samples of WindowServer's main thread lie in our graphics plug-in (14 of 16, 10 of 13):
+
+- **It waits for a lock of a driver's connection.** Making new memory visible to the program needs that lock for itself, with nobody else inside (`IOUserClient::ipcEnter`). The plug-in's completion thread may be what keeps it waiting: a call on the same connection can hold the lock, shared, while it waits for the GPU. From the opening to 1.75 s the main thread waits
+  in 23 and 22 of 172 samples, and in each of these 45 the completion thread is inside a driver call. That both use the same connection, and that one call held the lock throughout, is inferred. 15 and 16 of them lie close together, from 0.74 to 0.90 s and from 0.78 to 0.95 s, across the time when the icons appear;
+  whether that is one wait or several, samples cannot say. In the second opening it is 5 and 2 samples, started anew 3 and 3.
+- **Pages are read from storage while it copies pictures:** 3654 pages of 4 KiB, 14 MiB, the same number in both starts, all of it in that gap, and none in the second opening or in those anew that were counted. This may help to explain why the gap comes once in a start. The reading shows in 2 and 3 samples; how much time it cost is open.
+
+**What comes next.** For the Apps window: nothing. The lock is a question of its own, because it is not about this window: if it is as inferred, WindowServer may wait for the GPU whenever it needs new memory while the GPU is at work. Whether that costs anything in daily use, these rounds cannot say; outside the first opening it was 2 to 5 samples. So **first a count,
+no change:** the beginning and end of each such wait by the clock of the pictures, who holds the lock, and how often a wait falls into a late picture and how often into one in time, during the resize and the first Apps window, two starts. Its conditions are to be written before that round, in this sense: the lock matters if in both starts at least a tenth of the late pictures of the resize (later than 1/60 s) have a wait of
+4 ms or more in them, and clearly more often than the pictures in time. Only then consider a change, for instance that waiting for the GPU no longer holds the connection's lock. That touches how the driver is closed while a call is running, which the lock guards today: it needs a review of its own, and the owner's yes.
 
 ### Seen beside it: pictures in a page that are black
 
@@ -2407,7 +2455,8 @@ a canvas and reads them back (`toDataURL`): it looks as if they were read before
 | *No gain for movements of seconds (3 above):* the processors' boost while something moves | the word `baldur-cpu-boost=1`; 1003 characters leave room for it in the lab image | `resize-safari-boost` at least 5 percentage points fewer late than both runs without it; again in a round of pairs; then heat and the battery's power over half an hour |
 | *Open (5 above):* the GPU's clock at the start of a movement | `iceland-gpu-floor`, `iceland-gpu-burst-busy`, one at a time | "its first way" at least 5 percentage points fewer late in `frames-top`, with the cap at 1200 MHz in both; then a trace |
 | *Not the cause of the first opening's stall (7 above):* shaders ready before they are needed | a warm-up after a new build of the plug-in | a compile lies inside a gap of the first opening, on two starts with the cache emptied |
-| **Next, for the Apps window:** first looked at, `baldur-lab=690`, two starts | the counters, a film and the stacks of "Siri AI" in its first opening; no rule changed. What is made ready then depends on it | the two conditions in "Next: what the first Apps window waits for"; then three starts with and three without |
+| *Closed:* the first Apps window made ready after the login | `baldur-lab=690`, `apps-look`, two starts: 211 and 167 ms of gaps that can be seen, no one cause, and the difference to the second opening missed in one start. **No change** | "What the first Apps window waited for" |
+| *A new question, a count first:* WindowServer waits for the driver's lock while the GPU works | how long, and whether a late picture falls into it; no change | "What the first Apps window waited for", at its end; the conditions are written before the round |
 
 ### What to accept
 
