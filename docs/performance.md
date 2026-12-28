@@ -1816,7 +1816,24 @@ priority; the dp-direct session builds the direct scan-out (kernel 127). The USB
 owner's hub (`05e3:0610`, a keyboard, a receiver, a network adapter). **Round 154, `day109-look`, 600 s:** no panic, six lifts (docs/baldur-keyboard.md), one
 CacheDeleteExtension crash file at boot as in every round, 32 pictures, reports as round 149's plus `keyboard.txt`.
 
-## A window that is resized, and the first Apps window (28 December; built, not run yet)
+**The afternoon's attended rounds (28 December, from 13:09; the owner back at the tablet, the night queues stopped after round 161).** The Mac's cable
+must sit at the bottom connector for `fastboot` (the loader answers only there; `adb` under Android answers at the side as well), so a round with the
+monitor goes: boot with the cable at the bottom, then the owner swaps it for the monitor at the Apple logo and back after the restart. **Round 162,
+`dpdirect-lab` (kernel 127 of 12:12, the union of the sessions' series; 600 s):** the monitor shows the picture, but the direct path never engaged: the
+table was set up (`direct scan-out (baldur-dp-direct=1): table at 0x8e8a52000, 4 windows of 64 MiB`), no `SMMU: the display's stream translates` line
+came, and every `scanned directly:` report counts its pictures as `copied: ... 300 off`; the copy ran as in log 153, so what the owner felt is the copy's:
+window drags "not quite smooth, room to improve, not a stutter", entering and leaving full screen drops frames clearly. Back to the dp-direct session for
+the reason. The same round proved the USB rule (docs/baldur-usb.md): the monitor first at the bottom, then the hub at the side, and the keyboard and mouse
+worked, the owner's failing case of the morning. AWDL on that kernel: the tablet heard one to three peers and this MacBook never listed it
+(docs/baldur-wifi.md); the AirDrop round with the phone follows as log 163. **Round 166, `dpdirect2-lab` (kernel 127 of 15:19, the
+display's stream in an SMMU bank of its own, 600 s, the owner with the monitor):** the reason of round 162 was found by reading the log (the stream
+shared the touch driver's bank 2, docs/baldur-dp.md), and the second version refuses with its reason written: `SMMU: bank 77 does not keep its
+setup (… control 00000127 … fault 00000400)`, the control word read back without bit 12, so every picture was `not translated` and copied (4.0 ms a
+picture, the copy itself 3.4 to 3.6 ms, none longer than a refresh). The owner's feel on the monitor, the copy's again: drags lag a little, the
+green button's full screen clearly, not always. A third version follows; the next monitor round waits for the owner. **Rounds 163 and 164:**
+docs/baldur-wifi.md (AirDrop, closed as good enough) and docs/baldur-usb.md (the UCSI reader's first round failed; the rule without it stands).
+
+## A window that is resized, and the first Apps window (28 December; rounds 160 and 161)
 
 The owner's two reports on day109: the first opening of the Apps window (macOS 26's place of Launchpad) drops frames and later ones do not; and a Safari window on the panel,
 above all while it is resized, feels as if it did. No monitor in either; the monitor's part is the dp-direct session's. Nobody had measured a resize by a finger.
@@ -1826,7 +1843,9 @@ above all while it is resized, feels as if it did. No monitor in either; the mon
 A round of its own (`lab.sh`, `frame_drops`; `work/drivers/resize-lab`), so that the round of 900 seconds, which is full, stays as it was and comparable. Images by
 `local/scripts/frames-lab.sh`, the words of `day109-anim` with 890 for 900: `frames`, and `frames-top` for the GPU clock alone (below).
 Built 28 December, 12:08, with package 126i and **kernel 131, not day109's 126**: the sources as they stood. What the other tasks added since: the direct scan-out for a monitor
-is off without its word; the order of USB plugs and AirDrop's search for peers are on; none of it draws. The first run of that kernel with these words is this round's.
+is off without its word; the order of USB plugs and AirDrop's search for peers are on; none of it draws.
+`frames` ran as round 160 (12:28), `frames-top` as round 161 (12:48), nobody at the tablet. **What they say stands in "What the two rounds say" below**; the parts before it are the
+method and what was expected.
 
 The kernel's pretended finger takes the window's lower right corner and goes to and fro four times, 0.7 s each way, by 360 x 220 points; every round counts the pictures of 4 s at
 the display driver. "the first time" is the take that finds the corner, the coldest of all; "resized 0" is told apart as well; neither is in the total. "its first way" is the 0.7 s
@@ -1852,9 +1871,9 @@ many new sizes a second it was told, from the first to the last of a movement; t
 things: the frame of the window can move at 165 while the page in it follows at 55. Every round gives the time by the kernel's clock and by the one on the wall, to find the
 same moment in the kernel's and the system's log.
 
-### What is known before it runs
+### What was known before it ran
 
-- **WebKit should draw a page 55 times a second here, by a rule.** "Prefer Page Rendering Updates near 60fps" is on by default: the whole fraction of the screen's rate that is
+- **WebKit should draw a page 55 times a second here, by a rule** (the rounds do not bear this out, see below). "Prefer Page Rendering Updates near 60fps" is on by default: the whole fraction of the screen's rate that is
   nearest to 60, 165 / 3. Read in WebKit 625.2.7 on the Mac, not measured on the tablet. Scrolling and dragging do not depend on it; a resize should.
 - **A window that changes its size seems to be bound by the processors, not by the GPU.** Round 151, a small window of text that macOS animates, pictures a second and the share later
   than 1/120 s:
@@ -1889,19 +1908,142 @@ One start, one block of each kind, always in the same order: the round says wher
    clock policy brings nothing, and the clock is unlikely to be the reason. Better: a trace of the clock comes next, because the image changes more than the ramp.
    `iceland-gpu-dcvs-min=18` must not be used for this: the heat caps never go below that minimum, so they would do nothing.
 
+### What the two rounds say
+
+One start each, the second straight after the first and so on a warmer tablet. Pictures a second over the 4 s, the share later than 1/120 s, how many later than 1/60 s, the longest gap.
+The first report counts three rounds, the others two.
+
+| | `frames` (160) | `frames-top` (161) |
+|---|---|---|
+| Safari with the page | 118.7, 46.4 %, 44, 25 ms | 133.7, 34.4 %, 8, 20 ms |
+| the same, boost | 107.6, 49.5 %, 54, 32 ms | 110.6, 47.6 %, 42, 26 ms |
+| the same, highest clocks | 92.5, 63.1 %, 83, 52 ms | 111.6, 47.4 %, 40, 25 ms |
+| as it is, once more | 106.4, 50.4 %, 59, 39 ms | 120.8, 39.1 %, 27, 25 ms |
+| Safari with the empty page | 156.4, 29.0 %, 1, 17 ms | 158.4, 31.3 %, 6, 20 ms |
+| our window, empty | 164.4, 0.2 %, 1, 18 ms | 164.0, 0.5 %, 0, 12 ms |
+| our window, frosted glass | 162.6, 0.2 %, 0, 12 ms | 162.0, 0.3 %, 0, 12 ms |
+| our window, full of text | 121.2, 35.7 %, 1, 33 ms | 124.0, 33.0 %, 0, 15 ms |
+| the same, highest clocks | 116.8, 40.8 %, 5, 20 ms | 114.1, 44.1 %, 5, 19 ms |
+| Safari dragged | 155.1, 2.2 %, 12, 56 ms | 155.5, 1.9 %, 12, 56 ms |
+
+A picture's time is when it was handed to the panel, not when it was seen, and up to three wait their turn. "Later than 1/120 s" is therefore unevenness, not a missed refresh: with the empty page 29 % are late and yet there
+are 156 pictures a second, more than would fit if each of them had missed one. What was surely missed is 165 less the pictures a second: Safari with the page 46 and 31 refreshes a second, the empty page 9 and 7, our window 1.
+A gap longer than 1/60 s is most likely seen, unless pictures were waiting.
+
+**1. The common path carries it, when there is little to draw.** Finger, WindowServer, plug-in and panel bring a resize of our own window to 164 pictures a second, with frosted glass to 162. Whether they do so with Safari's
+content as well, this does not say.
+
+**2. A resize costs Safari more processor time than a refresh has.** All its threads together, for each picture, from the share of a core and the pictures of the same seconds (so not the time one picture waits for); a refresh has 6.06 ms:
+
+| | Safari | WindowServer | WebKit's drawing process | the page's process |
+|---|---|---|---|---|
+| Safari with the page | 6.9 to 7.3 ms | 6.5 to 7.3 | 3.7 to 4.9 | 1.5 to 2.1 |
+| with the empty page | 5.6 to 5.8 | 4.7 to 5.0 | 1.6 | 0.3 |
+| dragged | 0.3 to 0.4 | 2.6 to 3.1 | 0 | 0 |
+
+Safari fills 86 to 93 % of one core in every report as it is, whatever the page. The samples say which thread and with what, but no more than that: they stopped the programs for up to 1.2 s and caught
+only the end of the movement. In round 161 Safari's main thread was at work in 104 of 1,308; 65 of these lay out the window for the new size, the toolbar above all. Our own window of text is the
+same case without Safari: 7.4 to 7.6 ms on one thread, 121 to 124 pictures a second.
+
+**3. What most likely holds it back is heat, and the boost does not help.** The leading explanation, not a proof: nothing here shows on which core Safari's main thread ran, or at which clock. It can also be the other way
+round, that the expensive parts of a resize make both fewer pictures and more heat.
+
+- The fast cluster (two cores) stood at its heat limit for 42 to 68 % of the time in the minutes with Safari's resizes. In minutes of six rounds between 120 and 158 with a finger down for a third to a half of the time, without the
+  boost, it was 1 to 20 %; in the minutes with our own windows here, a finger down nearly all the time, 17 to 24 %. In the looks that fell into such a resize it had level 14 to 20 of 26 (2.7 to 3.9 GHz) at 76 to 95 °C; its limits begin at 93 °C.
+- The boost asks for the highest level that heat allows on both clusters. The six other cores went from 21 of 27 to 26 or 27, and the fast cluster **fell** to 8 to 13 (1.7 to 2.5 GHz): they share the heat.
+- The pictures: with the boost alone 107.6 and 110.6 a second, where Safari as it is had 118.7 and 133.7 before and 106.4 and 120.8 after. So no clear gain in either round; how much of the loss is the boost's and how much the
+  warmer tablet's, one order of tests cannot say.
+- More pictures go with a higher level of the fast cluster (eleven looks, r = 0.73; 0.52 without the lowest). The first round of a report, after the pause between reports, has the most pictures in 10 of 12.
+- Round 151's gain by the boost was in animations of half a second. It was not found for a movement of seconds.
+
+**4. WebKit's rule of 60: nothing to take away at rest, not decided for a resize.** The page says "at rest it may draw 165 times a second" in every report, also in Safari as everybody has it, so there is no limit of 55 at rest. With the rule asked for
+(`-sixty`) it says 165 too: by the criterion set before, the comparison is void. While resized the page got 27 to 41 new sizes a second in all reports, with the rule off no more than with it (30 and 29 against 31 and 35). The candidate is put aside.
+
+**5. The GPU's clock: not decided.** The six reports with the page have 9 % more pictures in `frames-top` on average (from 8 % fewer to 21 % more). Two starts, two states of heat: a hint. But what
+holds the GPU back is seen: up to second 530 its cap stood below 1200 MHz in 16 of 31 lines, with the GPU at 62 to 82 °C, under its own limit in all but one. Most likely that was left over from the processors' heat (98 °C and more takes the GPU down, and it comes back only under 85 °C), which
+`iceland-gpu-thermal=2` ("The thermal rules" above) would no longer do; that word has not run on the tablet yet.
+
+**6. The drag has one fault of its own.** 12 pictures later than 1/60 s in both rounds, all in pairs (24 to 36 and 44 to 56 ms) at 0.68, 2.08 and 3.48 s: each time the window comes back to where the finger took it, never at the other
+turn, the same in both rounds. So it belongs to that place of the movement; why is not known. To tell: begin at the other end, and another duration.
+
+**7. The Apps window.** macOS 27 draws it in the program "Siri AI", which the test did not know, so nothing was started anew.
+
+- *Every* opening draws below the panel's rate: in seven of the ten no two pictures were closer than 8.3 ms. The later ones are quiet after about 0.6 s; then something still draws ten times a second,
+  and those gaps of 100 ms are in the counts "later than 1/60 s" of the later openings. They are no fault.
+- *The first* goes on drawing for all of the 2.5 s and stalls in between: 138 ms in round 160; 202, 178 and 76 ms from 0.6 to 1.1 s after the call in round 161. Siri AI uses 65 to 72 % of a core in these seconds, later 11 to 26 %.
+- In round 161 it has asked for its first 96 shaders by 0.76 s after the call, inside the stall of 202 ms. They all came from the cache. So **no compiling is needed for the stall**. Fetching the shaders, the first pictures and data, or waiting for another
+  program are left: its first opening has to be sampled. WindowServer did compile one shader in round 160, 1.38 s after the call; for round 161 the log shows none. The list of gaps showed the first twelve and hid where the 138 ms were; it now shows the longest.
+- Seven minutes later the first opening of a report draws for 2.5 s again, but without such a stall at its start (gaps of 47 ms at most there), and Siri AI takes 13 to 16 %.
+
+### Against the acceptance figures
+
+| | Wanted | `frames` / `frames-top` | |
+|---|---|---|---|
+| Safari resized | 150 a second, 5 %, 1 %, 25 ms | 118.7 / 133.7; 46 / 34 %; 3.1 / 0.5 %; 25.2 / 20.1 ms | fails |
+| its first way | 10 %, 33 ms | 35 / 28 %; 18.9 / 15.2 ms | fails by the share |
+| the page in it | 50 sizes a second, 40 ms | 40 to 41 / 34 to 36; 59 / 71 ms | fails |
+| our empty window | 160 a second, 2 % | 164.4 / 164.0; 0.2 / 0.5 % | passes |
+| Safari dragged | 1 %, none later than 1/60 s | 2.2 / 1.9 %; 12 / 12 | fails, most of it by the pairs |
+| the first Apps window | first picture 100 ms, at most 2 later than 1/60 s, 33 ms, no pause | 3 / 115 ms; 11 / 5; 138 / 76 ms; none / two pauses, 202 ms the longer | fails |
+
+**No setting came near 150 pictures a second.** The best round of all had 137, and what Safari does for a picture takes more processor time than a refresh has, in Apple's code. It stays the target; the first aim is a resize that stays as
+good as its best: see "What to accept".
+
+### The first fix to try: lower floors for the clocks
+
+`baldur-cpu-floors=1` (in the kernel since build 95, sysctl `debug.baldur_cpu_floors`). A finger on the glass now keeps both clusters at 78 % of the top, the six cores at level 21 of 27, though in these minutes their busiest was 23 to
+48 % busy; with the word it is 50 %, and what is above follows the work. The memory's lowest rung under a finger goes from 4 to 2 with it. **What is expected:** less heat from the six cores, and more of it left for the fast
+two. That is what the round has to show; lower clocks also make work last longer. The word is the whole set of floors: a gain does not say which of them it was. A floor for the six cores alone would, and needs a new kernel; that comes after a gain.
+
+**Image `frames-floors`, `baldur-lab=891`** (`lab.sh`, `frame_pairs`): the same words as `frames`; the setting changes while it runs. Two starts, because the same setting differs by about 9 pictures a second from one minute to the next.
+
+| Report | What it holds |
+|---|---|
+| `apps-first.txt` | the first Apps window once more, now with its twelve longest gaps; the usual floors |
+| `pair-1-floors-0.txt` to `pair-8-floors-0.txt` | eight minutes of Safari resized, five counted rounds each, in the order 0 1 1 0 0 1 1 0: each setting comes twice after itself and twice after the other |
+| `pair-0-load.txt` to `pair-8-load.txt` | the kernel's Load line that ends each minute (0: the one before the first): level of each cluster, how long the fast one was at its limit, temperatures, the tablet's power, and "floors 0" or "floors 1" |
+| `pair-drag-1..4`, `pair-apps-1..4` | a drag and an opening, in the order 0 1 1 0 |
+| `gpu-clock-pairs.txt` | the GPU's lines of the round |
+
+Pairs are the minutes 1-2, 3-4, 5-6 and 7-8. **A pair does not count** if one of its reports says NOT SET, NOT PLACED, NOT MEASURED or "not tried" or has fewer than five counted rounds, or if the Load lines before and after one of its minutes
+are not both there, without LATE, and 60 s apart. The same words void a drag or an opening. The comparison needs all eight pairs, eight drags and eight openings of two starts; else what is missing is run once more.
+
+**It is worth going on with if**, over the eight pairs of two starts, all of this holds:
+
+- at least 5 more pictures a second on average, and more in at least 6 of the 8 pairs;
+- the page: on average at most 1 new size a second fewer, and its longest gap at most 10 ms longer, with one report of at least 5.3 s for each counted resize (one cut in two is a stall, and a fail);
+- pictures later than 1/60 s, pauses with them, summed over the minutes: no more than with the usual floors;
+- the drags: at most 3 pictures a second fewer and 2 more later than 1/60 s; the openings of the Apps window, by "its first 0.6 s": at most 2 more later than 1/60 s, and no
+  more "no picture for" that begins in that time;
+- the tablet's power no higher.
+
+By a simulation with the scatter of these two rounds (independent minutes) the first line lets a true gain of 10 pass in 7 of 10 cases, one of 5 in 1 of 3, and none at all in 1 of 11. So a "no" is often "not found", and a "yes" is a reason for the
+next test, not for everybody's image: that needs half an hour without a rest, one setting after the other, and the first Apps window of three starts with and three without. **Why** it helps is a question of its own: the fast
+cluster's level and its time at the limit in the Load lines. The word would then need room: 1003 + 20 characters is one too many.
+
+Next, one at a time, if that is not enough: `iceland-gpu-thermal=2`; then the processors' own heat rule, which at 104 °C drops a cluster to its lowest level and lets it climb by one level each 250 ms.
+
+### Seen beside it: pictures in a page that are black
+
+In both rounds, from the first screenshot of Safari on and before anything moved, the pictures in the test page are black from the top down to a ragged edge, some wholly, each at another height. On the Mac the page is right. The page paints them on
+a canvas and reads them back (`toDataURL`): it looks as if they were read before the GPU had finished them, which is not proved. It has nothing to do with the resize and is a task of its own.
+
 ### Candidates, one at a time
 
 | Candidate | How | Taken if |
 |---|---|---|
-| Safari draws at the panel's rate | `work/drivers/safari-rate`, one default in `tune.sh`; or by hand in Safari's Feature Flags, without any image | `resize-safari-sixty` says "at rest" below 70 (or the comparison is void) and `-every` above 100, at least 80 sizes a second, and the window's late pictures no more; then the patch's own round, and the battery's power on a page that animates |
-| The processors' boost while something moves | the word `baldur-cpu-boost=1`; 1003 characters leave room for it in the lab image | `resize-safari-boost` at least 5 percentage points fewer late than both runs without it; again in a round of pairs; then heat and the battery's power over half an hour |
-| The GPU's clock at the start of a movement | `iceland-gpu-floor`, `iceland-gpu-burst-busy`, one at a time | "its first way" at least 5 percentage points fewer late in `frames-top`, with the cap at 1200 MHz in both; then a trace |
-| Shaders ready before they are needed | a warm-up after a new build of the plug-in | a compile lies inside a gap of the first opening, on two starts with the cache emptied |
-| The Apps window made ready after the login | to be written, for the one operation the samples name | `apps-anew`'s first opening is as bad as the first of all and its second good; then the first opening of three starts with and three without |
+| **First: lower floors for the clocks** | `frames-floors`, above | above |
+| The GPU's cap by its own heat | the word `iceland-gpu-thermal=2`; needs a word taken out (1025 characters) | a round in pairs of starts: more pictures in a resize and in the drag of glass, and the fast cluster's level no lower |
+| *Put aside (4 above):* Safari draws at the panel's rate | `work/drivers/safari-rate`, one default in `tune.sh`; or by hand in Safari's Feature Flags, without any image | `resize-safari-sixty` says "at rest" below 70 (or the comparison is void) and `-every` above 100, at least 80 sizes a second, and the window's late pictures no more; then the patch's own round, and the battery's power on a page that animates |
+| *No gain for movements of seconds (3 above):* the processors' boost while something moves | the word `baldur-cpu-boost=1`; 1003 characters leave room for it in the lab image | `resize-safari-boost` at least 5 percentage points fewer late than both runs without it; again in a round of pairs; then heat and the battery's power over half an hour |
+| *Open (5 above):* the GPU's clock at the start of a movement | `iceland-gpu-floor`, `iceland-gpu-burst-busy`, one at a time | "its first way" at least 5 percentage points fewer late in `frames-top`, with the cap at 1200 MHz in both; then a trace |
+| *Not the cause of the first opening's stall (7 above):* shaders ready before they are needed | a warm-up after a new build of the plug-in | a compile lies inside a gap of the first opening, on two starts with the cache emptied |
+| **For the Apps window:** made ready after the login | to be written, for the one operation the samples name; the program is "Siri AI", and it has to be sampled in its first opening | the first opening of three starts with and three without |
 
 ### What to accept
 
-Proposed before the first round, from what the drags reach (round 150); the first round may show that a number is out of reach, and then it is changed here with the reason.
+Proposed before the first round, from what the drags reach (round 150). Changed after it: **for Safari's resize the first aim is at least 130 pictures a second in every report of a round, at most 1 % later than 1/60 s,
+longest gap 25 ms, at least 40 new sizes a second in the page**, provisional: the best single round had 137, but no report had both numbers at once. The table stays as the target. "Later than 1/120 s" compares rounds with each other; it does not count what is seen (see the reading).
 
 | | Accept |
 |---|---|

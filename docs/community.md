@@ -321,3 +321,59 @@ MiaM1ku, minghangfeng-maker, zhangxucheng018, deanu, wenchen98 and Ath12kWifi ha
 Nothing new since the last look: J3n5en, K1ym/UniXNU-wuji, K1ym/uefi-wuji, K1ym/NativeMetal-wuji, Nothing1024, UniXNU's Adreno740, AdrenoMetal, ArmCpu, QcaBluetooth, QcomIris and ShengUfs, Xianbei233, ainexur68,
 chashaochang, ht94911, ixame, joonhoekim, lenzhang, miaoyu114514-coder, ndq2002-source, mzakamin's iceland-gpu-userland. Not fetched, because we have no copy: seilent, 5aaee9, daisukiKaffuChino, miner7222, wzfh001. Seen
 and not fetched: ttals141/Y700-5th-Boost, InternetBugs/OPDTouchKit, Weverses/TurnipMetal-A829, juniorWee/y700-gen5-macos.
+
+## What is new, 2026-12-28, afternoon, and the base
+
+All 47 repositories of which we have a copy fetched again at 13:30 (+08), eight of them new. Figures are the authors' own.
+
+### Our base: UniXNU 733ec93 (21 December) to 44ed3bf (28 December)
+
+41 commits, 51 files outside their documentation. **Tried in a copy, `work/unixnu-next` (its README has the plan, the conflicts and what waits); `src/` stays on 733ec93 until the lab has passed the image `base44`.**
+
+| What it brings | For us |
+|---|---|
+| A guard for a panic at shutdown; a page that cannot be decrypted ends the program instead of asking for ever | Corrections of paths we use |
+| System Settings > Storage shows the volumes; the system and data volumes appear as one group. The file numbers a program sees change once | Replaces our `0125`; Spotlight and the like may look at everything again |
+| Entitlements and team of programs signed again on the tablet | Which program here needs it was not looked at |
+| Processor interrupts sent another way (`armcpu-spi-ipi`, now on), USB devices as power children (`platform-pm-tree`, new and on) | **Both off in the first image**: each its own trial later |
+| Two jobs at the start: secure token off, Spotlight off | Both off in our `board.toml`: the first would end our own secure token |
+| GopFramebuffer `526b52c`, Adreno740 `9bf9160` | **Held at the old versions**: 28 of the display's text edits no longer fit |
+
+### Taken
+
+| Folder, word | What it takes over | What it does for us | Risk |
+|---|---|---|---|
+| `work/drivers/wifi-scanlist`, no word | The idea of Ath12kWifi `73de387`, sheng PR 328, a414339491 `c35f199` | In kernel 132. Reviewed by GPT-6.3 Astra: five corrections, two of them to older faults of our own scan code. macOS is told that the list of networks is new when it has read it after a scan. Without the message location services have to ask for scans of their own. Expected, not seen yet | Low: one message per scan |
+
+### The same tablet: bobsixsixsix-boop/legion-y700-macos (`a4b00eb`, 25 December, new here)
+
+yzddmr6's v0.16.0 brought to TB323FU, macOS 27.3.1, BSD-2-Clause-Patent. Its `docs/baldur-*.md` hold measurements on **our panel, processor and storage**, which makes them worth more than any other port's.
+
+| What they found | Here |
+|---|---|
+| **Both processor clusters at 2.4 GHz or more while storage commands run, and the memory's full vote for a stream of them** (`baldur-cpu-storage=1`, `baldur-gpu-storage=1`): one thread reads 2.19 instead of 0.88 GB/s, 12,500 instead of 6,400 small pieces a second; a still desktop takes no more | No. **The next candidate** (28 December), not started. No word for the storage in our processor and GPU power code |
+| A still picture at 30 Hz runs on this panel | Answers the open question of "next" 4 of 27 December: it can go below 60 Hz |
+| The desktop's drawing on a ring of its own (`baldur-gpu-rings=2`): 117 to 120 frames a second beside endless computing, instead of 9 to 38 | No; our `baldur-gpu-turn=2` shares one ring. Large |
+| Chrome's page runs on at 60 Hz after the finger has left, because AppKit's timer says 1/60 s; their plug-in sets the panel's rate (`TouchScroll.h`) | Not compared. Small, for the plug-in |
+| A lower memory vote on a lit, still desktop: tried by them and **taken back**, 64 MiB copies went from 8 to 19 ms and no gain was sure | Do not try again |
+| Four colour profiles for this panel, from Lenovo's calibration (`tools/baldur-profiles.py`) | Not compared |
+| A start counts as good only after ten minutes; a trial image goes back by itself (`boot-confirm`) | Ours starts from the computer; idea |
+
+### The others
+
+| Repository | What is new | Here |
+|---|---|---|
+| fxxx23333/y700-gen5-macos-bugfixes (`c98fc86`, new, 12 commits, no licence file: facts only) | Scripts for this tablet on MiaM1ku's system: Wi-Fi beside AirDrop, power levels, the USB host's power domain that stays off after a restart from Android, a start menu, a menu bar monitor | The power domain: to compare with `baldur-usb-port`, never seen here. The rest: ours in its own way |
+| yishisanren/wuji-macos (`332812a`, new) | The sister tablet TB324ZC, macOS beside Android, 0.3.1: shutdown mended | Built from ixame and UniXNU; nothing needed |
+| K1ym/UniXNU-wuji-macos (`2210e9a`) | Wi-Fi memory on pages above the first window | Covered by our `0114` and the wider window |
+| a414339491-source/xiaomi-pad6max-macos (`5da0410`, 7) | `c35f199`, above; microphones of an SM8475; the reason of a restart | The rest is their board |
+| GuangYiDing/OPPO (`b89d078`, 2), TongHuaQWQ/macOS-ForUke (`e30f9b9`, 5), UniXNU-fuxi (`6096fe6`, 3), chenyuhao0628 (`7f95e3b`, 7), mccding (`467ef50`, v0.7.6.1) | Their own boards, a 16 KiB kernel | Nothing needed |
+| UniXNU/NativeMetal (`19d7e70`) | `86fd9f7`: windows that flash black when a picture's compressed copy is dropped too early; `80333c5`: films, wide colour | Come with PR 137 (28 December, above) |
+| UniXNU/ShengUfs (`d9cdb02`), Mu-Silicium (`afbb34f`) | `4d086a9`: a command's list is written straight into its place, no large stack; Mu-Silicium: other chips only | The first: a candidate, our own changes are in the same file. The second: no need to move |
+| mzakamin's iceland-gpu-userland (`45cb1b6`, "7.31") | Its builds; no patch after 0214. Its music part is copy protection and is not taken | - |
+| Weverses/TurnipMetal-A829 (`0692e23`), ttals141/Y700-5th-Boost (`2ebb413`, a page only), both new | Another chip; no source | - |
+
+**Not read, by their licence:** counhopig/xiaomipad-8pro-macos-linux (`85fa3ae`, 5 new commits). Only the fact that it moved is written down.
+
+Nothing new since the morning: MiaM1ku, Nothing1024, buhuisi, UniXNU-iceland, minghangfeng-maker, yzddmr6 (one branch in TurnipMetal), seilent, 5aaee9, daisukiKaffuChino, miner7222, wzfh001. Seen by name and not fetched: ck66/y700-macos-build,
+Tonywusuowei/y700-macos-field-report, PolCPP/unixnu-y700-gen3, liangshuobo/tb321fu-macos-ci, NurdyansaWink/legion-y700-gen3-macos-pcmode, paijipao123/y700-macos-asphalt, wf1nder/drakenfruit, xin1104/oneplus-pad-pro-macos.

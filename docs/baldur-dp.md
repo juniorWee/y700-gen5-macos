@@ -145,19 +145,33 @@ The panel path's register dump (`choose(tell)`, build 97) is written at the engi
 
 ## Direct scan-out (`baldur-dp-direct`, kernel 127)
 
-Written 28 December 2026 as `work/drivers/dp-direct/` (three patches, README with the tests); item 8b of `plan-performance.md`. Not run on the tablet yet.
+Written 28 December 2026 as `work/drivers/dp-direct/` (three patches, README with the tests); item 8b of `plan-performance.md`.
+
+**Run once, log 162 (kernel 127 of 12:12, `images/baldur-m3-dpdirect-lab.img`, the Xiaomi 4K60 monitor plugged after the Apple logo):** the picture was
+there, but every picture was copied (`scanned directly: 0 pictures, … 300 off`): `SMMU: entry 0 shares the display's bank 2` and `the display's stream does
+not translate: every picture is copied`. The touch driver routes its two DMA streams (0x536, 0x523; entries 0 and 1) to the display's bank 2, as the bank
+that passes addresses unchanged, and the Wi-Fi and audio drivers copy that route; their memory lies above 4 GiB, which our 32-bit table does not reach, so
+turning translation on in bank 2 would have faulted their DMA. The first version refused, rightly, and the round measured the copy path (`made in 4138 us
+on average (the copy itself 3611)`, as log 153). The fix below moves the stream to a bank of its own; not run yet.
 
 **Why there was a copy.** The DMA pipes' address registers hold 32 bits, and the memory macOS owns begins at physical 0x8c0000000. So every picture went
 through one of two 32 MiB frames in low DDR (0xbe000000, 0xc0000000), 4 ms of a processor each at 4K60 (log 153: `made in 4723 us on average (the copy
 itself 4207)`).
 
 **What the pipes read now.** The display controller's memory accesses carry stream 0x800 in the apps SMMU (the panel's pipes too). The boot loader routes
-that stream to context bank 2, stage 1, with translation off (control word 0xe0; the panel driver prints it at its start). `BaldurDpSmmu.h` gives that bank a
-table of ours and switches translation on, once, before the first mode's path starts; the stream matches, routes and bank attributes are only read, and
-the bank is refused unless exactly one match covers the stream, it is routed to a stage-1 bank nobody else uses, translation is off and no fault is pending
-(the method of UniXNU-iceland's P123-88B on the same chip, the checks of our USB driver). The match's mask (0x80020800: 0x800 and 0x802) covers a second
-stream of the controller as well, which then translates through the same table; nothing of macOS uses it. Translation stays on until the next boot; a second
-plug does not set it up again.
+that stream to context bank 2, stage 1, with translation off (control word 0xe0; the panel driver prints it at its start), and on this tablet that bank is
+everybody's one-to-one bank (above). So `BaldurDpSmmu.h` gives the stream **a bank of its own**, always: the idle one from the top (no entry routes to it,
+translation off, stage 1 or never typed, no fault, not a stage-2 bank; never bank 0 nor the last two, which firmware uses, as the USB driver chooses; on
+the tablet bank 78 is the USB's, so 77), with bank 2's attribute word copied (stage 1, stage 2 bypassed, VMID 0), 64-bit descriptors, the controls (TCR2,
+TCR) before the table registers, our table, an ASID no other bank uses, translation on, and every word read back and compared; then, last of all, the
+stream's route (S2CR of entry 2) is pointed at it and everything the SMMU cached for the non-secure world is dropped (`TLBIALLNSNH`, `TLBGSYNC`,
+`TLBGSTATUS`; the other banks' translations fill again). Bank 2 and the others' routes are not written. Once the route is written the bank is never
+switched off again: if the route does not read back or the SMMU does not finish the drop, the bank stays on with our table (the panel reads one to one
+through it either way) and direct scan-out is refused. Refused, with the reason in the log, unless exactly one match covers the stream, its mask covers at
+most the controller's second stream (0x802), it is routed to a stage-1 bank with translation off and no fault pending, a bank is idle and every write reads
+back (the method of UniXNU-iceland's P123-88B on the same chip, the bank choice and checks of our USB driver). The second stream (0x80020800: 0x800
+and 0x802) then translates through the same table; it is the controller's own, nothing of macOS uses it. Translation stays on until the next boot; a
+second plug does not set it up again.
 
 **The table** (`BaldurDpDirect.h`; VMSAv8-64, 4 KiB granule, 32-bit input, so a level-1 walk with four entries; 131 pages in one allocation, cleaned to
 memory after every change because the SMMU walks memory, not our cache):
@@ -183,13 +197,16 @@ still read; and only then is the window of the picture before free again. A copi
 same way, once its own flush is taken up. A surface's stride that is not the frame's is written back by the copy path. After a mode restarts in place
 (`inPlace`), the last direct picture is shown again where it still fits, so the monitor does not keep the frame of an old copy.
 
-**What the log shows.** At start `direct scan-out (baldur-dp-direct=1): table at …, 4 windows of 64 MiB from 0x40000000`; at the first mode `SMMU: the
-display's stream translates: entry 2 80020800 -> bank 2, control 00001127, table …, ASID …`; the first picture `first picture from macOS, 3840x2160 of
-3840x2160, scanned directly, pointed to in N us`; every 300 pictures the known `N pictures: made in … (the copy itself 0)` line, the copy figure 0 being the
-proof, followed by `scanned directly: N pictures, taken up … us after the flush on average, … at most, N later than one and a half refreshes; copied: … not
-whole, … half float, … stride, … too large, … no window, … pages, … off, … gone, … late; N surfaces mapped, N SMMU faults`. The `showing for … s` line's
-`looks with underruns` must stay at 0 as in log 153. A refused access prints `the SMMU refused the display's access to … (fault …, syndrome …)`. Giving up
-prints `direct scan-out is given up for this plug: …` with the pipe's error words.
+**What the log shows.** At start `direct scan-out (baldur-dp-direct=1): table at …, 4 windows of 64 MiB from 0x40000000`; at the first mode `SMMU: entry 0
+shares the display's bank 2: the stream gets bank 77 of its own` and `SMMU: the display's stream translates: entry 2 80020800 -> bank 77 (its own; bank 2 is
+shared with entry 0 and stays as found), control 00001127, table …, ASID …`; the first picture `first picture from macOS, 3840x2160 of 3840x2160, scanned
+directly, pointed to in N us`; every 300 pictures the known `N pictures: made in … (the copy itself 0)` line, the copy figure 0 being the proof, followed by
+`scanned directly: N pictures, taken up … us after the flush on average, … at most, N later than one and a half refreshes; copied: … not whole, … half float,
+… stride, … too large, … no window, … pages, … not translated, … gone, … late; N surfaces mapped, N SMMU faults`. When the SMMU refused, the mode's line
+reads `the display's stream does not translate (REASON): every picture is copied`, preceded by the SMMU line with the numbers, and every `scanned directly`
+line ends with `; the stream does not translate: REASON`. The `showing for … s` line's `looks with underruns` must stay at 0 as in log 153. A refused access
+prints `the SMMU refused the display's access to … (fault …, syndrome …)`. Giving up prints `direct scan-out is given up for this plug: …` with the pipe's
+error words.
 
 **What can go wrong, and the way back.**
 - *Underruns.* The pipes now fetch from pages anywhere in DDR through the SMMU's TLB (one entry a 4 KiB page) instead of a contiguous frame: more
@@ -204,13 +221,27 @@ prints `direct scan-out is given up for this plug: …` with the pipe's error wo
 - *An SMMU fault.* The engine thread reads the bank's fault word every second; any fault ends direct for the plug. The panel's accesses go through the same
   table (one to one), so a fault there would show as a hole on the panel too: it has not been seen in the model, and `tests/direct.cpp` walks the identity
   part, but the first run decides.
-- *The panel.* Translation is switched on while the panel scans; its addresses translate to themselves. If the panel went black at the first plug of a monitor,
-  the bank's table or attributes are wrong: boot without the word.
+- *The panel.* Translation is switched on while the panel scans: its bank is complete before the route moves, and its addresses translate to themselves
+  through the new bank. If the panel went black at the first plug of a monitor, the bank's table or attributes are wrong: boot without the word. Known and
+  left alone: the panel driver's own start (`BaldurGopDisplay/PanelScan.cpp`, `untranslated()`) accepts the display's stream only untranslated or bypassed;
+  it runs once at boot (log 162: 95 s, long before any plug), so a translating bank does not reach it today; should the panel ever restart its flips after a
+  plug, that check would refuse them, and it would then have to accept a bank whose table is ours. A follow-up for that driver, not for this series.
+- *The other drivers.* The touch, Wi-Fi and audio drivers pick "any entry whose bank passes addresses unchanged" when they start; after the move, entry 2's
+  bank translates, so a driver starting later would not copy it (bank 2 through the touch's entries stays the one they find). The USB driver takes the idle
+  bank from the top the same way we do; both check the bank right before taking it, and the two run minutes apart at boot.
 - *Memory.* A direct picture pins the surface (prepare) while it is in a window: up to four surfaces, 33 MiB each at 4K. A window is emptied (black, the TLB
   rid of it, the SMMU asked to confirm) before its surface is let go of, so the controller cannot reach freed pages; a window on the screen is never written to.
 - *Reviewed.* GPT-6.3 Astra read patches 0001 and 0003 (public text only) and named nine points; seven changed the code (a busy window could be remapped, pages
   were unpinned before the TLB invalidation, the latch believed a pipe that named the old picture, the lock order at a restart, segment lengths, a stale
-  re-show after a copied picture, a cache clean that failed went on); the masked match (above) and the unplug order were judged and kept.
+  re-show after a copied picture, a cache clean that failed went on); the masked match (above) and the unplug order were judged and kept. The second
+  version (the bank of its own) was reviewed again: twelve points; seven changed the code (every written word verified before the route moves, both halves
+  of the table register included; controls before table registers; the table address within 40 bits; stage-2 banks never taken; a match mask wider than
+  the controller's two streams refused; a bank is never switched off once the route was written to it; the in-place path removed, one path only). Kept,
+  as judged: the route of a scanning stream is changed live (the panel's memory translates to itself in both banks, and the bank is complete before the
+  route moves; there is no quiescing the panel), the global invalidation after the route change (the SMMU may cache the stream's mapping; the others'
+  translations fill again), the idle-bank choice by inspection (no common owner of the SMMU exists among the drivers; the USB driver inspects the same
+  way, minutes earlier at boot), the ASID choice by inspection, and the windows' rewrite order (a window is never rewritten while a pipe reads it, and it
+  is emptied and invalidated before it is filled).
 - *The GPU still drawing* is the fence wait, unchanged; the new danger is only the one above, drawing after the swap, which the retire-after-latch rule
   removes for the next swap's surface.
 

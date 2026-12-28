@@ -273,10 +273,13 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
   dp-direct session builds it as `work/drivers/dp-direct/` on kernel 127 (`local/scripts/kernel127.sh`), behind `baldur-dp-direct=1`, off by default, with
   `images/baldur-m3-dpdirect-lab.img` for a 600 s round with the owner's monitor; the acceptance is the same line without the copy, every picture shown, no
   underrun.
-  **Status 28 December, 11:55: built, not run.** `work/drivers/dp-direct/` (three patches, README), host tests pass on the Mac (`tests/run.sh`: the SMMU register
-  sequence and the latch against the model, the table walked as the SMMU would); GPT-6.3 Astra's review folded in. Design and what to watch: `baldur-dp.md`,
-  "Direct scan-out". Kernel 127 (`logs/kernel127.log`, rebuilt 12:12) = `src/` as it stood (kernel 129's three patches, corrected forms) + `dp-mixers/0001`
-  and `0002` + the series; image
+  **Status 28 December, 15:20: second version built, not run.** The first image ran as log 162: the picture was there but every one was copied, because the
+  touch driver (and Wi-Fi, audio) route their streams to the display's SMMU bank 2, so translation there was refused (`SMMU: entry 0 shares the display's
+  bank 2`). Second version: the stream gets a bank of its own (77 on the tablet), the reason of a refusal is in the log; image
+  `images/baldur-m3-dpdirect2-lab.img` (kernel 127 of 15:19). Before that: `work/drivers/dp-direct/` (three patches, README), host tests pass on the Mac
+  (`tests/run.sh`: the SMMU register sequence, the move of the stream and the latch against the model, the table walked as the SMMU would); two reviews by
+  GPT-6.3 Astra folded in. Design and what to watch: `baldur-dp.md`, "Direct scan-out". Kernel 127 (`logs/kernel127.log`) = `src/` as it stood (kernel
+  129's three patches, corrected forms; the USB-plug series) + `dp-mixers/0001` and `0002` + the series; first image
   `images/baldur-m3-dpdirect-lab.img` (600 s, nobody drives, collection at 500 s; words checked). Proof wanted in the log: `the copy itself 0`, `scanned directly:
   300 pictures`, `0 looks with underruns`, no `given up`, no `the SMMU refused`.
 - **Expected.** 3 ms of processor a picture and 2 GB/s at 4K60 gone, and with them some of the heat the owner feels with the monitor attached.

@@ -129,6 +129,20 @@ a time. The core does nothing for it until macOS switches AWDL on.
   heard once stays known 30 s, and while AirDrop looks for peers the visits are 96 ms apart (above). The status line ends in `gone N visits N` (the core's
   expirations and channel visits); a round proves the rule when `a peer is gone` appears at most once in five minutes with the phone in range, `in` is of
   the order of `out` rather than a third, and a transfer completes each way.
+- **28 December, round 163 (kernel 130, `baldur-m3-airdrop-lab.img`, the phone's sheet open, 540 s):** the tablet shows up in the phone's sheet, a bit
+  sluggish; the owner called it good enough and closed the feature. Against the proof lines: `AirDrop is looking for peers` after `AWDL on` and on for
+  450 s, `visits` about 190 a minute, `packets out 273 in 237` - yes; `a peer is gone` 17 times (7 and 8 per five minutes), `in` a sixth of `out`
+  (381 of 2310, three times round 162's rate) - no. The two patches stay as they are. Round 162 (kernel 127 with the same two patches, the MacBook's
+  sheet open, the tablet receiving) listed nothing: the tablet heard 82 announcements in 330 s, the Mac heard as little, and its one `/Discover` over
+  TCP stalled (20 of 55 unicast frames discarded when the visit ended). `work/drivers/airdrop-presence/README` has both rounds.
+- **Against owl and OpenDrop (SEEMOO's open AWDL and AirDrop; `work/drivers/airdrop-presence/ref`):** windows, slots, sequence encoding, election,
+  presence mode, the records a Mac needs (Bluetooth advertisement by the sender, `_airdrop._tcp` PTR/SRV/TXT over AWDL, `/Discover`) and the data
+  frames are the same in effect. Two things differ. owl follows the master's clock from every frame while the core moves its clock back only after eight
+  agreeing frames in three seconds, never met at a frame every four seconds. And the core announces whole 64 ms slots but visits them for 36 ms every
+  96 ms at a phase of its own (21 ms of each visit go to the channel switch), while a Mac keeps the slots it announces and gives its station slots of its
+  own sequence; owl never leaves its channel. That is why the peers still come and go. The next step, written and host-tested but not built (the
+  feature is closed): keep the announced schedule while AirDrop looks for peers, one visit per run of slots, the station on the empty slots
+  (`work/drivers/airdrop-presence/proposed`).
 
 | log line | meaning |
 |---|---|
