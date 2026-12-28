@@ -27,7 +27,7 @@
 //      off (memory first), GCC AXI0 off
 //   21 controller: X2RPMH masked, the CPU NoC low-power handshake (2 ms), the video-ctl NoC handshake (1000 tries) and its ack, the
 //      debug bridge; then MVS0C off, MVS0C free-running off, the RCG parked on XO, PLL0 standby, GCC AXI1 off, MVS0C collapsed,
-//      the four resets (GCC AXI0/AXI1 ARES, VIDEO_CC MVS0C/MVS0 free-running ARES: assert, 1 us, deassert)
+//      the four resets (GCC AXI0/AXI1 ARES, VIDEO_CC MVS0C/MVS0 free-running ARES: assert, 1 us, deassert; SM8850: all four together, 400 us)
 //   22 both GDSCs read back collapsed (before the rails go: VIDEO_CC is not read without them)    23 MM1 off, then the rails
 #pragma once
 #include <stdint.h>
@@ -256,6 +256,21 @@ class Power {
     ops.set(pa, kCbcrAres, what);
     ops.hw.delayUs(1);
     ops.clear(pa, kCbcrAres, what);
+  }
+
+  // Both ways to the memory and both free-running clocks (kaanapali_clk_reset_table: bus1, bus0, core_freerun_reset, vcodec0_core_freerun_reset): all four
+  // held together, let go in the opposite order, as the manufacturer's driver does it.
+  void resetWaysSm8850()
+  {
+    const struct {uint64_t pa; const char *what;} ways[] = {
+        {kGcc + sm8850::kGccVideoAxi1, "gcc_video_axi1 ARES (bus1)"},
+        {kGcc + sm8850::kGccVideoAxi0, "gcc_video_axi0 ARES (bus0)"},
+        {sm8850::kVideoCc + sm8850::kCcMvs0cFreerun, "video_cc_mvs0c_freerun ARES (core)"},
+        {sm8850::kVideoCc + sm8850::kCcMvs0Freerun, "video_cc_mvs0_freerun ARES (vcodec0_core)"}};
+    constexpr unsigned count = sizeof ways / sizeof ways[0];
+    for (unsigned i = 0; i < count; ++i) ops.set(ways[i].pa, kCbcrAres, ways[i].what);
+    ops.hw.delayUs(sm8850::kResetHoldUs);
+    for (unsigned i = count; i--;) ops.clear(ways[i].pa, kCbcrAres, ways[i].what);
   }
 
   bool pllRunningAt(uint32_t pllOff)
@@ -1177,11 +1192,7 @@ class Power {
     if (st.ctrlGdsc || requestedOn(sm8850::kCcMvs0cGdsc)) {
       gdscDisable(sm8850::kCcMvs0cGdsc, "mvs0c GDSC: collapse");
       st.ctrlGdsc = false;
-      // kaanapali_clk_reset_table: bus0, bus1, core_freerun_reset, vcodec0_core_freerun_reset.
-      reset(kGcc + sm8850::kGccVideoAxi0, "gcc_video_axi0 ARES (bus0)");
-      reset(kGcc + sm8850::kGccVideoAxi1, "gcc_video_axi1 ARES (bus1)");
-      reset(sm8850::kVideoCc + sm8850::kCcMvs0cFreerun, "video_cc_mvs0c_freerun ARES (core)");
-      reset(sm8850::kVideoCc + sm8850::kCcMvs0Freerun, "video_cc_mvs0_freerun ARES (vcodec0_core)");
+      resetWaysSm8850();
     }
   }
 
