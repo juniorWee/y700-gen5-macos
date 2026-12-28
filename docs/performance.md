@@ -2506,7 +2506,7 @@ user, and WindowServer has a user of its own. The record went with the restart. 
    calls, of all its threads, stand 52 to 201 ms of each 4 s behind others; behind whom, and on which thread, they do not say.
 2. **The processor's time.** The calls together last as long as 13 to 27 % of the 4 s. How much of that is work, and what it costs the pictures from other threads, a count cannot tell; only a comparison could.
 
-**Only the first is counted. Nothing is built yet.** The records of kernel 137 are not enough for it: the one with the time behind the driver's lock has no thread, the one with the threads leaves out short calls and does not know that lock. To marry them afterwards could give a wait to the wrong thread or to the wrong holder. So the driver itself has to note, for each stretch
+**Only the first is counted.** The records of kernel 137 are not enough for it: the one with the time behind the driver's lock has no thread, the one with the threads leaves out short calls and does not know that lock. To marry them afterwards could give a wait to the wrong thread or to the wrong holder. So the driver itself has to note, for each stretch
 of its lock, the thread, the method, and when it asked, had it and left it, with `baldur-gpu-calls=1` only and with nothing else changed: a kernel of its own, a review of its own. A call can take the lock more than once, and each time is a stretch. Stretches with less than 20 µs of waiting and of holding are not kept one by one, but their number and sum are, for the main thread and for all others.
 
 **What is counted.** The same eleven resizes, late pictures and "its time" as above.
@@ -2522,11 +2522,87 @@ of its lock, the thread, the method, and when it asked, had it and left it, with
 A start needs all five reports, whole, 30 late pictures, the main thread seen at that lock, and nothing of the record lost. If the short stretches that are only told as a sum could turn an answer, there is no verdict. **Before the two starts** the measuring program is tried on this Mac with a made-up record through its whole way, and the first movement on the tablet that does not count has to show both threads and holders;
 a round like 187 must not happen again. One condition missed in either start: the way the driver frees memory stays as it is.
 
+**What the record is, settled while it was built and before any round** (kernel 138, `package/adreno840/DriverLock.inc`; the four conditions stay as written):
+- **No short stretch is told only as a sum.** Every stretch of a program's main thread is kept. Of the others those with 2 µs of waiting or 20 µs of holding are; a shorter hold shows as "nobody" in the moment in which the main thread stands behind it.
+- **"Nobody" can be freeing or not.** So each condition is worked out for the best and the worst sharing-out of that time. It is met, or missed, only if it is so for both. If that leaves a condition open and none is missed, there is no verdict.
+- **Sleeping is not standing.** In some places the driver gives the lock away to wait for something else. Standing begins when it is woken and wants the lock back. If that moment is not known once in a movement, the movement is not whole.
+- **The first movement has to show the main thread standing behind somebody,** or the start does not count. That a call takes the lock without waiting is not told as a stand.
+- Left as it is: a thread that has the lock and loses its processor goes on holding it, and one that asks and loses its processor stands; the recorder costs each stretch a little time after the lock is left, before a sleep also while it is held. Nobody has measured how much.
+
+**The image is `frames-free`,** the words of `frames-lock2` (the resize round, `baldur-lab=890`) on kernel 138: two starts, runner 30 minutes, battery full, about 31 °C at the start. `python3 -I work/drivers/resize-lab/tools/read_free.py N N` reads and judges them.
+
 **Told beside it, deciding nothing:** who else holds that lock while the main thread stands, and how long the main thread is inside its own calls to import, map and allocate, in late pictures and in timely ones. In 187 to 190 these calls and submitting take WindowServer 256 to 562 ms of 4 s, and in the stacks of 189 and 190 the allocating is on the main thread. **If freeing is
 not in the way, that is the next thing to look at:** using the memory of a picture again in place of new memory for each size.
 
 **What a yes would lead to** (a proposal then, with the owner's yes, not before): the driver holds its lock for a shorter time when it frees, by taking several pieces out of the GPU's tables at once or on a thread of its own. The risk is memory that the GPU still uses while it is given to somebody else, which is why the order has to stay: retired, out of the tables, the
 GPU's translation cache told, only then freed.
+
+### What the record of the driver's own lock says (rounds 191 and 192, 29 December)
+
+`frames-free` twice, nobody at the tablet, 23.1 and 30.9 °C at the start. Both starts are whole: five reports with eleven counted movements each, nothing lost, never two holders at once. The first movement of `resize-safari`, which is not one of the eleven, shows the main thread standing behind others, as was asked. The way from a made-up record to the verdict was tried on the Mac before.
+
+| The eleven resizes of Safari's window, 44 s in each start | 191 | 192 | Needed |
+|---|---|---|---|
+| Late pictures | 75 | 199 | 30 |
+| 1. With 1 ms or more of standing behind freeing in their time | 31 to 32 | 114 | a tenth: **met** |
+| 2. By chance | 25.8 to 26.5; twice that is 51.6 to 53.0 | 70.5 to 71.7; twice that is 141.0 to 143.4 | twice chance: **missed** |
+| 3. Of these, gap less that standing at most 1/60 s | 21 | 70 to 71 | a tenth of all late: **met** |
+| 4. Of all standing in their time, behind freeing | 74 to 75 of 85 to 86 ms | 370 to 374 of 414 ms | half: **met** |
+
+**The verdict: no, in both starts. The way the driver frees memory stays as it is, and no change to its lock is proposed.** The second condition is missed clearly, whatever is assumed for the time in which nobody was seen to hold the lock. It could have been met: by chance a third of the late pictures have such standing, so there was room for twice that.
+
+- **What the no says, and what not.** The main thread does stand behind freeing, 1.25 and 1.54 s in the 44 s, and three conditions are met. But a fifth of the pictures in time have it as well (1129 of 5597, 1013 of 4786). In 192 late pictures have it more often than by chance, 57 % against 35 %, in 191 hardly, 41 % against 34 %.
+  A count cannot say how much of that is cause and how much only comes with busy moments. The rule was written before the rounds and is not bent now.
+- **It is not WindowServer's freeing.** The lead began with that. The lock was held by Safari's drawing program (`com.apple.WebKit.GPU`): freeing 1254 and 1542 ms of the main thread's standing, mapping 303 and 351 ms. WindowServer's own freeing on its other threads was never seen as a holder; for 2 to 3 ms of each 4 s nobody was.
+- **Drags and windows of our own programs** have next to no standing (0 to 1.4 ms in 8 s).
+- **191's cold start does not matter for the verdict.** It departs from the about 31 °C that were asked for, and it has fewer late pictures, 75 against 199; whether the temperature did that, two starts cannot say. But each start is judged by itself, 75 are more than the 30 needed, and 192, started at 30.9 °C, misses the same condition alone. One start would have been enough for the no.
+
+**Told beside it: the main thread's own calls.** Importing and mapping take the main thread 293 and 352 ms of each 4 s, standing included. In the time of a late picture that is 4.6 and 5.2 ms, of one in time 1.1 and 1.3 ms (the times of pictures overlap, because each begins 12.1 ms before the picture before it, so these do not add up to the 4 s). Allocating is almost nothing (0.03 ms): **the work is importing,** and the stacks of 191 and 192 show the plug-in's allocating function called for that:
+taking a picture that another program made into WindowServer's part of the GPU's memory.
+Less all of that time, the gap of 54 of 75 and 139 of 199 late pictures is at most 1/60 s. That is arithmetic and no forecast, and it was looked for after the rounds.
+
+### Next, for the owner to decide: using GPU memory again while a window is resized
+
+**Nothing is built. This changes how the plug-in behaves, so only the conditions are written here, before any round.**
+
+**What is there already.** The lead was "use the memory of a picture again in place of new memory". Looked at more closely, most of that exists:
+- WindowServer's own textures come from a pool (128 MB, 30 s). Enlarged to 512 MB it brought nothing and WindowServer took 817 in place of 427 MB (see the animations above).
+- A surface of another program that WindowServer or Safari lets go stays imported for 1.5 s (up to 160 MB) or 0.75 s (up to 16 MB), if somebody else still uses it, and is found again if the same surface comes back.
+
+So what is imported while a window changes its size, about 350 pieces in 4 s in WindowServer and 850 to 920 in Safari's drawing program, is either **a new surface,** because each size has a new one, or one that came back too late or had been refused. **Only the second can be helped in our plug-in.** New surfaces are made by Safari and macOS, not by us.
+How much is which, nobody knows yet.
+
+**Step 1, a count.** The plug-in notes, in both programs, every import, map and free of a surface with its size, and why a surface was not kept. Recording only: nothing is kept longer, and without its boot word nothing is noted. Afterwards **one rule for keeping,** written down before the rounds, is played through on that record: which imports would it have saved, and how much memory would it have held?
+- A surface counts as the same only if that is certain: the same surface object by an identity that is never given out twice, not only the same number and address; the same memory, format and access; and somebody else used it the whole time, our own hold on it not counted. Where this cannot be told, it does not count. What the plug-in refuses today for safety stays refused.
+- What is saved is only what the rule would really spare: the import, the map where none is needed on a hit, and the free that would not happen. A free that only happens later is not saved.
+- "Time saved" is, on WindowServer's main thread, its own spared calls and its standing behind spared calls of the other program; each instant once.
+
+**Step 2 is worth proposing only if,** in each of two starts by itself, same eleven resizes, all reports whole, 30 late pictures:
+1. for at least a quarter of the late pictures the gap less the time saved in their time is at most 1/60 s. Step 2 asks for a quarter fewer, so less than that is not worth a trial. It is a sieve, not a proof: saved time can also shift other work;
+2. the rule would hold at most 64 MB more than today, both programs together, at any moment.
+
+"Twice chance" is not asked here. For importing and mapping as a whole it could not be met, because chance alone gives 52 of 75 and 136 of 199; for the part that could be saved nobody knows. Whether it is the cause, only the comparison in step 2 can show.
+
+**Step 2, the change, with a yes of its own.** The plug-in keeps surfaces by that one rule. What must hold in the design:
+- Only the very same surface is given out again, by the same strict test. Never the memory of one surface for another, never of one program for another. Our own hold must not keep a surface alive that everybody else has let go.
+- A surface found again goes through all that a fresh one does except the import: rights, the state of its memory, waiting for whoever still writes into it, and the cache maintenance that shows new contents. New contents in the same surface are the usual case, not the exception.
+- When memory gets short, a program ends or the GPU faults, nothing is given out any more at once. Letting go keeps its order: the GPU is done with it or has been stopped, out of the tables, translation cache told, only then given back. The kernel's driver is not touched.
+- A limit in MB and in time. A word on the boot line turns it off for good, and then everything is as it was. The test needs a second switch that works while macOS runs, in the test image only.
+
+**To be accepted,** in each of two starts by itself. Off and on take turns inside a start, because two starts can differ much (75 and 199 late pictures with the same image): twelve pairs of a 4 s resize of Safari's window, the order inside each pair drawn by lot beforehand. Before every resize what is kept is emptied and the same pause is made, 10 s at least, so that neither pays for the other.
+A start counts only if all 24 resizes and four pairs each of a drag and of a window of our own are there, whole, with the same path of the finger and the full time, every report says which way was on, surfaces were found again with it on and none by the new rule with it off, and there are at least 30 late pictures with it off. Otherwise: no verdict.
+1. With it on, at least a quarter fewer late pictures over the twelve pairs.
+2. Fewer in at least nine of the twelve pairs; a tie is not fewer. (With pairs that do not depend on each other and a change that does nothing, that happens in 7 of 100 starts; heat makes them depend a little, so this is a rough guard.)
+3. Pictures in all twelve resizes together not fewer, and the longest gap at most 6.1 ms (one refresh of the panel) longer than the longest with it off.
+4. The drags and our own windows: no more than two late pictures more in all than with it off.
+5. The memory of the surfaces kept, those on their way out included and each counted once, noted by the plug-in at every change: never above 64 MB more than today's rule allows, both programs together, and nothing left of it 5 s after a resize.
+6. No picture wrong and nothing refused: in a test of its own, with proof in the record that each case really happened. A surface found again with new contents; a number given out anew to another surface; memory getting short; a program that ends in the middle; a GPU fault. In each the picture is the right one and everything is given back. A case that did not happen is not passed. No GPU fault and no hang in the rounds.
+
+One missed in either start: it is taken out again. **After the two starts,** and before it goes into the everyday image: half an hour of use with the warm tablet, and the owner's own look at it.
+
+**The risks.** A picture with old contents, or another program's: that is why the strict test and condition 6 stand first. More memory held. And that it brings nothing: if step 1 says that the rule would save too little, the matter ends there. What is left is then what Safari and macOS do for each new size.
+
+**The question for the owner:** step 1 (a count, one image, two rounds of 30 minutes, nothing behaves differently), or leave the resize as it is. Proposed: step 1, because it can close the matter without any risk to the pictures. Step 2 would be asked for again.
 
 ### Seen beside it: pictures in a page that are black
 
@@ -2547,7 +2623,8 @@ a canvas and reads them back (`toDataURL`): it looks as if they were read before
 | *Not the cause of the first opening's stall (7 above):* shaders ready before they are needed | a warm-up after a new build of the plug-in | a compile lies inside a gap of the first opening, on two starts with the cache emptied |
 | *Closed:* the first Apps window made ready after the login | `baldur-lab=690`, `apps-look`, two starts: 211 and 167 ms of gaps that can be seen, no one cause, and the difference to the second opening missed in one start. **No change** | "What the first Apps window waited for" |
 | *Closed:* WindowServer waits for the lock of its connection to the driver while the GPU works | `frames-lock2`, two starts: no late picture of 103 and of 251 has such a wait of 4 ms or more. **The lock stays** (`frames-lock` had told nothing, by a mistake of ours) | "What the count of the lock says" |
-| *A new question, a count first:* freeing memory keeps WindowServer's main thread waiting for the driver's own lock | the driver notes who waits for its lock and who holds it; no change. Not built yet | "Next: does freeing graphics memory keep WindowServer's main thread waiting for the driver's own lock?"; the conditions are written before the round |
+| *A new question, a count first:* freeing memory keeps WindowServer's main thread waiting for the driver's own lock | the driver notes who waits for its lock and who holds it; no change. Image `frames-free`, rounds 191 and 192: **no**, it is there but not twice as often as by chance | "What the record of the driver's own lock says" |
+| *For the owner:* using GPU memory again while a window is resized | nothing built; a count first, then perhaps the plug-in keeps surfaces longer | "Next, for the owner to decide: using GPU memory again while a window is resized"; the conditions are written |
 
 ### What to accept
 
