@@ -1,0 +1,54 @@
+lx_rt.c: a cancel that meets its own running work comes back instead of stopping the radio
+
+One thread runs every work of the core, on one stack, and a wait runs the other works. So a work that waits can run the one that closes
+the interface, and ath12k_mac_stop() there cancels the first. Linux blocks until the running work is through; here it is an ancestor and
+cannot be, and BUG_ON parked the Wi-Fi thread until the next restart. On our tablet 10 of the last 54 lab runs ended so when the system
+shut down ("bug at Ath12kWifi/shim/src/lx_rt.c:249"; which work it was the log did not say, the new line does): by the code the
+daemon of the network goes, its socket closes, and closed() in nw_cfg80211_control.c runs from the queue while another work waits. The
+daemon's restart after a crash would be the same case. The switch in the menu is not: it closes the interface from the thread's top level, where no work is running.
+Now the cancel writes one line with the two places, and both unwind. Nothing the waiting work still uses is freed there: ath12k_mac_stop()
+and ath12k_core_halt() free neither works nor the radio's state, and nw_wifi_stop(), which does, is only called at the top level.
+From UniXNU/Ath12kWifi eb9c033 (lihaoyun6, branch feat/sheng-dpu4-latest), with two differences. What waits in the queue is taken out in
+either case and the answer says so, as in Linux; theirs left a running work that had been queued again to run once more after the cancel.
+And the two places in the line are taken without the signature a function pointer carries in our arm64e kernel.
+
+--- a/shim/src/lx_rt.c
++++ b/shim/src/lx_rt.c
+@@ -246,8 +246,35 @@ bool lx_flush_work(struct work_struct *work) {
+   flushing_depth--;
+   return true;
+ }
+-bool lx_cancel_work_sync(struct work_struct *work) { BUG_ON(is_running(work)); return lx_cancel_work(work); }
+-bool lx_cancel_delayed_sync(struct delayed_work *work) { BUG_ON(is_running(&work->work)); return lx_cancel_delayed(work); }
++/* Where a function lies, for the two notes below: in an arm64e build a function pointer carries a signature. */
++#if __has_feature(ptrauth_intrinsics)
++#define lx_code(p) ((uintptr_t)__builtin_ptrauth_strip((void *)(p), 0))
++#else
++#define lx_code(p) ((uintptr_t)(p))
++#endif
++/* One dispatcher runs every callback on one stack, so a wait inside a work (for
++ * example a firmware recovery wait) can pump the recovery work that cancels
++ * it. Linux blocks in that case until the running work finishes on its own
++ * thread; here the running work is an ancestor and cannot finish before the
++ * cancel returns. Log the site and let the caller and the running work unwind
++ * instead of halting the WiFi worker forever. */
++/* What waits in the queue is taken out in either case, as in Linux: a running work may have been queued again. */
++bool lx_cancel_work_sync(struct work_struct *work) {
++  bool pending = lx_cancel_work(work);
++  if (is_running(work))
++    lx_log(4, "workqueue: cancel_work_sync on running work func%+ld caller%+ld",
++           (long)(lx_code(work->func) - lx_code(lx_cancel_work_sync)),
++           (long)(lx_code(__builtin_return_address(0)) - lx_code(lx_cancel_work_sync)));
++  return pending;
++}
++bool lx_cancel_delayed_sync(struct delayed_work *work) {
++  bool pending = lx_cancel_delayed(work);
++  if (is_running(&work->work))
++    lx_log(4, "workqueue: cancel_delayed_work_sync on running work func%+ld caller%+ld",
++           (long)(lx_code(work->work.func) - lx_code(lx_cancel_delayed_sync)),
++           (long)(lx_code(__builtin_return_address(0)) - lx_code(lx_cancel_delayed_sync)));
++  return pending;
++}
+ bool lx_flush_delayed(struct delayed_work *work) {
+   if (work->armed) {
+     struct workqueue_struct *queue = work->work.queue;

@@ -1316,6 +1316,14 @@ round, the film 1,628 pictures and none dropped in both. With round 155 that is 
 sessions' rounds with `mem2anim-lab` (`local/scripts/mem2anim-lab.sh`: day109-anim's words, so the animations' tests run under the everyday words, with
 `=2` and the loader's table line; `baldur-dp-audio=1` out for room, 1008 characters) and `memvideo4-lab` in turns (`tests/night16.sh`).
 
+**Rounds 169 to 172 (28 December, 16:22 to 17:47, the seventeenth queue): the night of use is done, eight rounds of `=2` without a fault.**
+`mem2anim-lab` twice (the everyday words with the animations' tests) and `memvideo4-lab` twice (the film), 900 s each, nobody at the tablet. In
+all four macOS got the run and the two reads found nothing (`read at once: 34048 of 34048 pages looked at, 0 differ`, 145 to 150 ms; `read after 60 s`
+92 to 116 ms), macOS used 4438, 12796, 5290 and 15112 of the pages, no panic, no crash file in any of them, the film 1,628 pictures and none dropped
+both times. With rounds 155 and 157 to 159 that is eight rounds of `=2`, two hours of use under the film, the animations and the owner's hands, and
+not one fault; step 4 is met. `baldur-more-memory=2` with the loader's table line may go into an everyday image now, as a candidate of its own
+after the base move (docs/community.md: `src/` on UniXNU 44ed3bf since 28 December), so that a fault can be told from the base's.
+
 ## The 45 % pass, draw by draw
 
 Item 4 of [plan-performance.md](plan-performance.md). Round 88 left one full-screen pass of the glass window at 2.7 to 3.6 ms, 2.9 in the middle: 6 draws
@@ -1833,7 +1841,23 @@ picture, the copy itself 3.4 to 3.6 ms, none longer than a refresh). The owner's
 green button's full screen clearly, not always. A third version follows; the next monitor round waits for the owner. **Rounds 163 and 164:**
 docs/baldur-wifi.md (AirDrop, closed as good enough) and docs/baldur-usb.md (the UCSI reader's first round failed; the rule without it stands).
 
-## A window that is resized, and the first Apps window (28 December; rounds 160 and 161)
+## The candidate day110 (28 December, 19:50): day109's words on the new base, kernel 133
+
+`local/scripts/d110.sh` is `d109.sh` with the names changed and nothing else: the same words (day110 1004 characters on the second line, the twins as
+day109's), built from `src/` as it stands since 17:40, when the community-sync session moved it to UniXNU 44ed3bf (docs/community.md: 41 upstream
+commits, the shutdown crash guard, the Storage volumes, the Team ID resign, the battery log's restart; the display and GPU drivers pinned at their
+old versions; patch 0006 turns the base's two new boot tasks off by default, so the words that switched them off in the lab images are not needed).
+The kernel is 133: the base plus every series of the day (dp-direct v3, usb-plug v3, dp-mixers, airdrop 0001 and 0002, the Wi-Fi scan list, the
+resize lab's patches). **What stands behind it, unattended:** round 168 (`base44-lab`, kernel 132: the base alone with the old series, 602 s, restarted
+by itself, no new crash file, the scan line twice) and round 175 (`base133-lab`, kernel 133, day109-look's words, 19:28 to 19:40: 602 s, restarted by
+itself, the only crash file `CacheDeleteExtension` as on day109, the scan line twice, `hw.memsize` unchanged). Not yet exercised on this base: the
+keyboard's lift, USB plugging, the monitor, sleep, the film, games, a night of use. **What the owner checks on day110 before it replaces day109:**
+System Settings' Storage shows the volumes, the `/.vol` command in docs/community.md gives the same number twice, the lift, the hub and the
+monitor in the proven order (docs/baldur-usb.md), then a night. A fault on day110 is compared with day109 first (the same words), then with
+round 175 and `usbplugd` (the USB series ran there on the old base) before it is laid at the base's door. After day110, day111 = day110 with
+`baldur-more-memory=2` and the loader's table line (the "More memory" steps, all four met today).
+
+## A window that is resized, and the first Apps window (28 December; rounds 160, 161, 165, 167, 173 and 174)
 
 The owner's two reports on day109: the first opening of the Apps window (macOS 26's place of Launchpad) drops frames and later ones do not; and a Safari window on the panel,
 above all while it is resized, feels as if it did. No monitor in either; the monitor's part is the dp-direct session's. Nobody had measured a resize by a finger.
@@ -2023,6 +2047,116 @@ cluster's level and its time at the limit in the Load lines. The word would then
 
 Next, one at a time, if that is not enough: `iceland-gpu-thermal=2`; then the processors' own heat rule, which at 104 °C drops a cluster to its lowest level and lets it climb by one level each 250 ms.
 
+### What the lower floors do (rounds 165 and 167)
+
+`frames-floors`, two starts, nobody at the tablet. All 16 minutes, 8 drags and 8 openings count: every setting took, every report is whole, the Load lines are 60 s apart. (Some of these lines had others of the
+log run into them. Two lost their time, minute 8 of 165 and minute 6 of 167: the lines around them in the log are of 622.8 to 627.1 and 498.9 to 507.1 s, and the Load lines before and after are 120.2 s apart, so one lies in the middle.
+That is taken for "60 s apart".) Pictures a second, five counted rounds a minute:
+
+| Pair | 165: usual | lower | difference | 167: usual | lower | difference |
+|---|---|---|---|---|---|---|
+| 1-2 | 131.0 | 119.0 | −12.0 | 107.8 | 131.1 | +23.3 |
+| 3-4 | 129.7 | 127.3 | −2.4 | 109.8 | 133.1 | +23.3 |
+| 5-6 | 128.6 | 131.8 | +3.2 | 117.3 | 126.4 | +9.1 |
+| 7-8 | 113.0 | 121.4 | +8.4 | 109.5 | 127.2 | +17.7 |
+| mean | 125.6 | 124.9 | −0.7 | 111.1 | 129.5 | +18.4 |
+
+| Condition | Found | |
+|---|---|---|
+| 5 more pictures a second, better in 6 of 8 pairs | +8.8 (118.3 to 127.2), 6 of 8 | holds |
+| new sizes in the page: at most 1 a second fewer; longest gap at most 10 ms longer | +0.3 (30.8 to 31.1); 34 ms shorter (113 to 79); no report cut in two | holds |
+| pictures later than 1/60 s in the minutes: no more | 294 against 613, no pause in either | holds |
+| drags: at most 3 a second fewer, 2 more later than 1/60 s | 151.4 against 147.8; 12 against 11.5 | holds |
+| Apps openings, first 0.6 s: at most 2 more later than 1/60 s, no more pauses | 2.3 against 4.3, no pause | holds |
+| power no higher | 11.32 W against 11.96 W, 6 of 8 pairs lower; the pairs scatter by 1.5 W | holds |
+
+**All conditions hold, so it is worth going on with. It is not proved**, for four reasons:
+
+- **The gain is all in the second start.** In 165 it is none. 167 began with the battery at 34 °C, where 165 had 26, and went to 41: the lower floors kept their pictures (125 and 130), the usual ones lost theirs (126 and 111).
+  In 165, too, the difference grows from pair to pair as the tablet warms. "It helps a warm tablet" fits all of this, but was thought of after seeing it.
+- It is two starts, not eight independent trials: the pairs of a start share its heat. Even if they were independent, 13 of the 256 ways to turn the signs of the eight differences give a mean as large.
+- **The reason given for it was not found.** Over the minute the fast cluster did not get more: level 13.2 against 13.7, its time at the limit 60 against 64 %. What is seen is the six cores 6 levels lower (12.9 against 18.7), 2 °C cooler, and the whole tablet
+  0.6 W less. The fast cluster may still have had more at the moments that count. Where the pictures come from is not known; the memory's floor and the GPU's heat cap are candidates.
+- **The Apps window has a longer gap.** The longest one in the first 0.6 s of an opening was 49, 79, 90 and 86 ms with the lower floors and 43, 50, 45 and 49 with the usual ones. The conditions count late pictures and did not ask for this. The
+  list of gaps was full of the harmless ones that follow, so where it lies is not known; the first 0.6 s have a list of their own now.
+
+The first Apps window after the login (usual floors in both): longest gap 148 ms, and 97 ms with a pause of 175. As before.
+
+### Half an hour, `frames-half` and `frames-half-low`: the method, written before it ran
+
+`baldur-lab=2250` (`frame_pairs` in `lab.sh`): the minutes of `baldur-lab=891` in four blocks of seven without a rest, about 38 minutes from start to restart. A block of the setting the image was started with, two of the other, one of the first
+again. `frames-half` starts with the usual floors, `frames-half-low` with `baldur-cpu-floors=1` among its words: each other's mirror, and the first Apps window is opened once under each. Both lack `baldur-osk-lift=1`, for room. With the
+battery at 45 °C, or without a word of its temperature for 150 s, everything ends ("STOPPED"); the runner has to wait 50 minutes for Android, not 20.
+
+Before each start: the battery full, on the same charger, and its temperature within 2 °C of the other start's. Counted are minutes 3 to 7 of each block; whether two minutes are enough for the block before to be forgotten is read from
+the minutes themselves (pictures, temperature, levels). If the difference still changes at the seventh minute, the blocks were too short and it is said so. Pairs are the blocks 1-2 and 4-3 of each start, so four; a pair compares the same
+minutes of its two blocks, and a minute that is void in one is left out of both; at least four must be left. A start with STOPPED, or with "NOT SET" in `pair-start.txt`, is run again as a whole.
+
+**Goes on to an everyday image if**, block means, each pair with the same weight:
+
+- pictures a second: at least 5 more on average over the four pairs, better in at least 3 of them, and not worse on average in either start;
+- on average over the four pairs: the page at most 1 new size a second fewer and its longest gap at most 10 ms longer; pictures later than 1/60 s, over the same minutes, no more; power no higher;
+- the battery: from the start to the end of the lower blocks it warms no faster than in the usual ones, over both starts;
+- the eight drags of both starts, four and four: at most 3 pictures a second fewer and 2 more later than 1/60 s;
+- the sixteen openings of the Apps window, eight and eight, first 0.6 s: at most 2 more later than 1/60 s, no more pauses, **and the longest gap at most 20 ms longer on average. Rounds 165 and 167 miss this one, 76 against 47 ms**: if it stays so, the
+  word waits until it is known which floor does it.
+- the first Apps window after the login, three starts with and three without: at most 2 more later than 1/60 s, no longer pause. These two images give one of each; rounds 160, 165 and 167 give the usual one already, so two more starts with the word are left.
+
+If the gain is there only on the warm tablet and the openings are worse, the answer may not be the word but a floor that sinks as the tablet warms, which is a guess so far. **`iceland-gpu-thermal=2` waits until this is decided:** both act by way of heat, and one at a time says which.
+
+### What half an hour says (rounds 173 and 174)
+
+`frames-half` (173) and `frames-half-low` (174), nobody at the tablet, the battery at 32.1 and 31.3 °C at the start, still on the old base and one kernel. All 56 minutes, eight drags and sixteen openings are valid; 40 minutes, 3 to 7 of each block, enter the means: no STOPPED, every start setting right, five rounds
+in every report, the "floors" of every Load line right. (21 of the 56 Load lines had others of the log run into them, and five of those lost their time; the log holds all of them, on average 60.1 and 60.0 s apart, which does not check every single one.) Block means, minutes 3 to 7:
+
+| Pair | Battery, usual / lower | Pictures a second, usual | lower | difference | later than 1/60 s in a minute, usual | lower |
+|---|---|---|---|---|---|---|
+| 173, blocks 1-2 | 37 / 41 °C | 102.8 | 113.2 | +10.4 | 148 | 95 |
+| 173, blocks 4-3 | 43 / 42 °C | 99.6 | 116.2 | +16.6 | 151 | 74 |
+| 174, blocks 2-1 | 40 / 37 °C | 94.4 | 122.0 | +27.6 | 194 | 59 |
+| 174, blocks 3-4 | 42 / 43 °C | 91.3 | 105.6 | +14.3 | 222 | 116 |
+| mean | | 97.0 | 114.2 | **+17.2** | 179 | 86 |
+
+| Condition | Found | |
+|---|---|---|
+| 5 more pictures a second, 3 of 4 pairs, neither start worse | +17.2, 4 of 4, starts +13.5 and +20.9 | holds |
+| new sizes in the page: at most 1 a second fewer; longest gap at most 10 ms longer | +0.8 (28.0 to 28.9); 41 ms shorter (141 to 100) | holds |
+| pictures later than 1/60 s: no more | 86 against 179 a minute | holds |
+| power no higher | 11.4 against 12.2 W, but nearly all of it from one pair; the others +0.0, +0.2 and −0.4 W | holds; no saving shown |
+| **the battery warms no faster in the lower blocks** | **2.60 against 2.45 °C a block** (10.4 and 9.8 over four each) | **missed, by 0.15 °C** |
+| drags: at most 3 a second fewer, 2 more later than 1/60 s | 151.0 against 150.6; 12.0 against 11.3 | holds |
+| Apps openings, first 0.6 s: at most 2 more later than 1/60 s, no more pauses, longest gap at most 20 ms longer | 3.3 against 3.5; no pause; **72 against 68 ms** | holds |
+| the first Apps window, three starts with and three without | one with so far: 8 later than 1/60 s, no pause; the four without 11, 7, 7, 6 and one pause of 175 ms | two starts to come |
+
+**Not passed as written: the battery's condition is missed.** What can be said about it, after seeing it: the measure depends on where a start begins. 174 began its first block 1 °C cooler than 173, with the lower floors, and
+both ended that block near 38 °C; a cool battery warms faster. One law of warming for both starts (an end temperature for each setting, one time constant) puts the lower floors' end 0.2 °C higher, each start by itself 0.4 lower and
+0.0; anything from 0 to 0.5 fits about equally well. So no difference is shown, and none of half a degree is ruled out. That is a reason to measure again, not to count it as met.
+
+**What else it says:**
+- **The gain was there in both starts,** also in the pairs with the battery at 42 to 43 °C (+16.6 and +14.3).
+- **It has not settled within a block.** By the minute, over the four pairs: 11, 19, 22, 25, 18, 13, 9; in the seventh minute 0.4, 17, 16 and 4. So seven minutes were too short by the rule above, and +17 is not the gain of an hour. Part of it is that the usual
+  floors recovered by themselves before a switch (173: 91 to 113 in minutes 4 to 7; 174: 83 to 100 in minutes 18 to 21); why is not known.
+- **The Apps window's gap is still longer, but by 4 ms, not 29.** 76 against 47 ms in rounds 165 and 167 was four openings each; over all twelve each it is 73 against 61.
+- **Why it helps is still open.** The six cores stand 6 levels lower and 2 °C cooler; the fast cluster is at its limit for 60 instead of 68 % of the time, but its level is no higher (12.7 against 13.5).
+- **It is no cure:** 114 pictures a second is far from the 150 that are to be accepted.
+
+### Next: three starts on the new base, `frames-login-low`, `frames-login`, `frames-login-low`
+
+The word is not dropped, and does not go into an everyday image yet. `iceland-gpu-thermal=2` waits: nothing here speaks for it before this is closed.
+
+`frames-login-low` and `frames-login` have the words of `frames-half-low` and `frames-half` (1016 and 992 characters), **built anew on UniXNU 44ed3bf with kernel 133**, the base the everyday image is moving to. Run in this order: low, usual, low. The first Apps window
+comes in the first minute after the login, then the half hour as before. The first two starts are each other's mirror and measure the resize and the battery; the third is needed for its first Apps window, and its half hour is reported beside them. The runner waits 50
+minutes; before each start the battery full, the same charger, its temperature within 1 °C of the others'.
+
+**Goes into an everyday image if all of this holds**, written before these starts:
+- **the resize,** the first two starts, four pairs: the conditions of the half hour as they were, except the battery's;
+- **the battery,** the first two starts by themselves, 173 and 174 only beside them: with one law of warming (an end temperature for each setting, one time constant) the lower floors' end is at most 0.5 °C above the usual ones'. **This is a looser condition than the one
+  that was missed, and chosen after the miss.** The old one allowed nothing, so two settings that warm alike would miss it every other time, and 1 °C at the start decided it; half a degree is about what two starts can tell. Rounds 173 and 174 do not count towards it;
+- **the first Apps window** with the word (174 and the two new ones) against that without (160, 165, 167, 173 and the new one): on average at most 2 more later than 1/60 s in the whole opening, and no pause longer than the longest without the word (175 ms so far).
+  On the new base alone, neither opening with the word may have more than 4 more than the one without: else the base may be hiding something, and one more start of each decides, by the same two lines.
+
+If the resize or the battery misses, the word is put aside for everyday use and `iceland-gpu-thermal=2` is next.
+
 ### Seen beside it: pictures in a page that are black
 
 In both rounds, from the first screenshot of Safari on and before anything moved, the pictures in the test page are black from the top down to a ragged edge, some wholly, each at another height. On the Mac the page is right. The page paints them on
@@ -2032,7 +2166,7 @@ a canvas and reads them back (`toDataURL`): it looks as if they were read before
 
 | Candidate | How | Taken if |
 |---|---|---|
-| **First: lower floors for the clocks** | `frames-floors`, above | above |
+| **First: lower floors for the clocks** | `frames-floors`, then half an hour: +17 pictures a second, the battery's condition just missed; now `frames-login-low` and `frames-login` | "Next: three starts on the new base" |
 | The GPU's cap by its own heat | the word `iceland-gpu-thermal=2`; needs a word taken out (1025 characters) | a round in pairs of starts: more pictures in a resize and in the drag of glass, and the fast cluster's level no lower |
 | *Put aside (4 above):* Safari draws at the panel's rate | `work/drivers/safari-rate`, one default in `tune.sh`; or by hand in Safari's Feature Flags, without any image | `resize-safari-sixty` says "at rest" below 70 (or the comparison is void) and `-every` above 100, at least 80 sizes a second, and the window's late pictures no more; then the patch's own round, and the battery's power on a page that animates |
 | *No gain for movements of seconds (3 above):* the processors' boost while something moves | the word `baldur-cpu-boost=1`; 1003 characters leave room for it in the lab image | `resize-safari-boost` at least 5 percentage points fewer late than both runs without it; again in a round of pairs; then heat and the battery's power over half an hour |

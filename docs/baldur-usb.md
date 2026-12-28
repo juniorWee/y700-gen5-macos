@@ -66,12 +66,16 @@ Fastboot leaves the switch at bottom. Whatever the edge is called at the tablet:
 **Who sees a plug.** This driver has no connector sensing of its own (GPIO 60 is only the bottom connector's orientation, read for USB 3). Two sources tell it,
 through `baldur_usb_plug()` (`package/BaldurDrivers`; `BaldurUsbPlugs.h` keeps what they said): the DisplayPort driver, from the power firmware's alternate
 mode notices (`baldur-dp=1` or `2`; in all 137 logs the firmware reports the bottom connector only), and the battery driver, which with **`baldur-typec=1`**
-asks the firmware's UCSI about both connectors and is told about every change (`package/BaldurPlatform/BaldurTypec.h`; see `docs/baldur-platform.md`).
-Without the word, nobody reports on the side connector. A source that loses its channel or gives up withdraws what it said: the connector is unknown to
-the rule again, not empty. UCSI's "nothing" counts only once the firmware has shown that it reports changes at all (a connector change in its CCI, or a
-status that differs from the one before): in log 164 it said "nothing" for both connectors once at boot and never anything again while the owner
-plugged and unplugged for ten minutes, so until that proof a UCSI "nothing" leaves the connector unknown (`BALDUR Platform: typec: connector 2 (side):
-nothing (not trusted until the firmware shows a change)`), and once the proof comes the reader says so and reports both connectors again.
+asks the firmware's UCSI about both connectors: it asks for change notices and reads both connectors' status every 10 s in any case, since the
+firmware of log 164 gave no notice (`package/BaldurPlatform/BaldurTypec.h`; see `docs/baldur-platform.md`). Without the word, nobody reports on the
+side connector. A source that loses its channel or gives up withdraws what it said: the connector is unknown to that source again, not empty, and what
+the other source says stands. UCSI's "nothing" for a connector counts only once the firmware has shown that it reports that connector's changes (a
+connector change in its CCI answered by that connector's status, or that connector's connect status differing from the last one read; what the boot
+loader left in the CCI does not count, nor anything from before the channel last went): in log 164 it said "nothing" for both connectors once at boot
+and never anything again while the owner plugged and unplugged for ten minutes, so until that proof a UCSI "nothing" leaves the connector unknown
+(`BALDUR Platform: typec: connector 2 (side): nothing (not trusted until the firmware shows a change there)`), and once the proof comes the reader says
+so (`connector 2 (side): the firmware reports its changes (…)`) and that connector's reports count from then on; the other connector's "nothing" stays
+weak until it shows a change of its own.
 
 **The rule** (`BaldurUsbPorts.h`, `Connector`). Each connector has a rank: a plug that is not a monitor 3 (of two the newest wins, of two reported at the
 same moment the bottom one), a recognised DisplayPort monitor 2 (its own hub counts less than whatever is on the other connector), nothing 0. The lines go
@@ -80,14 +84,24 @@ when none does, the lines go back where they were and that plug is silent until 
 from a keyboard for about 3 s (the trial, plus the watch loop's 50 ms and the keyboard's own reconnection), and a recognised monitor's hub never takes
 them. The lines wait 0.7 s after a plug's report before they move, since a monitor's "USB" report comes 0.36 s before its "DisplayPort" one; a monitor
 whose DisplayPort report comes later than that is taken for a plain plug until it does, and the keyboard is interrupted once. A plug that goes takes its
-marks and its trial with it; a newer plug at the other connector, or a plug that turns out to be a monitor, ends a trial early. A storage device macOS has
-mounted is never left: a plug at the other connector waits until the storage device is gone (`a plug at the … connector waits: a storage device is on the
-… one`). A USB 3 device at the bottom counts as a device there, not more. While the lines are on a recognised monitor's hub and nobody reports on the
-other connector, a plug there would never be found (log 164: the owner's hub at the side after the monitor), so the other connector gets a look: 3 s
-after the lines arrived, then 2, 4, 8 and from then on 10 s apart, each 0.8 s long when nothing is connected there (`lines to the side connector: a look
-there, nobody reports on it`, `back to the bottom connector: nothing at the side one`), or until a device answers (then it keeps the lines), or 3 s when
-something is connected but mute (a charger: then not again for 10 min). No look while a keyboard, a mouse or a storage device hangs on the monitor's hub:
-those are not interrupted. `baldur-usb-port=0` and `1` never move the lines.
+marks and its trial with it (a reported change at a connector also ends its 10 min avoidance, below); a newer plug at the other connector, or a plug
+that turns out to be a monitor, ends a trial early. A connector nobody reports on counts by what answers on it while the lines are there: a device that
+went through its reset (the USB 2 root port enabled), and from then on a device macOS has on the USB 2 lines (low, full or high speed; what macOS still
+lists of the connector the lines just left does not count, nor what sits on the bottom connector's USB 3 pairs). A storage device on the lines (macOS
+has its driver on it, and the root port still shows the plug) is never left, whatever asks for the lines and whatever the firmware says about its
+connector: a plug at the other connector waits until the storage device is gone (`a plug at the … connector waits: a storage device is on the … one`).
+A USB 3 device at the bottom counts as a device there, not more. While the lines are on a recognised monitor's hub and nobody reports on the other
+connector, a plug there would never be found (log 164: the owner's hub at the side after the monitor), so the other connector gets a look: 3 s after
+the lines arrived, then 2, 4, 8 and from then on 10 s after the previous look's return, each 0.8 s long when nothing is connected there (`lines to the
+side connector: a look there, nobody reports on it`, `back to the bottom connector: nothing at the side one`), or until a device answers (then it keeps
+the lines), or 3 s when something is connected but mute (a charger: then not again for 10 min, unless a source reports a change there). A report that
+comes for what a look found connected gives it its 3 s from when the look found it, not from the report. Should the monitor go while the lines are away
+on a look, they do not go back to its empty connector: they stay where they are and the usual rule goes on from there. No look while anything macOS
+drives hangs on the monitor's hub (a keyboard, a mouse, a storage device, a network or sound adapter: an interface a driver or a program has, other than
+a hub's); a device nothing drives, a monitor's billboard device say, does not hold the looks. **The looks interrupt whatever else the monitor's hub
+carries**, every 10.8 s for as long as nothing is found at the other connector: that is the price of finding a plug nobody reports on, and with
+something in use on the monitor's hub and no trusted UCSI, a hub plugged in at the other connector is not found. `baldur-usb-port=0` and `1` never
+move the lines.
 
 What is looked at when nothing asks for the lines:
 
@@ -97,12 +111,13 @@ What is looked at when nothing asks for the lines:
 | reported empty | unknown | stay at the side; the bottom is not looked at |
 | unknown | reported empty | stay at the bottom |
 | reported empty | reported empty | stay where they are |
-| a recognised monitor | unknown | with the monitor's hub, with a look at the side now and then (above) unless a keyboard, mouse or storage device is on the hub |
+| a recognised monitor | unknown | with the monitor's hub, with a look at the side now and then (above) unless something macOS drives is on the hub |
 | a plug found silent | anything | the silent plug is not looked at again until it is pulled |
 
-"Unknown" includes a connector UCSI has reported empty before showing that it reports changes at all.
+"Unknown" includes a connector UCSI has reported empty before showing that it reports that connector's changes. Two plugs that one UCSI round finds
+together have no order the rule can know: the side one, read second, counts as the newer.
 
-**What the owner does at the tablet, and what should be seen** (image `baldur-m3-usbplugc-lab.img`, kernel 128 with `baldur-typec=1`; `usbplug0c` is the
+**What the owner does at the tablet, and what should be seen** (image `baldur-m3-usbplugd-lab.img`, kernel 128 with `baldur-typec=1`; `usbplug0d` is the
 same image without the word). Expected observations; log 164 (the `usbplugb` image) saw case 1 fail because UCSI reported the side connector empty once and
 never again, which the rule then believed. After `host is up`, each case about a minute, the log says `lines to the … connector` with every move:
 
@@ -111,7 +126,7 @@ never again, which the rule then believed. After `host is up`, each case about a
    its hub` (or nothing, when the lines were there already) and `BALDUR Dp: connector: DisplayPort …`. The hub: `BALDUR Platform: typec: connector 2
    (side): a plug, a device, powered by the tablet`, `the side connector: a plug (UCSI)`, **`lines to the side connector: a plug there`**, then
    `root port 1 (USB 2): connected` and a `devices 05e3:0610 …; lines to the side connector` line: the keyboard types. Pulled: `lines to the bottom
-   connector: the plug at the side went`. Should UCSI not report the hub (log 164), or in the `usbplug0c` image, the hub is found by one of the looks
+   connector: the plug at the side went`. Should UCSI not report the hub (log 164), or in the `usbplug0d` image, the hub is found by one of the looks
    instead: `lines to the side connector: a look there, nobody reports on it` within 10 s, then the root port and devices lines, and no `back to the
    bottom connector` line; before the hub was plugged, pairs of `a look there` / `back to the bottom connector: nothing at the side one` lines.
 2. *Hub first at the other connector, then the monitor.* `lines to the side connector` with the hub's devices; the monitor's report lines as above but **no
@@ -125,9 +140,12 @@ never again, which the rule then believed. After `host is up`, each case about a
 
 If the UCSI reader fails, `BALDUR Platform: typec:` says why (`no UCSI here (version 0)`, `given up for this boot`, `the firmware refuses …`) and withdraws
 its reports (`the side connector: not known any more (UCSI)`); the rule then has the DisplayPort driver's reports only and looks around for the rest, as
-in the `usbplug0c` image. Every 10 s, and after every notice, the reader asks both connectors' status and logs one line with the raw words
-(`round 12: CCI 00000000; connector 1: 40380000 00000000, connector 2: 00000000 00000000; 0 notices, 0 changes; not yet trusted`): in log 164 the plugs
-never showed in a connector change, and the next round shows whether they show in the status at all.
+in the `usbplug0d` image. So it does for one connector whose status fails three times in a row (`connector 2 (side): unknown to the USB driver until
+its status answers again`). Every 10 s, after a connector change the CCI shows, and after a notice that shows none as long as such rounds find
+something, the reader asks both connectors' status and logs one line with the raw words and what started the round (`round 12 by the poll: CCI
+00000000; connector 1: 40380000 00000000, connector 2: 00000000 00000000; 4 notices (0 idle), changes 1/0, errors 0/0; trusted: bottom`; a connector
+whose status failed says `no answer`): in log 164 the plugs never showed in a connector change, and the next round shows whether they show in the
+status at all (bit 19, `0x00080000`, of a connector's first word is its connect status).
 
 ## Board differences
 
@@ -165,11 +183,11 @@ Lines begin with `BALDUR Usb:`. Before each risky step there is a `next: …` li
 | HID count above 0, but no typing | the block is in user space |
 | `SMMU refused an access to …` | a wrong address, caught |
 | `the side connector: a plug (UCSI)` / `the bottom connector: a plug, a DisplayPort monitor (the DisplayPort driver)` / `… not known any more (UCSI)` | what a source reports changed, or was withdrawn (`baldur-usb-port=2`) |
-| `lines to the side connector: a plug there` | the lines moved to the newest plug; other reasons: `a monitor there, for its hub`, `the plug at the bottom went` |
+| `lines to the side connector: a plug there` | the lines moved to the newest plug; other reasons: `a monitor there, for its hub`, `the plug at the bottom went`, `the bottom one is reported empty` |
 | `back to the side connector: nothing answered in 3 s` | the plug the lines were tried on holds no device (a charger, a computer); it is not tried again |
 | `nothing answered in 3 s on the bottom connector, and nothing asks for the lines` | the same, but the other connector holds a silent plug too: no move |
 | `back to the side connector: the plug at the bottom is a monitor` | the monitor's DisplayPort report came after the lines had moved to it |
-| `a plug at the bottom connector waits: a storage device is on the side one` | no move while a mounted storage device hangs on the lines |
+| `a plug at the bottom connector waits: a storage device is on the side one` | no move while a storage device hangs on the lines, whatever the reports say about its connector |
 | `lines to the side connector: a look there, nobody reports on it` / `back to the bottom connector: nothing at the side one` | a look at an unknown connector from a monitor's hub |
 | `nothing answers on the side connector, the bottom one is next` | both connectors unknown: looking at both in turn, as before kernel 128 |
 | `stopping: the step above failed` | undone, the controller is off |
@@ -188,15 +206,20 @@ BSD-2-Clause-Patent. UniXNU-iceland (zhangxucheng018 and mzakamin-hub) and tb322
 
 ## Not verified
 
-- On the tablet: level 3, restart and shut-down with a running host, and the third build of kernel 128's rule (the `usbplugc` images: the looks from
-  a monitor's hub, the UCSI rounds and the trust rule). **The UCSI reader failed its first round (log 164, `usbplugb`, 28 December 13:35, the owner
+- On the tablet: level 3, restart and shut-down with a running host, and the fourth build of kernel 128's rule (the `usbplugd` images: the looks from
+  a monitor's hub, the UCSI rounds and the trust rule, now per connector, and what counts as an answer: a device on the USB 2 lines, found through
+  the devices' speed property, which this kernel has not shown yet). **The UCSI reader failed its first round (log 164, `usbplugb`, 28 December 13:35, the owner
   plugging):** at 61.7 s it found UCSI 2.1 and reported both connectors `nothing`, and then nothing more for the whole round, no notice and no
   connector change, while the owner's hub sat at the side; the rule took the `nothing` as a report and never looked at the side, so the monitor-first
   case failed, the hub alone at the side failed, and only the bottom worked until a charger's trial at 223 s moved the lines and the hub was found
   at the side. Changed for the third build: the reader asks both connectors' status every round and logs the raw words, a `nothing` counts as weak
   until UCSI has shown that it reports changes, and the rule looks at an unknown connector from a monitor's hub now and then ("The rule for the
-  lines"); `baldur-typec` stays off by default, the everyday candidate takes the rule without UCSI. Seen working in log 164: the DisplayPort
-  driver's reports, the trial and its return after 3 s, the move to a monitor's hub.
+  lines"); `baldur-typec` stays off by default, the everyday candidate takes the rule without UCSI. Changed for the fourth build, after the second
+  GPT-6.3 Astra review of the third: a look counts only a device that went through its reset on the connector it looks at (not what macOS still lists
+  of the monitor's hub, nor its USB 3 hub), the storage hold is an invariant of every move, the looks are held by anything macOS drives on the hub, a
+  look whose monitor went does not return to the empty connector, a source that saw a plug go and come counts it as new even while the slower source
+  still says "a plug", the reader trusts each connector on its own evidence and bounds the rounds a notice or a shown change can start. Seen working
+  in log 164: the DisplayPort driver's reports, the trial and its return after 3 s, the move to a monitor's hub.
 - Keeping ports at full power without a kernel patch is our own way. If devices are found and then go silent, try
   a kernel patch in the form that works on the same SoC. It is not applied: `experiments/kernel/iokit-usb-ports-stay-on.patch`.
 - macOS may ask before it accepts a new USB accessory; whether it does so here is not known.

@@ -1,0 +1,28 @@
+Subject: [PATCH] ArmCpu, ArmDTPlatform: two new ways off unless asked for
+
+armcpu-spi-ipi (interrupts between processors sent as shared ones) and platform-pm-tree (devices as power children of the platform) came with
+UniXNU 44ed3bf and are on by default. This board works without them, and its second boot argument line has no room for two words that only say
+"off"; an image whose words forget them would switch both on. armcpu-spi-ipi=1 and platform-pm-tree=1 still turn them on, for a trial each.
+---
+--- a/drivers/ArmCpu/ArmCpu.cpp
++++ b/drivers/ArmCpu/ArmCpu.cpp
+@@ -686,7 +686,7 @@
+   unsigned selfIpi = 1;
+   PE_parse_boot_argn ("armcpu-self-ipi", &selfIpi, sizeof (selfIpi));
+   gSelfIpi = selfIpi == 1;
+-  unsigned spiIpi = 1;
++  unsigned spiIpi = 0;                           // baldur: off unless asked for
+   PE_parse_boot_argn ("armcpu-spi-ipi", &spiIpi, sizeof (spiIpi));
+   gSpiIpi = spiIpi == 1;
+   unsigned diagnostic = 0;
+--- a/drivers/ArmDTPlatform/ArmDTPlatform.cpp
++++ b/drivers/ArmDTPlatform/ArmDTPlatform.cpp
+@@ -245,7 +245,7 @@
+     IOLog ("ArmDTPlatform: /chosen does not supply a usable CHRP NVRAM proxy\n");
+     return false;
+   }
+-  unsigned powerTree = 1;
++  unsigned powerTree = 0;                        // baldur: off unless asked for
+   PE_parse_boot_argn ("platform-pm-tree", &powerTree, sizeof (powerTree));
+   armdt_platform_pm_tree = powerTree != 0;
+   unsigned platformStage = 0;

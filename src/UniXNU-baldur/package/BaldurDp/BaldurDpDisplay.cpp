@@ -13,6 +13,7 @@
 #include "GopDisplayLayout.h"
 #include "NativeLegacyRequest.h"
 #include "NativeHalfCodes.h"
+#include "BaldurDpDirect.h"
 #include "BaldurDpDisplay.h"
 #include "BaldurDpModes.h"
 #include "BaldurDpWait.h"
@@ -211,6 +212,9 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
     bool fresh;
     bool sleeps;                                                    // baldur-dp-wait=2
     baldur_dp_wait::Counts waits;                                   // copy thread only
+    static constexpr unsigned kOutcome = baldur_dp_direct::kReasons;   // directCopied: why a picture was copied, then what the glue said
+    uint32_t directShown, directCopied[kOutcome + kDirectOutcomes], latchLate;   // baldur-dp-direct, copy thread only, since the last line
+    uint64_t latchTicks, latchMax;                                  // from the flush to the controller reading the picture
 
     // ---- the family's calls ------------------------------------------------------------------------------------------------------------
 public:
@@ -581,6 +585,7 @@ public:
             OSSafeReleaseNULL(v.map);
             OSSafeReleaseNULL(v.memory);
         }
+        baldur_dp_direct_release();
     }
     const uint8_t *viewOf(IOMemoryDescriptor *memory, uint64_t *bytes)
     {
@@ -631,6 +636,12 @@ public:
                 (void)thread_block(THREAD_CONTINUE_NULL);
         }
     };
+    struct LatchWaiting {                                           // the same, for the controller taking a direct picture up
+        static uint64_t now() {return Waiting::now();}
+        static bool shown() {return baldur_dp_direct_latched();}
+        static bool place(uint64_t *since, uint64_t *left) {return baldur_dp_refresh(since, left);}
+        static void nap(uint64_t until) {Waiting::nap(until);}
+    };
     void waitForGpu(const Job &j)                                   // macOS hands a picture over before the GPU has finished it
     {
         if (!j.fence) return;
@@ -680,6 +691,7 @@ public:
         say("%u pictures: made in %llu us on average (the copy itself %llu), the longest %llu us, %u longer than a refresh of %llu us; a processor busy for %llu us each", madeCount,
             sum / 1000 / madeCount, copy / 1000 / madeCount, most / 1000, madeOver, refresh / 1000, ran / 1000 / madeCount);
         madeTicks = madeMax = copyTicks = ranTicks = 0, madeCount = madeOver = 0;
+        directLine();
         if (!sleeps) return;
         say("asleep: %u times for the GPU (%u times the clock found a finished picture, not an interrupt), %u for the refresh; awake %llu us after it on average, %u at most; "
             "%u of %u pictures not at the first one%s", waits.gpuSleeps, waits.gpuMissed, waits.naps, waits.lateSum / (waits.pictures ? waits.pictures : 1), waits.lateMost,
@@ -687,6 +699,75 @@ public:
         const bool stands = waits.counterStands;
         waits = {};
         waits.counterStands = stands;
+    }
+    void directLine()                                               // copy thread only
+    {
+        namespace dd = baldur_dp_direct;
+        if (!baldur_dp_direct_level() && !directShown) return;
+        uint32_t mapped = 0, faults = 0;
+        baldur_dp_direct_counts(&mapped, &faults);
+        uint64_t wait = 0, most = 0;
+        absolutetime_to_nanoseconds(latchTicks, &wait);
+        absolutetime_to_nanoseconds(latchMax, &most);
+        const uint32_t *c = directCopied;
+        const char *why = baldur_dp_direct_why();
+        say("scanned directly: %u pictures, taken up %llu us after the flush on average, %llu at most, %u later than one and a half refreshes; copied: %u not whole, %u half float, "
+            "%u stride, %u too large, %u no window, %u pages, %u not translated, %u gone, %u late; %u surfaces mapped, %u SMMU faults%s%s", directShown,
+            wait / 1000 / (directShown ? directShown : 1), most / 1000, latchLate, c[dd::kNotWhole], c[dd::kHalf], c[dd::kStride], c[dd::kTooLarge], c[kOutcome + kDirectNoWindow],
+            c[kOutcome + kDirectNoPages], c[kOutcome + kDirectOff], c[kOutcome + kDirectGone], c[kOutcome + kDirectLate], mapped, faults, why ? "; the stream does not translate: " : "",
+            why ? why : "");
+        directShown = latchLate = 0, latchTicks = latchMax = 0;
+        memset(directCopied, 0, sizeof directCopied);
+    }
+    void told(const Job &j, uint64_t ticks, const char *how)        // the first picture after a plug, a new mode or a new size from macOS
+    {
+        if (!fresh && lastW == j.source[2] && lastH == j.source[3]) return;
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(ticks, &ns);
+        if (fresh || resized++ < 20)
+            say("%spicture from macOS, %ux%u of %ux%u%s, %s in %llu us", frames == 1 ? "first " : fresh ? "first new " : "", j.source[2], j.source[3], j.width, j.height,
+                j.half ? ", half float" : "", how, ns / 1000);
+        fresh = false;
+        lastW = j.source[2], lastH = j.source[3];
+    }
+    // The picture read where it is (baldur-dp-direct): its pages into a window of the SMMU's table, the pipes pointed there, and then the wait until
+    // the controller has taken it up: only then is the picture before free for macOS to draw into, and only then is the swap finished. Nothing is
+    // copied, so the copy's time is 0 in the line above. 0: it is copied after all.
+    uint64_t presentDirect(const Job &j, unsigned level, bool whole, uint64_t began, uint64_t ran)
+    {
+        const baldur_dp_direct::Reason r = baldur_dp_direct::fits(whole, j.half, j.stride, j.width, j.height, j.offset, j.memory->getLength());
+        if (r != baldur_dp_direct::kFits) {
+            ++directCopied[r];
+            return 0;
+        }
+        waitForGpu(j);
+        const int got = baldur_dp_direct_show(j.memory, j.offset, j.stride, j.width, j.height, level >= 2);
+        if (got != kDirectShown) {
+            ++directCopied[kOutcome + unsigned(got)];
+            return 0;
+        }
+        const uint64_t drawn = mach_absolute_time();
+        bool latched = false;
+        if (sleeps) {
+            LatchWaiting io;
+            latched = baldur_dp_wait::forRefresh(io, waits);
+        } else
+            for (unsigned i = 0; i < 100 && !(latched = baldur_dp_direct_latched()); ++i) IODelay(i < 20 ? 100 : 500);
+        if (!latched && !baldur_dp_direct_latched()) {
+            baldur_dp_direct_failed("the controller did not take a picture up within a refresh");
+            ++directCopied[kOutcome + kDirectLate];
+            return 0;
+        }
+        const uint64_t now = mach_absolute_time(), made = drawn - began, wait = now - drawn;
+        ++frames, ++directShown;
+        madeTicks += made, ranTicks += thread_get_runtime_self() - ran, latchTicks += wait;
+        if (made > madeMax) madeMax = made;
+        if (wait > latchMax) latchMax = wait;
+        if (made > interval) ++madeOver;
+        if (wait > interval + interval / 2) ++latchLate;
+        if (++madeCount == 300) madeLine();
+        told(j, made, "scanned directly, pointed to");
+        return now;
     }
     uint64_t present(const Job &j, const char *&why)                        // when it was shown; 0: it was not, for this reason
     {
@@ -697,8 +778,14 @@ public:
             why = "larger than the memory for it";
             return 0;
         }
+        const bool whole = !j.half && !j.source[0] && !j.source[1] && !j.target[0] && !j.target[1] && j.source[2] == j.width && j.source[3] == j.height &&
+                           j.target[2] == j.width && j.target[3] == j.height;
         if (j.dark) (void)native_legacy_fill_pixels(frame, bytes, stride, j.width, j.height, 0xff000000u);
         else {
+            if (const unsigned level = baldur_dp_direct_level()) {
+                const uint64_t shownAt = presentDirect(j, level, whole, began, ran);
+                if (shownAt) return shownAt;
+            }
             waitForGpu(j);
             uint64_t length = 0;
             const uint8_t *from = viewOf(j.memory, &length);
@@ -710,8 +797,6 @@ public:
             from += j.offset;
             const uint64_t copying = mach_absolute_time();
             for (uint64_t at = 0; at < used; at += 1u << 30) flush_dcache64(addr64_t(from + at), unsigned(used - at < 1u << 30 ? used - at : 1u << 30), false);
-            const bool whole = !j.half && !j.source[0] && !j.source[1] && !j.target[0] && !j.target[1] && j.source[2] == j.width && j.source[3] == j.height &&
-                               j.target[2] == j.width && j.target[3] == j.height;
             if (whole) copyRows(frame, from, stride, j.stride, stride, j.height);
             else if (!j.half && fits(j, frame, stride, from)) {
             } else {
@@ -745,15 +830,7 @@ public:
             if (made > interval) ++madeOver;
             if (++madeCount == 300) madeLine();
         }
-        if (fresh || lastW != j.source[2] || lastH != j.source[3]) {        // the first one after a plug, a new mode or a new size from macOS
-            uint64_t ns = 0;
-            absolutetime_to_nanoseconds(drawn - began, &ns);
-            if (fresh || resized++ < 20)
-                say("%spicture from macOS, %ux%u of %ux%u%s, made in %llu us", frames == 1 ? "first " : fresh ? "first new " : "", j.source[2], j.source[3], j.width, j.height,
-                    j.half ? ", half float" : "", ns / 1000);
-            fresh = false;
-            lastW = j.source[2], lastH = j.source[3];
-        }
+        told(j, drawn - began, "made");
         return mach_absolute_time();
     }
 

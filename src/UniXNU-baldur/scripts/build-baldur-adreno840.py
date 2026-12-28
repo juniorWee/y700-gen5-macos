@@ -150,6 +150,10 @@ def main():
         return p if p.exists() else (unixnu / rel)
 
     adreno_dir = locate('drivers/Adreno740')
+    # "held" in upstream.lock.json: this driver stays older than the framework's own, and the builder's submodule step would move it without a word.
+    held = json.loads((device / 'upstream.lock.json').read_text()).get('held', {}).get('drivers/Adreno740')
+    if held and subprocess.check_output(['git', '-C', str(adreno_dir), 'rev-parse', 'HEAD'], text=True).strip() != held:
+        raise SystemExit(f'drivers/Adreno740 is not at {held}, which upstream.lock.json holds it at')
     metal_dir = locate('drivers/AdrenoMetal')
     smmu_dir = locate('kits/ArmSmmu4K')
     fw_kit_dir = locate('kits/AdrenoFirmware')

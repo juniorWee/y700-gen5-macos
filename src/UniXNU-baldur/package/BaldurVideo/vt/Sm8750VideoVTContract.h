@@ -64,10 +64,15 @@ inline int pixelBufferAttributes(vtwire::Plist &p, uint32_t width, uint32_t heig
                                  uint32_t codedHeight, uint32_t pixelFormat, uint32_t depth) {
   const int fmt = p.integer(pixelFormat);
   const zerocopy::DirectAttributes a = zerocopy::directAttributes(width, height, codedWidth, codedHeight, depth);
+  int properties;
+  if (baldurvideo::gRoom) {
+    const int key = p.string("IOSurfaceAllocSize"), value = p.integer(int64_t(zerocopy::surfaceBytes(width, height, codedWidth, codedHeight, depth)));
+    properties = p.dict(&key, &value, 1);
+  } else properties = p.dict(nullptr, nullptr, 0);
   int keys[8] = {p.string("Width"), p.string("Height"), p.string("PixelFormatType"),
                  p.string("BytesPerRowAlignment"), p.string("PlaneAlignment"), p.string("IOSurfaceProperties"), 0, 0};
   int values[8] = {p.integer(width), p.integer(height), p.array(&fmt, 1),
-                   p.integer(a.bytesPerRowAlignment), p.integer(a.planeAlignment), p.dict(nullptr, nullptr, 0), 0, 0};
+                   p.integer(a.bytesPerRowAlignment), p.integer(a.planeAlignment), properties, 0, 0};
   unsigned count = 6;
   if (a.extendedPixelsBottom) { keys[count] = p.string("ExtendedPixelsBottom"); values[count] = p.integer(a.extendedPixelsBottom); ++count; }
   if (a.extendedPixelsRight) { keys[count] = p.string("ExtendedPixelsRight"); values[count] = p.integer(a.extendedPixelsRight); ++count; }
@@ -305,6 +310,7 @@ struct InputReport {
   int64_t token = 0;
   bool hasToken = false, transportReject = false;
   uint32_t flags = 0;
+  bool restart = false;   // the first sample after a jump
   codec::Picture picture;
   uint32_t parameterType = 0, bytes = 0;
   const uint8_t *data = nullptr;
@@ -378,6 +384,12 @@ inline bool inputRequest(const uint8_t *m, uint32_t n, InputReport &r, const cod
     r.decision = "sample-format-change";
     if (vtwire::find(sbuf.body,sbuf.size,vtwire::cc("fdsc"),atom) &&
         (!unique(sbuf.body,sbuf.size,vtwire::cc("fdsc"),atom) || !sampleFormat(atom,*cfg))) return false;
+    // kCMSampleBufferAttachmentKey_ResetDecoderBeforeDecoding, known key 10 (_sbufAtom_InitializeKnownKeys); a true
+    // boolean's property list has 9 for its object.
+    vtwire::Atom keys, reset;
+    r.restart = baldurvideo::gJump && vtwire::find(sbuf.body,sbuf.size,vtwire::cc("satt"),atom) && vtwire::find(atom.body,atom.size,vtwire::cc("dict"),keys) &&
+                dictionaryEntry(keys.body,keys.size,10,"ResetDecoderBeforeDecoding",reset) && reset.type == vtwire::cc("bulv") &&
+                reset.size > 8 && reset.body[8] == 9;
     r.decision = "sample-not-qualified";
     if (!codec::accessUnit(r.data,r.bytes,*cfg,&r.picture)) return false;
   } else if (!sample(r.data,r.bytes)) return false;

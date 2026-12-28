@@ -39,6 +39,8 @@ struct MockDriver {
   std::vector<uint32_t> events;
   int presence_done_calls = 0;
   uint8_t last_presence_mac[6] = {};
+  int discovery_calls = 0;
+  int last_discovery = -1;
 };
 
 static int m_configure(void *ctx, int enable, uint32_t mode, const uint8_t *mac) {
@@ -105,6 +107,11 @@ static void m_presence_done(void *ctx, const uint8_t mac[6]) {
   d->presence_done_calls++;
   memcpy(d->last_presence_mac, mac, 6);
 }
+static void m_set_discovery(void *ctx, int on) {
+  auto *d = static_cast<MockDriver *>(ctx);
+  d->discovery_calls++;
+  d->last_discovery = on;
+}
 
 static int m_tx_action(void *ctx, const uint8_t *dst_mac, uint32_t freq_mhz,
                        const uint8_t *action_body, size_t len) {
@@ -156,7 +163,7 @@ int main() {
   sheng_awdl_state_init(&st, en0_mac);
   const struct sheng_awdl_ops ops = {
     &drv, m_configure, m_set_chanseq, m_status_get, m_country_get,
-    m_sleep_quiesce, m_post_event, m_set_link, m_wake, m_tx_action, m_set_service_tlvs, m_presence_done
+    m_sleep_quiesce, m_post_event, m_set_link, m_wake, m_tx_action, m_set_service_tlvs, m_presence_done, m_set_discovery
   };
   const struct sheng_awdl_errnos err = { EINVAL, EOPNOTSUPP };
 
@@ -330,6 +337,7 @@ int main() {
   CHECK(sheng_awdl_handle_ioctl(&st, &ops, &err, 1, SHENG_A80211_AWDL_PEER_TRAFFIC, &val, &len, buf, sizeof(buf)) == 0);
   CHECK(drv.configure_calls == 1 && drv.last_enable == 1 && drv.last_mode == 1u && drv.link_up == 1);
   CHECK(st.peer_traffic_active == 1u && st.explicit_awdl_active == 1u && st.sync_enabled == 1u && st.oper_mode == SHENG_AWDL_OPER_MODE_AUTO);
+  CHECK(st.discovery_on == 1u && drv.last_discovery == 1); /* AirDrop traffic registered: it is looking for peers */
   CHECK(drv.events.size() == 1u && drv.events[0] == SHENG_A80211_EV_AWDL_SYNC_STATE);
   CHECK(SHENG_A80211_EV_AWDL_SYNC_STATE == 46);
   // Duplicate registration must NOT leak refcount.
@@ -458,6 +466,7 @@ int main() {
     len = 44;
     CHECK(sheng_awdl_handle_ioctl(&st, &ops, &err, 1, SHENG_A80211_AWDL_ADVERTISERS, &val, &len, buf, sizeof(buf)) == 0);
     CHECK(st.active_advertiser_count == 1u && st.sync_enabled == 0u && drv.link_up == 0 && drv.configure_calls == cfg_suppressed);
+    CHECK(st.discovery_on == 0u); /* an advertiser while awdl0 stays off: not looking */
 
     build_peer_traffic(buf, "Fast AWDL Discovery", peer_zero, 1u);
     len = SHENG_AWDL_PEER_TRAFFIC_BYTES;
@@ -469,12 +478,14 @@ int main() {
     len = SHENG_AWDL_PEER_TRAFFIC_BYTES;
     CHECK(sheng_awdl_handle_ioctl(&st, &ops, &err, 1, SHENG_A80211_AWDL_PEER_TRAFFIC, &val, &len, buf, sizeof(buf)) == 0);
     CHECK(st.infra_airplay_active == 0u && st.sync_enabled == 1u && drv.link_up == 1);
+    CHECK(st.discovery_on == 1u && drv.last_discovery == 1); /* awdl0 on with an advertiser and discovery traffic: looking */
 
     // Cleanly clear discovery & BLE advertiser via SYNC_ENABLED(0).
     memcpy(buf, sync_set_off, sizeof(sync_set_off));
     len = sizeof(sync_set_off);
     CHECK(sheng_awdl_handle_ioctl(&st, &ops, &err, 1, SHENG_A80211_AWDL_SYNC_ENABLED, &val, &len, buf, sizeof(buf)) == 0);
     CHECK(st.sync_enabled == 0u && drv.link_up == 0 && st.peer_traffic_active == 0u && st.active_advertiser_count == 0u);
+    CHECK(st.discovery_on == 0u && drv.last_discovery == 0);
 
     // Re-activate via PEER_TRAFFIC(active=1) for downstream chanseq/sleep tests.
     build_peer_traffic(buf, "airdrop", peer_a, 1u);
@@ -1087,7 +1098,7 @@ int main() {
     sheng_awdl_state_init(&s2, en0_mac);
     const struct sheng_awdl_ops o2 = {
       &d2, m_configure, m_set_chanseq, m_status_get, m_country_get,
-      m_sleep_quiesce, m_post_event, m_set_link, m_wake, m_tx_action, m_set_service_tlvs, m_presence_done
+      m_sleep_quiesce, m_post_event, m_set_link, m_wake, m_tx_action, m_set_service_tlvs, m_presence_done, m_set_discovery
     };
     typedef std::vector<uint8_t> B;
     auto lbl = [](B &v, const char *t) { v.push_back((uint8_t)strlen(t)); v.insert(v.end(), t, t + strlen(t)); };
@@ -1157,6 +1168,8 @@ int main() {
     want = cat(cat(cat(cat(want, a_app), a_ptr), a_srv), a_txt);
     CHECK(a_app.size() == 34u && a_ptr.size() == 25u && a_ptr[1] == 0x16u && a_srv[1] == 0x43u && a_txt[1] == 0x23u);
     CHECK(d2.last_service_tlvs == want);
+    /* sharingd's _airdrop._tcp records switched discovery on, once (the ip6.arpa PTR and _appsvcprepair before them did not). */
+    CHECK(s2.airdrop_advertised == 1u && s2.discovery_on == 1u && d2.discovery_calls == 1 && d2.last_discovery == 1);
 
     // A malformed record (fragment offset set) is stored but never sent; the others are unaffected.
     B r_bad = r_ptr; r_bad[5u + 14u + 2u] = 1u; /* fragment offset low byte */
@@ -1197,6 +1210,7 @@ int main() {
     CHECK(svc(rec(n_other, 0x0c, v_other), 0) == 0);
     // Only 0x06 SSTH emitted when only an unrelated service is queued (no 0x02 TLV).
     CHECK(!d2.last_service_tlvs.empty() && d2.last_service_tlvs[0] == 0x06u);
+    CHECK(s2.sync_enabled == 1u && s2.airdrop_advertised == 0u && s2.discovery_on == 0u); /* awdl0 on for it, not looking for AirDrop peers */
     CHECK((size_t)(3u + (d2.last_service_tlvs[1] | (d2.last_service_tlvs[2] << 8))) == d2.last_service_tlvs.size());
     // Now add full _applicationServicePairing + _appsvcprepair PTR/SRV/TXT (mixed-case + lowercase).
     CHECK(svc(rec(n_pair, 0x0c, v_pair_ptr), 0) == 0);
@@ -1242,6 +1256,26 @@ int main() {
     memset(p119 + 4, 0, 40);
     CHECK(sheng_awdl_handle_ioctl(&s2, &o2, &err, 1, SHENG_A80211_AWDL_SERVICE_PARAMS, &v119, &l119, p119, 44u) == 0);
     CHECK(d2.last_service_tlvs.empty());
+    CHECK(s2.discovery_on == 0u && d2.discovery_calls == 2 && d2.last_discovery == 0); /* off with the flush of the AirDrop records */
+
+    // An instance name that mentions AirDrop in another service is not sharingd's advertiser; the type's labels are.
+    B n_lamp; lbl(n_lamp, "_airplay"); n_lamp = cat(n_lamp, tcp_d2d);
+    B n_lamp_inst; lbl(n_lamp_inst, "AirDrop Lamp"); n_lamp_inst = cat(n_lamp_inst, n_lamp);
+    CHECK(svc(rec(n_lamp_inst, 0x10, v_pair_txt), 0) == 0);
+    CHECK(s2.sync_enabled == 1u && s2.airdrop_advertised == 0u && s2.discovery_on == 0u && d2.discovery_calls == 2);
+    CHECK(svc(B(), 1) == 0);
+
+    // Stored while the radio is off, advertised when it comes back: looking as soon as awdl0 is up; a sleep ends it.
+    sheng_awdl_handle_radio_power(&s2, &o2, 0);
+    CHECK(s2.sync_enabled == 0u && s2.discovery_on == 0u && d2.discovery_calls == 2);
+    CHECK(svc(r_ptr, 0) == 0);
+    CHECK(s2.airdrop_advertised == 1u && s2.discovery_on == 0u && d2.discovery_calls == 2);
+    sheng_awdl_handle_radio_power(&s2, &o2, 1);
+    CHECK(s2.sync_enabled == 1u && s2.discovery_on == 1u && d2.discovery_calls == 3 && d2.last_discovery == 1);
+    sheng_awdl_handle_sleep(&s2, &o2);
+    CHECK(s2.discovery_on == 0u && d2.discovery_calls == 4 && d2.last_discovery == 0 && s2.airdrop_advertised == 0u);
+    sheng_awdl_handle_wake(&s2, &o2);
+    CHECK(s2.sync_enabled == 0u && s2.discovery_on == 0u && d2.discovery_calls == 4);
   }
 
   printf("awdl_requests_host: ok (%d checks, sleep-ack=%lld ms)\n", g_checks, (long long)elapsed_ms);

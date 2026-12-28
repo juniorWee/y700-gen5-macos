@@ -1,0 +1,34 @@
+nw_awdl_proto.c: a peer heard once stays known for 30 s
+
+A peer leaves the table 5 s after its last frame (NW_AWDL_PEER_EXPIRY_MS in include/nw_awdl_proto.h, which the build cannot
+patch). While the joined network has traffic the station visits the AWDL channels for about 36 ms once every 0.96 s (core/0001)
+and the 16-slot schedule is 1.024 s long, so the visit drifts through the peers' windows and a peer announcing itself all the
+time is heard every few seconds only: on the tablet (day109, log 154) every peer came and went 27 times in ten minutes, each time
+a presence event and a route for macOS, and the election fell back to the tablet itself ("leading, peers 0"). Now a peer stays
+30 s; a frame of a new peer still re-runs the election at once. The cost is a peer shown for half a minute after it left.
+
+--- a/src/nw_awdl_proto.c
++++ b/src/nw_awdl_proto.c
+@@ -2,6 +2,13 @@
+ /* Clean-room Apple Wireless Direct Link (AWDL) software protocol engine. */
+ #include "nw_awdl_proto.h"
+ 
++/* A peer heard once stays in the table this long after its last frame (the header's NW_AWDL_PEER_EXPIRY_MS, 5 s, is
++ * not used): the station visits the AWDL channels for a few milliseconds every 0.96 s while it has traffic, so a peer
++ * that announces itself all the time is heard every few seconds, and 5 s made every peer come and go in the eyes of
++ * macOS (a route and a presence event each time). The cost of a long table is a peer shown for half a minute after it
++ * left; a frame of a new peer re-runs the election at once. */
++#define NW_AWDL_PEER_KEEP_MS 30000u
++
+ #include <string.h>
+ 
+ static void put_le16(uint8_t *p, uint16_t v) {
+@@ -1240,7 +1247,7 @@
+   for (size_t i = 0; i < NW_AWDL_MAX_PEERS; ++i) {
+     if (!proto->peers[i].in_use) continue;
+     if (now_ms >= proto->peers[i].last_seen_ms &&
+-        (now_ms - proto->peers[i].last_seen_ms) >= NW_AWDL_PEER_EXPIRY_MS) {
++        (now_ms - proto->peers[i].last_seen_ms) >= NW_AWDL_PEER_KEEP_MS) {
+       memset(&proto->peers[i], 0, sizeof(proto->peers[i]));
+       if (proto->peer_count > 0u) proto->peer_count--;
+       proto->stats.peers_expired++;

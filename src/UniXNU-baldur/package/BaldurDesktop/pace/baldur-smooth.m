@@ -13,6 +13,12 @@
 //   sudo launchctl asuser 501 /private/var/ngpu/bin/baldur-smooth --all N          what macOS itself animates, one after the other, N times each: windows
 //                                                                                  that come, grow and shrink into the Dock, Mission Control, full screen,
 //                                                                                  lists under a finger. Open some windows first
+//   sudo launchctl asuser 501 /private/var/ngpu/bin/baldur-smooth --apps N         the Apps window (what macOS 26 has instead of Launchpad) opened and
+//                                                                                  closed N times, no window of this program's own; for a cold start
+//                                                                                  nothing may have opened it before
+//   sudo launchctl asuser 501 /private/var/ngpu/bin/baldur-smooth --resize N       a window made larger and smaller by a finger on its lower right corner,
+//                                                       [--whose 1|2|3|4] [--move 1] N times 4 s: 1 Safari's largest, 2 an empty one of this program, 3 one full
+//                                                                                  of text, 4 one of frosted glass; with --move 1 dragged by its title bar instead
 //   sudo /private/var/ngpu/bin/baldur-smooth --watch SECONDS      every movement on the screen, whoever makes it: no window, no taps
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -23,9 +29,11 @@
 #include <pwd.h>
 #include <stdatomic.h>
 #include <time.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include "GpuTimes.h"
 #include "PaceStats.h"
+#include "Windows.h"
 
 static int gPace = -1;
 static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000; }
@@ -86,9 +94,28 @@ static int watch(unsigned seconds)
     return 0;
 }
 
+// Sleeps to a time, and not at all when it is over: a difference that wraps round would sleep for an hour.
+static void until(uint64_t at)
+{
+    for (uint64_t t; (t = now()) < at;) usleep((useconds_t)(at - t));
+}
+
+// The time by the kernel's clock, as in dmesg and in the governor's lines, and by the clock on the wall, as in the system's log.
+static void sayWhen(uint64_t at)
+{
+    struct timeval wall;
+    const uint64_t t = now();
+    gettimeofday(&wall, NULL);
+    const uint64_t us = (uint64_t)wall.tv_sec * 1000000 + (uint64_t)wall.tv_usec - t + at;
+    const time_t whole = (time_t)(us / 1000000);
+    char text[16] = "";
+    strftime(text, sizeof text, "%H:%M:%S", localtime(&whole));
+    printf("at %.1f s of the kernel's clock, %s.%03u\n", at / 1e6, text, (unsigned)(us / 1000 % 1000));
+}
+
 @interface Smooth : NSObject <NSApplicationDelegate, NSWindowDelegate>
-@property unsigned rounds, full, drag, all, steps, places, wide;   // wide: 1 a Safari-sized window (1400x900 points), 2 the same on the second screen; places: steps that moved the window
-@property bool moving;
+@property unsigned rounds, full, drag, all, apps, resize, whose, sizes, steps, places, wide;   // sizes: how often this program's window got another size; wide: 1 a Safari-sized window (1400x900 points), 2 the same on the second screen; places: steps that moved the window
+@property bool moving, byTitle;
 @property uint64_t began;
 @property(strong) CADisplayLink *link;
 @property(strong) NSWindow *window;
@@ -96,6 +123,21 @@ static int watch(unsigned seconds)
 
 @implementation Smooth
 - (BOOL)windowShouldClose:(NSWindow *)sender { (void)sender; return NO; }
+- (void)windowDidResize:(NSNotification *)note { (void)note; ++self.sizes; }
+
+- (NSView *)plain
+{
+    NSView *plain = [NSView new];
+    plain.wantsLayer = YES;
+    plain.layer.backgroundColor = NSColor.systemTealColor.CGColor;
+    return plain;
+}
+- (NSView *)glass
+{
+    NSVisualEffectView *glass = [NSVisualEffectView new];
+    glass.material = NSVisualEffectMaterialHUDWindow, glass.blendingMode = NSVisualEffectBlendingModeBehindWindow, glass.state = NSVisualEffectStateActive;
+    return glass;
+}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note
 {
@@ -109,7 +151,7 @@ static int watch(unsigned seconds)
     self.window.title = @"Y700";
     self.window.delegate = self;
     self.window.contentView = [NSScrollView new];
-    if (self.full || self.all) {            // something to draw again at the new size
+    if (self.full || self.all || (self.resize && self.whose == 3)) {            // something to draw again at the new size
         NSScrollView *scroll = [NSTextView scrollableTextView];
         NSMutableString *text = [NSMutableString new];
         for (unsigned i = 0; i < 400; ++i) [text appendFormat:@"%u  The quick brown fox jumps over the lazy dog. 天地玄黄，宇宙洪荒。日月盈昃，辰宿列张。\n", i];
@@ -117,32 +159,34 @@ static int watch(unsigned seconds)
         self.window.contentView = scroll;
         self.window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
     }
+    if (self.resize && self.whose >= 2) {                                       // as large as the lab makes Safari's
+        const NSRect on = NSScreen.screens.firstObject.frame;
+        [self.window setFrame:NSMakeRect(NSMinX(on) + 60, NSMaxY(on) - 50 - 780, 1240, 780) display:NO];
+        if (self.whose == 2) self.window.contentView = [self plain];
+        if (self.whose == 4) self.window.contentView = [self glass];
+    }
     if (self.drag) {
         const NSRect on = dragScreen().visibleFrame;
         [self.window setFrame:NSMakeRect(NSMinX(on) + 60, NSMidY(on) - dragH() / 2, dragW(), dragH()) display:NO];
         if (gPlain) {                       // what a Safari window mostly is: an opaque picture; the glass blurs the desktop behind it anew for every picture
-            NSView *plain = [NSView new];
-            plain.wantsLayer = YES;
-            plain.layer.backgroundColor = NSColor.systemTealColor.CGColor;
-            self.window.contentView = plain;
+            self.window.contentView = [self plain];
             if (gPlain >= 2) self.window.hasShadow = NO;
-        } else {
-            NSVisualEffectView *glass = [NSVisualEffectView new];
-            glass.material = NSVisualEffectMaterialHUDWindow, glass.blendingMode = NSVisualEffectBlendingModeBehindWindow, glass.state = NSVisualEffectStateActive;
-            self.window.contentView = glass;
-        }
+        } else self.window.contentView = [self glass];
         self.link = [self.window displayLinkWithTarget:self selector:@selector(step:)];
         [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         self.link.paused = YES;
     }
 #ifdef PACE_REHEARSAL                       // tests/pace_rehearsal.py: nobody shall see it
     self.window.alphaValue = 0, self.window.ignoresMouseEvents = YES;
+    self.window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;   // Stage Manager leaves it
     [self.window orderBack:nil];
 #else
-    [self.window makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    if (!self.apps && !(self.resize && self.whose < 2)) {
+        [self.window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
 #endif
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ exit(self.all ? [self measureAll] : self.drag ? [self measureDrag] : self.full ? [self measureFull] : [self measure]); });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ exit(self.apps ? [self measureApps] : self.resize ? [self measureResize] : self.all ? [self measureAll] : self.drag ? [self measureDrag] : self.full ? [self measureFull] : [self measure]); });
 }
 
 // Where a view's middle is, in pixels of the picture the display driver gets.
@@ -232,13 +276,7 @@ static PaceSum movement(const char *what)
         }
     }
     if (self.full > 1) pace_total("full screen, without the first", in, self.full - 1), pace_total("back, without the first", back, self.full - 1);
-    // Safari's largest window; its owner's name and place need no permission.
-    CGRect best = CGRectZero;
-    for (NSDictionary *w in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID))) {
-        CGRect at;
-        if (![w[(id)kCGWindowOwnerName] isEqual:@"Safari"] || [w[(id)kCGWindowLayer] intValue] || !CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)w[(id)kCGWindowBounds], &at)) continue;
-        if (at.size.width * at.size.height > best.size.width * best.size.height) best = at;
-    }
+    const CGRect best = largestWindow(@"com.apple.Safari", NULL);
     if (best.size.width < 300) return puts("Safari has no window"), 0;
     [[NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.Safari"].firstObject activateWithOptions:0];
     sleep(2);
@@ -255,6 +293,10 @@ static PaceSum movement(const char *what)
 
 static void dock(CFStringRef what)
 {
+#ifdef PACE_REHEARSAL
+    (void)what;
+    return;
+#endif
     void (*send)(CFStringRef, void *) = (void (*)(CFStringRef, void *))dlsym(RTLD_DEFAULT, "CoreDockSendNotification");
     if (send) send(what, NULL);
 }
@@ -263,16 +305,6 @@ static bool finger(const char *format, unsigned a, unsigned b, unsigned c, unsig
     char text[64];
     const int length = snprintf(text, sizeof text, format, a, b, c, d, ms);
     return length < 48 && write(gPace, text, (size_t)length) == length;
-}
-static CGRect largestWindow(NSString *owner)
-{
-    CGRect best = CGRectZero;
-    for (NSDictionary *w in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID))) {
-        CGRect at;
-        if (![w[(id)kCGWindowOwnerName] isEqual:owner] || [w[(id)kCGWindowLayer] intValue] || !CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)w[(id)kCGWindowBounds], &at)) continue;
-        if (at.size.width * at.size.height > best.size.width * best.size.height) best = at;
-    }
-    return best;
 }
 
 - (int)measureAll
@@ -284,12 +316,11 @@ static CGRect largestWindow(NSString *owner)
     void (^main)(dispatch_block_t) = ^(dispatch_block_t what) { dispatch_async(dispatch_get_main_queue(), what); };
     __block NSAlert *alert;
     void (^list)(NSString *) = ^(NSString *owner) {                 // a finger over the middle of that program's largest window, up and down
-        const CGRect at = largestWindow(owner);
-        if (at.size.height < 200) return (void)printf("    %s has no window\n", owner.UTF8String);
+        const CGRect at = largestWindow(owner, NULL);
+        if (at.size.height < 200) return (void)printf("    %s has no window\n", owner ? owner.UTF8String : "this program");
         const unsigned x = (unsigned)(CGRectGetMidX(at) * scale), y = (unsigned)(CGRectGetMidY(at) * scale), d = (unsigned)(at.size.height * 0.3 * scale);
         if (!finger("drag %u %u %u %u %u\n", x, y + d, x, y - d, 1700)) perror("the finger");
     };
-    NSString *own = NSProcessInfo.processInfo.processName;
     struct {const char *name; dispatch_block_t start; const char *after;} step[] = {
         {"window comes", ^{ main(^{ [window orderOut:nil]; }); usleep(600000); main(^{ [window makeKeyAndOrderFront:nil]; }); }, NULL},
         {"window grows", ^{ main(^{ [window setFrame:large display:YES animate:YES]; }); }, NULL},
@@ -304,11 +335,11 @@ static CGRect largestWindow(NSString *owner)
         {"windows back", ^{ dock(CFSTR("com.apple.showdesktop.awake")); }, NULL},
         {"full screen", ^{ main(^{ [NSApp activateIgnoringOtherApps:YES]; [window toggleFullScreen:nil]; }); }, NULL},
         {"window again", ^{ main(^{ [window toggleFullScreen:nil]; }); }, NULL},
-        {"text under a finger", ^{ list(own); }, NULL},
+        {"text under a finger", ^{ list(nil); }, NULL},
         {"notifications", ^{ if (!finger("tap %u %u %u\n", (unsigned)((NSMaxX(all) - 40) * scale), (unsigned)(14 * scale), 70, 0, 0)) perror("the finger"); }, NULL},
         {"and away", ^{ if (!finger("tap %u %u %u\n", (unsigned)((NSMaxX(all) - 40) * scale), (unsigned)(14 * scale), 70, 0, 0)) perror("the finger"); }, NULL},
-        {"Settings, a finger", ^{ list(@"System Settings"); }, "com.apple.systempreferences"},
-        {"Safari, a finger", ^{ list(@"Safari"); }, "com.apple.Safari"},
+        {"Settings, a finger", ^{ list(@"com.apple.systempreferences"); }, "com.apple.systempreferences"},
+        {"Safari, a finger", ^{ list(@"com.apple.Safari"); }, "com.apple.Safari"},
     };
     enum {Steps = sizeof step / sizeof step[0]};
     static PaceSum total[Steps];
@@ -341,6 +372,204 @@ static CGRect largestWindow(NSString *owner)
         }
     puts("\nwithout the first round:");
     for (unsigned i = 0; i < Steps; ++i) pace_total(step[i].name, total[i], rounds[i]);
+    return 0;
+}
+
+// The Apps window. The first opening is the one that matters here, so it is never added to the others.
+- (int)measureApps
+{
+    static PaceList list;
+    static Shares before, after;
+    PaceSum total[2] = {{0}};
+    bool byProgram = false;
+    enum {Span = 2500000};
+    unsigned good[2] = {0};
+    NSMutableSet *ours = nil;                                       // the windows that came with the last opening
+    const NSSize glass = NSScreen.screens.firstObject.frame.size;
+    const double scale = NSScreen.screens.firstObject.backingScaleFactor;
+    // Somebody opens it with a finger, and a finger raises the clocks: a short tap on the empty middle of the menu bar comes first. It is closed
+    // without one, because a tap beside the window closes it by itself.
+    dispatch_block_t tap = ^{
+        if (!finger("tap %u %u %u\n", (unsigned)(glass.width * 0.62 * scale), (unsigned)(12 * scale), 40, 0, 0)) perror("the finger");
+        usleep(60000);
+    };
+    sleep(2);
+    for (unsigned i = 0; i < self.apps; ++i)
+        for (unsigned way = 0; way < 2; ++way) {
+            char what[40];
+            snprintf(what, sizeof what, "%s %s %u", byProgram ? "Apps.app" : "Apps window", way ? "closes" : "opens", i + 1);
+            NSSet *const windows = windowNumbers();
+            shares_read(&before);
+            if (!way) tap();
+            collect(&list);
+            list.lost = 0;
+            const uint64_t start = now();
+            if (!byProgram || way) dock(CFSTR("com.apple.launchpad.toggle"));       // what its picture in the Dock and the F4 key do
+            else [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@"/System/Applications/Apps.app"]];
+            usleep(Span);
+            collect(&list);
+            shares_read(&after);
+            const PaceSum s = pace_sum(&list, start, start + Span);
+            sayWhen(start);
+            pace_print(what, s);
+            pace_print("  its first 0.6 s", pace_sum(&list, start, start + 600000));     // later it is quiet, and gaps of 100 ms are no fault
+            pace_gaps(&list, start, start + 600000, 13000);
+            pace_gaps(&list, start, start + Span, 13000);
+            (void)pace_pauses(&list, start, start + Span);
+            shares_tell(&before, &after);
+            (void)gpu_times("    graphics calls: ", start * 1000, (start + Span) * 1000, 300);
+            if (list.lost) printf("%-22s %llu pictures were not read in time: does not count\n", "", list.lost);
+            fflush(stdout);
+            if (!way) ours = [windowNumbers() mutableCopy], [ours minusSet:windows];
+            else if ([windowNumbers() intersectsSet:ours]) puts("    it did not close: a tap beside it"), tap(), usleep(1500000);
+            if (!way && !newWindows(windows)) {
+                puts("    no window came");
+                if (byProgram) return 1;
+#ifdef PACE_REHEARSAL
+                return 1;
+#endif
+                byProgram = true, --i;                                              // once more, by the program in /System/Applications
+                break;
+            }
+            if (i && !list.lost) pace_add(&total[way], s), ++good[way];
+            fflush(stdout);
+            usleep(700000);
+        }
+    tap();                                                          // what of the pictures above the tap itself makes
+    collect(&list);
+    const uint64_t alone = now();
+    until(alone + 1000000);
+    collect(&list);
+    pace_print("the tap alone", pace_sum(&list, alone, alone + 1000000));
+    pace_total("opening, without the first", total[0], good[0]), pace_total("closing, without the first", total[1], good[1]);
+    return 0;
+}
+
+#ifdef PACE_REHEARSAL                       // the finger of the kernel (BaldurTouch.cpp, baldur_touch_test) on this program's own window and nowhere else
+- (void)rehearse:(NSSize)by for:(unsigned)ms
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        const NSRect at = self.window.frame;
+        const uint64_t from = now();
+        [NSTimer scheduledTimerWithTimeInterval:0.008 repeats:YES block:^(NSTimer *timer) {
+            const uint64_t t = (now() - from) / 1000, u = t < 100 ? 0 : (t - 100) % 1400, part = u < 700 ? u : 1400 - u;
+            const double w = by.width * part / 700, h = by.height * part / 700;
+            if (t >= ms) [timer invalidate], [self.window setFrame:at display:YES];
+            else if (self.byTitle) [self.window setFrameOrigin:NSMakePoint(NSMinX(at) + w, NSMinY(at) - h)];
+            else [self.window setFrame:NSMakeRect(NSMinX(at), NSMinY(at) - h, NSWidth(at) + w, NSHeight(at) + h) display:YES];
+        }];
+    });
+}
+#endif
+
+// A finger that takes a window's corner, or its title bar, and moves it to and fro. The kernel's finger rests 0.1 s and takes 0.7 s each way, so after
+// four ways, 5.7 s, the window has its first size again.
+- (int)measureResize
+{
+    static PaceList list;
+    static Shares before, after;
+    PaceSum total = {0};
+    NSString *const program = self.whose < 2 ? @"com.apple.Safari" : nil;
+    const double scale = NSScreen.screens.firstObject.backingScaleFactor;
+    sleep(2);
+    if (program) [[NSRunningApplication runningApplicationsWithBundleIdentifier:program].firstObject activateWithOptions:0];
+    sleep(1);
+    CGWindowID window = 0;
+    const CGRect found = largestWindow(program, &window);
+    if (program && (fabs(found.size.width - 1240) > 20 || fabs(found.size.height - 780) > 20)) puts("NOT THE SIZE THE LAB ASKED FOR: another window, or it was not placed");
+    if (found.size.width < 700 || found.size.height < 500) return printf("no window that is large enough: %.0fx%.0f points\n", found.size.width, found.size.height), 1;
+    const NSSize by = self.byTitle ? NSMakeSize(200, 50) : NSMakeSize(-fmin(360, found.size.width - 640), -fmin(220, found.size.height - 440));
+    // Where to take it, in points from the corner; from the upper left one, as a share of the width and in points, for the title bar: above and
+    // between a toolbar's buttons. What moves the window is right; a place that does nothing costs two seconds.
+    static const double corners[][2] = {{-1, -1}, {-3, -3}, {1, 1}, {-6, -6}, {-10, -10}}, titles[][2] = {{0.25, 8}, {0.75, 8}, {0.24, 26}, {0.25, 12}};
+    const unsigned places = self.byTitle ? sizeof titles / sizeof titles[0] : sizeof corners / sizeof corners[0];
+    CGRect (^take)(unsigned, unsigned) = ^CGRect(unsigned place, unsigned ms) {
+        const CGRect at = frameOf(window);
+        const double x = self.byTitle ? CGRectGetMinX(at) + at.size.width * titles[place][0] : CGRectGetMaxX(at) + corners[place][0],
+                     y = self.byTitle ? CGRectGetMinY(at) + titles[place][1] : CGRectGetMaxY(at) + corners[place][1];
+        unsigned (^glass)(double) = ^unsigned(double points) { return (unsigned)(fmax(points, 0) * scale); };
+        if (!finger("drag %u %u %u %u %u\n", glass(x), glass(y), glass(x + by.width), glass(y + by.height), ms)) perror("the finger");
+#ifdef PACE_REHEARSAL
+        [self rehearse:by for:ms];
+#endif
+        return at;
+    };
+    bool (^changed)(CGRect, CGRect) = ^bool(CGRect a, CGRect b) {
+        if (CGRectIsEmpty(b)) return false;                         // it is gone
+        const bool size = fabs(a.size.width - b.size.width) > 20 && fabs(a.size.height - b.size.height) > 20, place = fabs(a.origin.x - b.origin.x) > 20;
+        return self.byTitle ? place && !size : size;
+    };
+    // Finding the place is the first resize of all: what it shows is told as well, for no later one is as cold.
+    unsigned place = 0;
+    for (; place < places; ++place) {
+        collect(&list);
+        list.lost = 0;
+        const CGRect at = take(place, 1500);
+        const uint64_t begun = now();
+        until(begun + 600000);
+        const CGRect middle = frameOf(window);
+        until(begun + 2100000);
+        if (!changed(at, middle)) continue;
+        collect(&list);
+        printf("window %.0fx%.0f points, by up to %.0fx%.0f, held at place %u; refresh %.1f ms\n", found.size.width, found.size.height, by.width, by.height, place + 1, 1000.0 / fmax(NSScreen.screens.firstObject.maximumFramesPerSecond, 1));
+        sayWhen(begun);
+        pace_print("the first time", pace_sum(&list, begun + 100000, begun + 1500000));
+        pace_gaps(&list, begun + 100000, begun + 1500000, 13000);
+        (void)pace_pauses(&list, begun + 100000, begun + 1500000);
+        if (list.lost) printf("%-22s %llu pictures were not read in time: does not count\n", "", list.lost);
+        break;
+    }
+    if (place == places) return puts(self.byTitle ? "no place on the title bar moves this window" : "no place at the corner changes this window's size"), 1;
+    enum {Way = 700000, Span = 4000000};
+    PaceSum starts = {0}, ways[2] = {{0}};
+    unsigned good = 0;
+    for (unsigned i = 0; i <= self.resize; ++i) {                   // the first round is told apart: it may still compile
+        char what[40];
+        snprintf(what, sizeof what, "%s %u", self.byTitle ? "moved" : "resized", i);
+        shares_read(&before);
+        collect(&list);
+        list.lost = 0;
+        const CGRect at = take(place, 5700);
+        const uint64_t begun = now(), start = begun + 100000 + Way, end = start + Span;     // from the first time the window is at its smallest
+        until(start + 30000);
+        const unsigned sizes = self.sizes;
+        const CGRect one = frameOf(window);                         // there
+        until(start + Way + 30000);
+        const CGRect back = frameOf(window);                        // and as large as it was
+        until(start + 4 * Way + 30000);
+        const CGRect two = frameOf(window);                         // and there again, two ways to and fro later
+        until(end);
+        const unsigned made = self.sizes - sizes;
+        until(end + 1300000);                                       // the finger is up and the window at rest
+        collect(&list);
+        shares_read(&after);
+        const PaceSum s = pace_sum(&list, start, end), first = pace_sum(&list, begun + 100000, start);
+        sayWhen(start);
+        pace_print(what, s);
+        pace_print("  its first way", first);                       // after a rest of 1.2 s, the first time 0.7 s: with whatever the clocks need to rise
+        pace_gaps(&list, begun + 100000, start, 13000);
+        (void)pace_pauses(&list, begun + 100000, start);
+        if (!program && !self.byTitle) printf("    %.1f sizes a second by the program\n", made / 3.97);
+        pace_gaps(&list, start, end, 13000);
+        (void)pace_pauses(&list, start, end);
+        shares_tell(&before, &after);
+        (void)gpu_times("    graphics calls: ", start * 1000, end * 1000, 300);
+        if (list.lost) printf("%-22s %llu pictures were not read in time\n", "", list.lost);
+        const bool followed = changed(at, one) && changed(one, back) && changed(at, two);
+        if (!followed) puts("    the window did not follow");
+        if (!followed || list.lost) puts("    not counted");
+        else if (i) {
+            ++good, pace_add(&total, s), pace_add(&starts, first);
+            for (uint64_t way = 0; start + way * Way < end; ++way) pace_add(&ways[way & 1], pace_sum(&list, start + way * Way, MIN(start + (way + 1) * Way, end)));
+        }
+        fflush(stdout);
+        usleep(700000);
+    }
+    if (!good) return puts("no round counts"), 1;
+    pace_total(self.byTitle ? "moved by a finger" : "resized by a finger", total, good);
+    printf("%.1f pictures a second over the whole time, pauses and all\n", total.pictures * 1e6 / ((double)Span * good));
+    if (!self.byTitle) pace_total("  growing", ways[0], good), pace_total("  shrinking", ways[1], good);
+    pace_total("  its first way", starts, good);
     return 0;
 }
 
@@ -442,19 +671,22 @@ static CGRect largestWindow(NSString *owner)
 }
 @end
 
-// AppKit refuses a program that has changed its user, so another one is started in place of this, with the device open.
-static int asUser(uid_t uid, unsigned rounds, unsigned full, unsigned drag, unsigned all)
+// AppKit refuses a program that has changed its user, so another one is started in place of this, with the device open and the same words.
+static int asUser(uid_t uid, int argc, char **argv)
 {
     const struct passwd *found = uid ? getpwuid(uid) : NULL;
-    char name[256], home[PATH_MAX], self[PATH_MAX], device[16], times[16], fulls[16], drags[16], alls[16], wides[16], plains[16];
+    char name[256], home[PATH_MAX], self[PATH_MAX], device[16];
+    char **words = calloc((size_t)argc + 3, sizeof *words);
     uint32_t size = sizeof self;
-    if (found) {
+    if (found && words) {
         const gid_t group = found->pw_gid;
         strlcpy(name, found->pw_name, sizeof name), strlcpy(home, found->pw_dir, sizeof home);
-        snprintf(device, sizeof device, "%d", gPace), snprintf(times, sizeof times, "%u", rounds), snprintf(fulls, sizeof fulls, "%u", full), snprintf(drags, sizeof drags, "%u", drag), snprintf(alls, sizeof alls, "%u", all), snprintf(wides, sizeof wides, "%u", gWide), snprintf(plains, sizeof plains, "%u", gPlain);
+        snprintf(device, sizeof device, "%d", gPace);
+        words[0] = self, words[1] = "--device", words[2] = device;
+        for (int i = 1; i < argc; ++i) words[i + 2] = argv[i];
         if (!_NSGetExecutablePath(self, &size) && !setenv("HOME", home, 1) && !setenv("USER", name, 1) && !initgroups(name, (int)group) && !setgid(group) &&
             !setuid(uid) && !chdir("/"))
-            execl(self, self, "--device", device, "--rounds", times, "--full", fulls, "--drag", drags, "--all", alls, "--wide", wides, "--plain", plains, NULL);
+            execv(self, words);
     }
     perror("cannot become the user");
     return 2;
@@ -463,7 +695,7 @@ static int asUser(uid_t uid, unsigned rounds, unsigned full, unsigned drag, unsi
 int main(int argc, char **argv)
 {
     @autoreleasepool {
-        unsigned rounds = 10, seconds = 0, full = 0, drag = 0, all = 0;
+        unsigned rounds = 10, seconds = 0, full = 0, drag = 0, all = 0, apps = 0, resize = 0, whose = 1, move = 0;
         uid_t uid = 501;
         for (int i = 1; i + 1 < argc; i += 2) {
             const unsigned value = (unsigned)strtoul(argv[i + 1], NULL, 10);
@@ -471,25 +703,29 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--full")) full = value > 50 ? 50 : value;
             else if (!strcmp(argv[i], "--drag")) drag = value > 20 ? 20 : value;
             else if (!strcmp(argv[i], "--all")) all = value > 20 ? 20 : value;
+            else if (!strcmp(argv[i], "--apps")) apps = value > 20 ? 20 : value;
+            else if (!strcmp(argv[i], "--resize")) resize = value > 20 ? 20 : value;
+            else if (!strcmp(argv[i], "--whose")) whose = value < 1 || value > 4 ? 1 : value;
+            else if (!strcmp(argv[i], "--move")) move = value;
             else if (!strcmp(argv[i], "--watch")) seconds = value > 3600 ? 3600 : value;
             else if (!strcmp(argv[i], "--user")) uid = value;
             else if (!strcmp(argv[i], "--wide")) gWide = value > 2 ? 2 : value;
             else if (!strcmp(argv[i], "--plain")) gPlain = value > 2 ? 2 : value;
             else if (!strcmp(argv[i], "--device")) gPace = (int)value;           // open already: from asUser
-            else return fprintf(stderr, "usage: baldur-smooth [--rounds N | --full N | --drag N [--wide 1|2] [--plain 1|2] | --all N] [--user UID] | --watch SECONDS\n"), 2;
+            else return fprintf(stderr, "usage: baldur-smooth [--rounds N | --full N | --drag N [--wide 1|2] [--plain 1|2] | --all N | --apps N | --resize N [--whose 1|2|3|4] [--move 1]] [--user UID] | --watch SECONDS\n"), 2;
         }
         const bool opened = gPace >= 0;
         if (!opened) gPace = open("/dev/baldurpace", O_RDWR);
         if (gPace < 0) return perror("/dev/baldurpace (needs root, and baldur-pace=1 on the boot line)"), 2;
         if (seconds) return watch(seconds);
-        if (!opened) return asUser(uid, rounds, full, drag, all);
+        if (!opened) return asUser(uid, argc, argv);
         Smooth *smooth = [Smooth new];
-        smooth.rounds = rounds, smooth.full = full, smooth.drag = drag, smooth.all = all;
+        smooth.rounds = rounds, smooth.full = full, smooth.drag = drag, smooth.all = all, smooth.apps = apps, smooth.resize = resize, smooth.whose = whose, smooth.byTitle = move != 0;
         NSApplication *app = NSApplication.sharedApplication;
 #ifdef PACE_REHEARSAL
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
 #else
-        app.activationPolicy = NSApplicationActivationPolicyRegular;
+        app.activationPolicy = apps ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;     // the Apps window: over the desktop as it is
 #endif
         app.delegate = smooth;
         [app run];

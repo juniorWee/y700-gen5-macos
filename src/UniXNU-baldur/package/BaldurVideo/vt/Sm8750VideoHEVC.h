@@ -538,4 +538,11 @@ inline uint32_t normalize(const uint8_t *p, uint32_t n, uint8_t *out, uint32_t c
   }
   return at;
 }
+// HandleCraAsBlaFlag (H.265 8.1.3): the CRA of access unit [p, p + n) as BLA_W_LP in out, its normalised copy without parameter sets.
+inline void craAsBla(const uint8_t *p, uint32_t n, uint8_t *out) {
+  for (uint32_t in = 0; in < n;) {
+    if ((p[in + 4] >> 1 & 63) == 21) out[in + 4] = uint8_t((p[in + 4] & 0x81) | 16 << 1);
+    in += 4 + (uint32_t(p[in]) << 24 | uint32_t(p[in + 1]) << 16 | uint32_t(p[in + 2]) << 8 | p[in + 3]);
+  }
+}
 } }

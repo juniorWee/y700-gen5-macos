@@ -21,7 +21,9 @@ struct Mode {
 enum : uint8_t {kNoLink = 1, kNoTmds = 2, kNoRange = 4, kNoWidth = 8, kNoWorking = 16};
 
 constexpr unsigned kModes = 24, kEdidBytes = 512;
-constexpr uint32_t kMixerWidth = 2560, kFrameBytes = 0x2000000, kMostClock = 1350000;   // one layer mixer; one frame buffer; 675 MHz, 2 pixels each
+// One layer mixer gives one pixel for each tick of the MDP clock. That is 532 MHz here, and a tenth stays free, as in Linux (dpu_encoder_get_topology).
+constexpr uint32_t kMdpKhz = 532000, kMixerKhz = kMdpKhz / 10 * 9;
+constexpr uint32_t kMixerWidth = 2560, kFrameBytes = 0x2000000, kMostClock = 2 * kMdpKhz;   // one layer mixer; one frame buffer; what two mixers can draw
 
 struct ModeList {
     Mode mode[kModes];
@@ -298,7 +300,8 @@ inline bool readEdid(const uint8_t *e, unsigned bytes, ModeList &list)
 
 // ---- which one -----------------------------------------------------------------------------------------------------------------------
 
-inline bool twoMixers(const Mode &m) {return m.w > kMixerWidth;}
+// A narrow picture needs both as well when it is fast: 2560x1440 at 144 Hz is 592 MHz, and one mixer alone lets the interface run dry (a red screen).
+inline bool twoMixers(const Mode &m) {return m.w > kMixerWidth || m.khz > kMixerKhz;}
 // Two pixels a clock: only where one pixel a clock is not enough, or two mixers deliver them, and only when the line divides.
 inline bool wideBus(const Mode &m) {return twoMixers(m) || m.khz > 300000;}
 inline bool halves(const Mode &m) {return !((m.w | m.hsw | (m.hfp + m.hbp)) & 1);}

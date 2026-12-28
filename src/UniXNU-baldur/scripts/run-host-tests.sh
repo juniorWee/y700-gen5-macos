@@ -48,6 +48,7 @@ one BaldurLab/next_start "$cpp -Ipackage/BaldurLab package/BaldurLab/tests/next_
 one BaldurPlatform/power_key "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/power_key.cpp"
 one BaldurPlatform/pon_log "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/pon_log.cpp"
 one BaldurPlatform/charge_heat "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/charge_heat.cpp"
+one BaldurPlatform/typec_look "$cpp -DBALDUR_TYPEC_MODEL -Ipackage/BaldurPlatform package/BaldurPlatform/tests/typec_look.cpp"
 one BaldurPlatform/goodbye "$c -std=gnu11 -Ipackage/BaldurQcom package/BaldurPlatform/tests/goodbye.c package/BaldurQcom/QcomGlink.c"
 for t in load_policy memory_policy bandwidth_counter llcc_slices more_pages; do one BaldurPower/$t "$cpp -Ipackage/BaldurPower package/BaldurPower/tests/$t.cpp"; done
 # baldur-more-memory's ranges and owners: the header that the kernel patch makes
@@ -77,6 +78,9 @@ one BaldurDesktop/rotate_follow "$c -I$desk/rotate $desk/tests/rotate_follow.c -
 one BaldurDesktop/rotated_agent "$c -fobjc-arc -fblocks -I$desk $desk/tests/rotated_agent.m -framework Foundation -framework CoreGraphics -framework IOKit"
 if wanted BaldurDesktop/pace_rehearsal; then
     from=$SECONDS; python3 -I $desk/tests/pace_rehearsal.py >"$out/log" 2>&1; result BaldurDesktop/pace_rehearsal $? $((SECONDS - from))
+fi
+if wanted BaldurDesktop/lab_frames; then
+    from=$SECONDS; sh $desk/tests/lab_frames.sh >"$out/log" 2>&1; result BaldurDesktop/lab_frames $? $((SECONDS - from))
 fi
 skip BaldurDesktop/osk_look "draws pictures to look at, see its first lines"
 

@@ -61,7 +61,7 @@ KEEP = {f"_nw_wifi_{n}" for n in (
     "where power tx_packet tx_packet_ex link_state tx_reasons rx_state ring_state buffer_stats_get buffer_pool_configure "
     "buffer_pool_trim irq_mode irq_pending wait_ms poll set_platform control_transport_set control_attach control_detach "
     "control_receive control_writable control_stats_get awdl_set_events awdl_configure awdl_tx awdl_status_get awdl_set_chanseq "
-    "awdl_sleep_quiesce awdl_tx_action awdl_set_service_tlvs").split()} | {"_nw_awdl_diag_rxcfg"}
+    "awdl_sleep_quiesce awdl_tx_action awdl_set_service_tlvs awdl_presence").split()} | {"_nw_awdl_diag_rxcfg"}
 
 
 def digest(path: Path) -> str:
@@ -132,9 +132,9 @@ def patch_module_sources(module: Path, patches: Path, copies: Path) -> tuple[dic
         targets = re.findall(r"^\+\+\+ b/(\S+)", (patches / name).read_text(), re.M)
         need(targets, f"{name}: no target files")
         for target in targets:
-            need(re.fullmatch(r"src/[\w-]+\.c", target) and (module / target).is_file(), f"{name}: {target} is not one of the module's sources")
+            need(re.fullmatch(r"(shim/)?src/[\w-]+\.c", target) and (module / target).is_file(), f"{name}: {target} is not one of the module's sources")
             if target not in replaced:
-                (fresh / target).parent.mkdir(exist_ok=True)
+                (fresh / target).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(module / target, fresh / target)
                 replaced[target] = copies / target
         result = subprocess.run(["git", "apply", "-p1", str(patches / name)], cwd=fresh, text=True, stdout=subprocess.PIPE,

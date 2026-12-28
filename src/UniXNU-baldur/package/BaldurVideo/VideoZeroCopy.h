@@ -232,6 +232,16 @@ inline DirectAttributes directAttributes(uint32_t width, uint32_t height, uint32
   return a;
 }
 
+// What the picture's surface has to hold for the core to write into it: the decoder's own linear picture (native::Layout::bytes,
+// CodecGeometry::raw) and, before it, up to one page for the planes' header. CoreVideo gives some sizes less when nobody asks (854x480
+// and 640x480 in 8 bits: the last page is not whole), and then a processor copies every picture of the film.
+inline uint64_t surfaceBytes(uint32_t width, uint32_t height, uint32_t codedWidth, uint32_t codedHeight, uint32_t depth)
+{
+  const uint64_t w = codedWidth > width ? codedWidth : width, h = codedHeight > height ? codedHeight : height;
+  const uint64_t stride = depth == 10 ? (w * 2u + 255u) & ~255ull : (w + 127u) & ~127ull, rows = (h + 31u) & ~31ull;
+  return ((stride * rows + stride * (rows / 2u) + 4095u) & ~4095ull) + 4096u;
+}
+
 struct DirectPlan {
   uint64_t offset = 0;
   uint32_t pages = 0;

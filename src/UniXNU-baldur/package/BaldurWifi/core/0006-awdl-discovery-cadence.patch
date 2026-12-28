@@ -1,0 +1,168 @@
+nw_awdl_bridge.c: while AirDrop looks for peers, visits at the transfer cadence
+
+The board driver tells the core (nw_wifi_awdl_presence, a call beyond nw_abi.h, which the build cannot patch) when AirDrop is
+looking for peers: sharingd advertises AirDrop, or wifip2pd registered traffic or an advertiser seen over Bluetooth. Then the gap
+between visits is 96 ms whatever the joined network does (core/0001's balanced gap of a transfer), and the station's channel 6
+throttle and slot skipping step back as during a transfer, while the visits stay as short as the joined network allows (36 ms
+while it is busy), so the peers' announcements are heard and ours are heard by them. Without station traffic nothing changes
+(56 or 192 ms as before), and a transfer keeps its own faster gap (core/0003). Switching AWDL off or quiescing it clears the
+flag. The same call reads two counters for the driver's status line: visits (remain-on-channel ready on a social channel)
+and gone (peers dropped after the timeout, core/0005). The status line is also sent every 30 s with the diagnostic, so that a
+round shows the counters.
+
+--- a/src/nw_awdl_bridge.c
++++ b/src/nw_awdl_bridge.c
+@@ -42,8 +42,12 @@
+  *     changed service TLVs) or pending TX: 56 ms (peers > 0) / 192 ms (peers == 0) so
+  *     AirDrop discovery completes in < 1 s with zero NDP timeout regressions.
+  *   - Interactive STA (sta_active: ping / SSH / web, settled AWDL idle):
+- *     960 ms (~1 brief <=36 ms probe per 1048 ms superframe; >93% home airtime, 5x margin
+- *     inside the 5000 ms peer expiry window) with 2.4 GHz ch 6 throttled to <= 1 / 4 s.
++ *     960 ms (~1 brief <=36 ms probe per 1048 ms superframe; >93% home airtime; peers stay
++ *     in the table 30 s, nw_awdl_proto.c) with 2.4 GHz ch 6 throttled to <= 1 / 4 s.
++ *   - AirDrop looking for peers (the board driver's nw_wifi_awdl_presence): 96 ms whatever
++ *     the station does, as during a transfer, so that the peers' announcements are heard
++ *     and ours are heard by them; the visits stay as short as the station allows (36 ms
++ *     while it is busy); without station traffic the gaps below apply as before.
+  *   - high_throughput STA (AirPlay / streaming): 1000 ms idle (>95% home airtime) and 96 ms
+  *     balanced gap during active AWDL transfer.
+  *   - bulk_throughput STA (downloads / iperf3 >= 500 frames/250 ms): 8000 ms idle (>99.1% home
+@@ -68,6 +72,8 @@
+ static uint32_t awdl_xfer_gap_ms(void) { return g_awdl_xfer >= 2u ? 32u : g_awdl_xfer ? 48u : NW_AWDL_STA_STREAM_XFER_GAP_MS; }
+ static uint32_t awdl_xfer_dwell_ms(void) { return g_awdl_xfer >= 2u ? 64u : g_awdl_xfer ? 48u : 0u; }
+ static uint32_t awdl_tx_inflight_cap(void) { return g_awdl_xfer >= 2u ? 8u : g_awdl_xfer ? 6u : NW_AWDL_TX_INFLIGHT_CAP; }
++/* nw_wifi_awdl_presence: AirDrop is looking for peers (sharingd advertises, or wifip2pd registered traffic or an advertiser). */
++static bool g_awdl_discovery;
+ #define NW_AWDL_TX_INFLIGHT_STALE_US  80000ULL
+ 
+ struct nw_awdl_rx_dedup {
+@@ -606,7 +612,7 @@
+ static uint32_t awdl_offchan_roc_gap_ms(const struct nw_sta_coex_state *coex,
+                                         uint32_t target_freq_mhz, bool escalated,
+                                         uint8_t peer_count, bool has_pending_tx,
+-                                        bool session, bool discovery_boost) {
++                                        bool session, bool discovery, bool discovery_boost) {
+   if (!coex || !coex->connected || coex->home_freq_mhz == 0u ||
+       target_freq_mhz == 0u || target_freq_mhz == coex->home_freq_mhz)
+     return 0u;
+@@ -615,19 +621,20 @@
+      * connection is active (do not let background action frames or discovery
+      * collapse TCP cwnd). */
+     if (session) return awdl_xfer_gap_ms();
++    if (discovery) return NW_AWDL_STA_STREAM_XFER_GAP_MS;
+     return discovery_boost ? NW_AWDL_STA_STREAM_ROC_GAP_MS
+                            : NW_AWDL_STA_BULK_ROC_GAP_MS;
+   }
+   if (coex->high_throughput) {
+     /* Keep 1000 ms without a peer connection (>95% home airtime for
+      * streaming) and >= 96 ms balanced home gap during one. */
+-    return session ? awdl_xfer_gap_ms()
+-                   : NW_AWDL_STA_STREAM_ROC_GAP_MS;
++    if (session) return awdl_xfer_gap_ms();
++    return discovery ? NW_AWDL_STA_STREAM_XFER_GAP_MS : NW_AWDL_STA_STREAM_ROC_GAP_MS;
+   }
+   if (coex->sta_active && !discovery_boost && !session) {
+     /* Do not let background action frames or peer escalation drop interactive
+      * STA (ping/SSH/DNS/web) down to 32/56 ms off-channel gaps. */
+-    return NW_AWDL_STA_QUIET_ROC_GAP_MS;
++    return discovery ? NW_AWDL_STA_STREAM_XFER_GAP_MS : NW_AWDL_STA_QUIET_ROC_GAP_MS;
+   }
+   if (escalated)
+     return NW_AWDL_STA_ESCALATED_GAP_MS;
+@@ -1459,6 +1466,7 @@
+   int ch6_active = 0;
+   bool escalated = false;
+   bool has_tx_data = false;
++  bool discovery = false;
+   uint8_t peer_count = 0u;
+   uint8_t idle_unique_offchans = 0u;
+   bool send_psf = false, send_mif = false;
+@@ -1496,6 +1504,7 @@
+   }
+   (void)nw_awdl_proto_expire_peers(&rt->proto, now_ms);
+   peer_count = rt->proto.peer_count;
++  discovery = g_awdl_discovery;
+   idle_unique_offchans = awdl_idle_unique_offchan_count(rt->proto.idle_chanseq, active_home_freq);
+   escalated = nw_awdl_proto_is_escalated(&rt->proto, now_ms);
+   uint64_t step_slot_us = now_ms * 1000ULL;
+@@ -1604,6 +1613,11 @@
+     rt->proto.stats.resync_max_abs_us = 0u;
+     rt->proto.stats.max_sync_delay_us = 0u;
+   }
++  /* The board driver's state line, with its counters, at least once per diagnostic interval. */
++  if (emit_diag && !state_cb && g_awdl_events.state_changed) {
++    awdl_fill_status_locked(rt, &snap);
++    state_cb = g_awdl_events.state_changed;
++  }
+   lx_shared_spin_unlock(&g_awdl_lock);
+ 
+   if (country_updated) {
+@@ -1783,18 +1797,19 @@
+         bool has_pending_tx = (af_head_freq != 0u || has_tx_data);
+         bool discovery_boost = rt->discovery_boost_until_ms > req_now_ms;
+         bool session = has_tx_data || rt->session_until_ms > req_now_ms;
++        bool busy = session || discovery;   /* the station's protections step back: a transfer, or AirDrop looking for peers */
+         uint32_t min_gap = awdl_offchan_roc_gap_ms(&coex, target_freq, escalated,
+                                                    peer_count, has_pending_tx,
+-                                                   session, discovery_boost);
++                                                   session, discovery, discovery_boost);
+         bool sta_busy = coex.sta_active || coex.high_throughput || coex.bulk_throughput;
+         bool idle_discovery = (peer_count == 0u && !escalated && !has_pending_tx &&
+                                coex.connected && coex.home_freq_mhz != 0u &&
+                                target_freq != coex.home_freq_mhz);
+         bool offchan_sta = coex.connected && coex.home_freq_mhz != 0u && target_freq != coex.home_freq_mhz;
+-        bool sta_protect = offchan_sta && sta_busy && !session && peer_count > 0u;
++        bool sta_protect = offchan_sta && sta_busy && !busy && peer_count > 0u;
+         bool skip_redundant_slot0 = sta_protect && slot_freq == target_freq && cur_slot == 0u &&
+                                     idle_ch2 == nw_awdl_freq_to_chan(target_freq);
+-        bool ch6_throttled_now = offchan_sta && !session && !discovery_boost &&
++        bool ch6_throttled_now = offchan_sta && !busy && !discovery_boost &&
+                                  sta_busy &&
+                                  (peer_count > 0u || coex.home_freq_mhz >= 4900u) &&
+                                  rt->last_ch6_roc_ms != 0u && req_now_ms >= rt->last_ch6_roc_ms &&
+@@ -1819,7 +1834,7 @@
+           if (idle_discovery && !sta_busy &&
+               req_dwell < NW_AWDL_IDLE_DISCOVERY_DWELL) {
+             req_dwell = NW_AWDL_IDLE_DISCOVERY_DWELL;
+-          } else if (offchan_sta && !session && sta_busy) {
++          } else if (offchan_sta && !session && sta_busy) {   /* also while looking for peers: a short visit, often */
+             if (isolated_slot && slot_rem_ms < req_dwell) req_dwell = slot_rem_ms;
+             if (req_dwell > NW_AWDL_MIN_ROC_DWELL) req_dwell = NW_AWDL_MIN_ROC_DWELL;
+           } else if (isolated_slot) {
+@@ -2102,6 +2117,7 @@
+   g_awdl_cfg.oper_mode = oper_mode & 0xffu;
+   g_awdl_cfg.dirty = true;
+   if (enable) g_awdl_cfg.sleep_quiesced = false;
++  if (!enable) g_awdl_discovery = false;   /* the board driver tells it again when AWDL comes back */
+   if (mac_override) {
+     memcpy(g_awdl_cfg.mac, mac_override, 6);
+     g_awdl_cfg.have_mac = true;
+@@ -2194,6 +2210,20 @@
+   lx_shared_spin_unlock(&g_awdl_lock);
+ }
+ 
++/* For the board driver, beyond nw_abi.h (it declares this itself). discovery 1 or 0: AirDrop is or is not looking for
++ * peers (-1 leaves it as it is); the flag is cleared when AWDL is switched off or quiesced, and the board driver tells it
++ * again when AWDL comes back. visits: channel visits so far (remain-on-channel ready on a social channel); gone: peers
++ * dropped from the table after NW_AWDL_PEER_KEEP_MS without a frame. Any thread. */
++void nw_wifi_awdl_presence(int discovery, uint32_t *visits, uint32_t *gone) {
++  awdl_lock_ensure();
++  lx_shared_spin_lock(&g_awdl_lock);
++  if (discovery >= 0) g_awdl_discovery = discovery != 0;
++  struct nw_awdl_runtime *rt = g_awdl_rt;
++  if (visits) *visits = rt ? READ_ONCE(rt->roc_ch6) + READ_ONCE(rt->roc_ch44) + READ_ONCE(rt->roc_ch149) : 0u;
++  if (gone) *gone = rt ? rt->proto.stats.peers_expired : 0u;
++  lx_shared_spin_unlock(&g_awdl_lock);
++}
++
+ int nw_wifi_awdl_set_chanseq(const uint16_t *freqs_mhz, size_t count) {
+   if (!freqs_mhz || count == 0 || count > NW_AWDL_CHANSEQ_LEN) return -EINVAL;
+   for (size_t i = 0; i < count; i++) {
+@@ -2220,6 +2250,7 @@
+   g_awdl_cfg.enable = false;
+   g_awdl_cfg.dirty = true;
+   g_awdl_cfg.sleep_quiesced = true;
++  g_awdl_discovery = false;
+   drop_early = g_awdl_cfg.early_tx;
+   g_awdl_cfg.early_tx = NULL;
+   g_awdl_cfg.early_tx_count = 0u;

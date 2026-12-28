@@ -501,13 +501,50 @@ extern "C" void baldur_usb_host_tend(uint32_t ms)
     IOLockUnlock(gPortLock);
 }
 
+// Whether a service belongs to a device on the switched USB 2 lines: its speed property (IOUSBHostFamilyDefinitions.h: "USBSpeed", on the
+// device and on its interfaces; a driver sits on an interface, so the providers are looked at too, a few levels up) says low, full or high. A
+// SuperSpeed device is on the bottom connector's USB 3 pairs instead, whatever the lines do; a USB 2 device behind a USB 3 hub is on the lines,
+// since the hub's USB 2 half is. Without the property the service counts, as everything did before this distinction.
+bool onUsb2Lines(IOService *service)
+{
+    IORegistryEntry *entry = service;
+    entry->retain();
+    bool result = true;
+    for (int level = 0; entry && level < 4; ++level) {
+        OSObject *value = entry->copyProperty("USBSpeed");
+        if (OSNumber *speed = OSDynamicCast(OSNumber, value)) {
+            const unsigned s = speed->unsigned32BitValue();                         // kIOUSBHostConnectionSpeedFull 1, Low 2, High 3, Super 4...
+            result = s >= 1 && s <= 3;
+            OSSafeReleaseNULL(value);
+            break;
+        }
+        OSSafeReleaseNULL(value);
+        IORegistryEntry *parent = entry->copyParentEntry(gIOServicePlane);
+        entry->release();
+        entry = parent;
+    }
+    OSSafeReleaseNULL(entry);
+    return result;
+}
+
 extern "C" void baldur_usb_host_counts(BaldurUsbCounts *out)
 {
     out->interrupts = gInterrupts;
     out->stray = gStray;
     out->served = gServed;
     out->polls = gPolls;
-    out->devices = forEachService("IOUSBHostDevice", [](IOService *) {});
+    unsigned devices = 0, storage = 0, busy = 0;
+    forEachService("IOUSBHostDevice", [&](IOService *device) {devices += onUsb2Lines(device);});
+    forEachService("IOUSBMassStorageDriver", [&](IOService *driver) {storage += onUsb2Lines(driver);});
+    // An interface a driver or a program has (a client in the registry), other than a hub's: a device in use, which a move of the lines or a
+    // look elsewhere would interrupt. A device nothing drives (a monitor's billboard, say) does not count.
+    forEachService("IOUSBHostInterface", [&](IOService *interface) {
+        if (number(interface, "bInterfaceClass") != 9 && interface->getClient() && onUsb2Lines(interface)) ++busy;
+    });
+    out->devices = devices;
+    out->storage = storage;
+    out->busy = busy;
+    out->hid = forEachService("IOUSBHostHIDDevice", [](IOService *) {});
 }
 
 extern "C" void baldur_usb_host_report(char *text, size_t size)

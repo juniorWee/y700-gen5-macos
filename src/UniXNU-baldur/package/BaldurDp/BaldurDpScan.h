@@ -23,7 +23,7 @@ struct Scan {
     Window mdp, smmu, bank;
     Journal<140> found;
     unsigned ctl, dma[2], lm, halves;
-    uint32_t width, underruns, taking, lines;                       // lines: of a whole frame
+    uint32_t width, height, underruns, taking, lines;               // lines: of a whole frame
     uint64_t period;                                                // ns, of a frame
     bool running;
 
@@ -158,13 +158,13 @@ struct Scan {
             if (mdp.get(at + 0x44 + stage * 0x30) != 0xc0c0) w(at + 0x44 + stage * 0x30, 0xc0c0);
     }
 
-    // Everything set, the interface on. Two mixers whenever the picture is wider than one of them.
+    // Everything set, the interface on. Two mixers whenever one is too narrow or too slow for the picture (twoMixers).
     bool start(const Mode &m, uint32_t address, uint32_t stride)
     {
         if (running || !choose(twoMixers(m), false)) return false;
         const uint32_t c = ctlAt(ctl), part = m.w / halves, danger = mdp.get(kVig0 + 0x1000 + 0x78);
         const Timing t = timing(m);
-        width = m.w;
+        width = m.w, height = m.h;
         lines = t.frame / (t.hsync >> 16);
         period = 1000000000000ull / m.millihertz;
         underruns = 0;
@@ -215,18 +215,32 @@ struct Scan {
                halves == 2 ? " and the next, joined" : "", ctl, took ? "taken" : "NOT TAKEN", mdp.get(c + 0x18));
         return took;
     }
-    void show(uint32_t address)                                     // from the next refresh on
+    // From the next refresh on: the picture at address, its rows stride bytes apart (0: as before). With baldur-dp-direct the address is one the
+    // SMMU translates (BaldurDpDirect.h) and the stride the surface's own; the copy path's frames have the mode's width times four.
+    void show(uint32_t address, uint32_t stride = 0)
     {
         if (!running) return;
         uint32_t bits = 1u << 17;
         for (unsigned i = 0; i < halves; ++i) {
-            mdp.put(dmaAt(dma[i]) + 0x104c, address + i * (width / halves) * 4);
+            const uint32_t rec = dmaAt(dma[i]) + 0x1000;
+            if (stride && mdp.get(rec + 0x5c) != stride) mdp.put(rec + 0x5c, stride);
+            mdp.put(rec + 0x4c, address + i * (width / halves) * 4);
             bits |= 1u << kDmaFlush[dma[i]];
         }
         taking = bits;
         mdp.put(ctlAt(ctl) + 0x18, bits);
     }
     bool shown() const {return !running || !(mdp.get(ctlAt(ctl) + 0x18) & taking);}
+    // The address pipe i reads now: it names the new one only after the flush is through and the frame has begun (mzakamin-hub/UniXNU-iceland and
+    // package/BaldurGopDisplay/PanelScan.cpp: the pipe's +0x64; a fact of the chip under Linux).
+    uint32_t reading(unsigned i) const {return running ? mdp.get(dmaAt(dma[i]) + 0x1064) : 0;}
+    // The pipe's two error words (UniXNU-iceland reads them for its direct route; what each bit means is not known here): for the log.
+    uint32_t errors(unsigned i, uint32_t *second) const
+    {
+        if (!running) return *second = 0;
+        *second = mdp.get(dmaAt(dma[i]) + 0x10d0);
+        return mdp.get(dmaAt(dma[i]) + 0x10cc);
+    }
 
     // How far the frame under way is, ns: from the last refresh and to the next one. The line counter, as PanelScan.cpp has it for the panel.
     bool place(uint64_t *since, uint64_t *left) const

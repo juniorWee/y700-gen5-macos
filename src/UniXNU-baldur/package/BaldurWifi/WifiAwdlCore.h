@@ -476,6 +476,8 @@ struct sheng_awdl_ioctl_state {
   uint32_t active_service_count;    /* active local service TLVs from IOCTL 120 */
   uint32_t active_advertiser_count; /* active peer advertisers from IOCTL 229 */
   uint32_t userspace_service_count; /* count from IOCTL 395 */
+  uint32_t airdrop_advertised;      /* a stored 0x02 record names airdrop: sharingd's advertiser is on (sheng_awdl_push_service_tlvs) */
+  uint32_t discovery_on;            /* what ops->set_discovery was last told */
   uint32_t mi_bitmap;
   uint64_t p2p_options_flags;
   uint32_t sleep_acks;
@@ -513,6 +515,10 @@ struct sheng_awdl_ops {
   int (*set_service_tlvs)(void *ctx, const uint8_t *tlvs, size_t len);
   /* APPLE80211_IOC_POST_PRESENCE_DONE: wifip2pd has posted this peer (see struct sheng_awdl_nodes). */
   void (*presence_done)(void *ctx, const uint8_t mac[6]);
+  /* AirDrop is (1) or is no longer (0) looking for peers, while awdl0 is wanted: sharingd advertises AirDrop (a stored 0x02
+   * record names it), or wifip2pd registered traffic (IOCTL 164) or an advertiser seen over Bluetooth (229). Told on a change
+   * only, after configure. NULL: nobody listens. */
+  void (*set_discovery)(void *ctx, int on);
 };
 
 /* ---- IPv6 neighbours on awdl0 ----
@@ -705,6 +711,7 @@ static inline SHENG_AWDL_NOINLINE void sheng_awdl_clear_traffic_and_services(str
   if (clear_services) {
     st->service_tlvs_len = 0u;
     st->active_service_count = 0u;
+    st->airdrop_advertised = 0u;
     st->service_params_len = 0u;
     st->service_sui = 0u;
     if (ops && ops->set_service_tlvs) (void)ops->set_service_tlvs(ops->ctx, NULL, 0u);
@@ -1006,7 +1013,7 @@ static inline SHENG_AWDL_NOINLINE void sheng_awdl_push_service_tlvs(
   /* Pass 1: SSTH bitmap of the queued records, and the last ip6.arpa PTR. */
   uint8_t ssth[32];
   memset(ssth, 0, sizeof(ssth));
-  int queued = 0;
+  int queued = 0, airdrop = 0;
   size_t arpa_off = (size_t)-1;
   for (size_t cur = 0u; cur + 3u <= st->service_tlvs_len;) {
     const size_t rl = 3u + ((size_t)st->service_tlvs[cur + 1u] | ((size_t)st->service_tlvs[cur + 2u] << 8));
@@ -1018,9 +1025,12 @@ static inline SHENG_AWDL_NOINLINE void sheng_awdl_push_service_tlvs(
       const uint8_t h = sheng_awdl_svc_crc8(st->svc_name, name_len);
       ssth[h >> 3] = (uint8_t)(ssth[h >> 3] | (1u << (h & 7u)));
       queued = 1;
+      /* sharingd's AirDrop advertiser: the service type's labels (not an instance name that mentions AirDrop) */
+      if (sheng_awdl_contains_ci((const char *)st->svc_name, name_len, "\x08_airdrop\x04_tcp")) airdrop = 1;
     }
     cur += rl;
   }
+  st->airdrop_advertised = (uint32_t)airdrop;
 
   /* 0x06: 06 | len | flags 00 | 00 00 | SUI | byte map u32 | the non-zero SSTH bytes. Without queued records
    * the bitmap is IOCTL 119's. */
@@ -1097,6 +1107,7 @@ static inline SHENG_AWDL_NOINLINE void sheng_awdl_service_tlvs_apply(struct shen
   if (is_delete && data_len == 0u) {
     st->service_tlvs_len = 0u;
     st->active_service_count = 0u;
+    st->airdrop_advertised = 0u;
     return;
   }
   size_t off = 0u;
@@ -1174,6 +1185,21 @@ static inline SHENG_AWDL_NOINLINE void sheng_awdl_refresh_country(struct sheng_a
   }
 }
 
+/* AirDrop is looking for peers: sharingd advertises AirDrop, or wifip2pd registered an advertiser (229) or traffic (164);
+ * only while awdl0 is wanted. The driver then visits the AWDL channels at the transfer cadence, so that the peers'
+ * announcements are heard and ours are heard by them (nw_wifi_awdl_presence). */
+static inline int sheng_awdl_want_discovery(const struct sheng_awdl_ioctl_state *st, int want) {
+  return want && (st->airdrop_advertised || st->active_advertiser_count > 0u || st->peer_traffic_active > 0u);
+}
+
+static inline SHENG_AWDL_NOINLINE void sheng_awdl_sync_discovery(struct sheng_awdl_ioctl_state *st,
+                                             const struct sheng_awdl_ops *ops, int want) {
+  const uint32_t on = sheng_awdl_want_discovery(st, want) ? 1u : 0u;
+  if (on == st->discovery_on) return;
+  st->discovery_on = on;
+  if (ops->set_discovery) ops->set_discovery(ops->ctx, (int)on);
+}
+
 /* Immediate synchronous sleep quiesce (< 1 ms): tears down AWDL schedule/ROC,
  * clears traffic/service/advertiser state, drops link, and posts
  * kEvPowerChanged + APPLE80211_M_DRIVER_AVAILABLE. */
@@ -1189,6 +1215,7 @@ static inline SHENG_AWDL_NOINLINE void sheng_awdl_handle_sleep(struct sheng_awdl
   st->sync_requested = 0u;
   st->oper_mode = SHENG_AWDL_OPER_MODE_AUTO;
   sheng_awdl_clear_traffic_and_services(st, ops, 1, 0);
+  sheng_awdl_sync_discovery(st, ops, 0);
   st->sleep_acks++;
   if (ops->sleep_quiesce) ops->sleep_quiesce(ops->ctx);
   if (ops->wake_worker) ops->wake_worker(ops->ctx);
@@ -1222,6 +1249,7 @@ static inline SHENG_AWDL_NOINLINE void sheng_awdl_sync_hardware(struct sheng_awd
                                             const struct sheng_awdl_ops *ops) {
   int want = sheng_awdl_want_active(st);
   if ((uint8_t)want == st->sync_enabled) {
+    sheng_awdl_sync_discovery(st, ops, want);
     if (want && ops->wake_worker) ops->wake_worker(ops->ctx);
     return;
   }
@@ -1234,6 +1262,7 @@ static inline SHENG_AWDL_NOINLINE void sheng_awdl_sync_hardware(struct sheng_awd
   if (want && (st->service_tlvs_len > 0u || st->service_params_len >= 12u)) {
     sheng_awdl_push_service_tlvs(st, ops);
   }
+  sheng_awdl_sync_discovery(st, ops, want);   /* after the push, which classifies the records (airdrop_advertised) */
   if (ops->wake_worker) ops->wake_worker(ops->ctx);
   if (ops->set_link) ops->set_link(ops->ctx, want);
   if (ops->post_event) {

@@ -69,6 +69,7 @@ enum RequestType {
 };
 enum { kScanTypeCached = 3 };                                   // a scan request that wants the results already held
 enum EventCode {kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssociateDone = 9, kEvScanDone = 10,
+                kEvScanListNew = 15,                            // APPLE80211_M_SCAN_CACHE_UPDATED
                 kEvDriverAvailable = 55};
 enum JoinResult {kJoinPending = 0, kJoinOk = 1, kJoinFailed = 2, kJoinTimeout = 9, kJoinBadKey = 21};
 
@@ -162,6 +163,8 @@ bool gNewJoinLayout, gJoinWaits;
 int gJoinResult = kJoinPending;
 uint32_t gConnection, gPowerSaveMode;
 unsigned gScanCursor, gScanning, gResultsLogged;
+uint64_t gScanSinceMs;                                          // the start of a scan on the air whose networks macOS has not read yet; 0: none
+uint64_t gScanHeard;                                            // the scan (its gScanSinceMs) of which macOS has read a network heard since its start
 sheng_wifi_air gAir;                                            // when each channel was last scanned (WifiScanPolicy.h)
 thread_call_t gCachedScan;
 
@@ -216,7 +219,7 @@ void postEvent(uint32_t code, const void *payload = nullptr, size_t length = 0)
     message.dv[1].data_length = static_cast<uint32_t>(length);
     message.dv[1].data_ptr = const_cast<void *>(payload);
     const int error = baldur_kev_post(&message);
-    if (code != kEvScanDone || error) NLOG("event %u -> %d", code, error);
+    if ((code != kEvScanDone && code != kEvScanListNew) || error) NLOG("event %u -> %d", code, error);
 }
 
 void postDriverAvailable(bool available)
@@ -324,11 +327,33 @@ int waitForDisconnect()
 // ---- what the core reports (worker thread; these must not block) ----
 void onScanDone()
 {
+    gScanCursor = 0;
     __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE);
+    postEvent(kEvScanDone);
+}
+void cachedScanDone(thread_call_param_t, thread_call_param_t)   // an answer from memory: a scan of the radio may be under way beside it
+{
     gScanCursor = 0;
     postEvent(kEvScanDone);
 }
-void cachedScanDone(thread_call_param_t, thread_call_param_t) { onScanDone(); }
+
+// airportd has read the whole list. If a scan on the air added to it, CoreWiFi's clients are told, once for each scan: locationd waits for this
+// event and otherwise asks for scans of its own. A scan that heard nothing says nothing, and a list answered from memory (gCachedScan) is no
+// scan. After Ath12kWifi 73de387 and UniXNU-sheng pull request 328, which report it as a scan ends.
+void scanListRead()
+{
+    uint64_t since = __atomic_load_n(&gScanSinceMs, __ATOMIC_ACQUIRE);
+    if (!since || __atomic_load_n(&gScanning, __ATOMIC_ACQUIRE)) return;     // read while a scan runs: its end counts
+    // Only the scan looked at is taken: a newer one that began meanwhile keeps its own mark.
+    if (!__atomic_compare_exchange_n(&gScanSinceMs, &since, 0ull, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_load_n(&gScanHeard, __ATOMIC_ACQUIRE) != since) return;
+    static unsigned logged;
+    if (logged < 3) {
+        ++logged;
+        NLOG("macOS is told that a scan renewed the list of networks");
+    }
+    postEvent(kEvScanListNew);
+}
 
 void onJoinDone(int result)
 {
@@ -873,7 +898,6 @@ int startScan(const Request &rq, uint8_t *scratch, size_t scratchBytes)
     else if (!gLinkUpMs) gLinkUpMs = now;
     const sheng_wifi_link link = status.state == NW_STA_UP ? ShengWifiLinkUp : status.state >= NW_STA_AUTH ? ShengWifiLinkJoining : ShengWifiLinkNone;
     if (gCachedScan && !sheng_wifi_scan_on_air(&gAir, link, now - gLinkUpMs, held > 0, mhz, frequencies, now)) {
-        __atomic_store_n(&gScanning, 1u, __ATOMIC_RELEASE);
         gScanCursor = 0;
         uint64_t deadline;
         clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
@@ -884,11 +908,14 @@ int startScan(const Request &rq, uint8_t *scratch, size_t scratchBytes)
     gScanCursor = 0;
     if (nameLength > 32) nameLength = 0;
     if (const int result = nw_wifi_scan_frequencies(nameLength ? name : nullptr, nameLength, frequencies ? mhz : nullptr, frequencies)) {
-        __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE);
+        if (!merged) __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE);     // the scan under way goes on
         NLOG("the radio refused a scan: %d", result);
         return ENETDOWN;
     }
-    if (!merged) sheng_wifi_air_mark(&gAir, mhz, frequencies, now);
+    if (!merged) {
+        sheng_wifi_air_mark(&gAir, mhz, frequencies, now);
+        __atomic_store_n(&gScanSinceMs, now, __ATOMIC_RELEASE);
+    }
     baldur_wifi_wake();
     return 0;
 }
@@ -1121,19 +1148,25 @@ int getRequest(Request &rq, Answer &out)
     }
     case kScanResult: {                                         // the next network; EIO after the last. One not heard for a minute is left out
         nw_bss_info network = {};
+        uint64_t now;                                           // before the age is taken, so that a network heard before the scan never counts
         do {
+            now = bootMs();
             if (!networkHeld(static_cast<int>(gScanCursor), network)) {
                 gScanCursor = 0;
+                scanListRead();
                 return EIO;
             }
             ++gScanCursor;
         } while (sheng_wifi_held_stale(network.age_ms));
+        const uint64_t since = __atomic_load_n(&gScanSinceMs, __ATOMIC_ACQUIRE);
         fillResult(out.network, network, rq.length);
         if (gResultsLogged < 12) {
             ++gResultsLogged;
             NLOG("network %u handed to macOS: %u MHz, %d dBm", gScanCursor, network.freq_mhz, network.signal_dbm);
         }
-        return copyOut(rq, &out.network, sizeof out.network);
+        const int result = copyOut(rq, &out.network, sizeof out.network);
+        if (!result && since && now >= since && network.age_ms <= now - since) __atomic_store_n(&gScanHeard, since, __ATOMIC_RELEASE);
+        return result;
     }
     case kCurrentNetwork: {
         if (status.state < NW_STA_ASSOC) return ENOENT;

@@ -6,7 +6,15 @@
 //   baldur-usb=1        look only: clocks, supplies, SMMU, data line switch; nothing is written except the PMIC's read command
 //   baldur-usb=2        host, USB 2 (480 Mbit/s and slower)
 //   baldur-usb=3        host, and USB 3 on the bottom connector
-//   baldur-usb-port=N   where the USB 2 lines go: 0 bottom, 1 side, 2 to both in turn until a device answers (default: 1 at level 2, 0 at 3)
+//   baldur-usb-port=N   where the USB 2 lines go: 0 bottom, 1 side, 2 to the newest plug (default: 1 at level 2, 0 at 3). With 2 the lines
+//                       follow what the power firmware reports about the connectors (BaldurUsbPorts.h, Connector; BaldurUsbPlugs.h, the
+//                       reports): a plug at the other connector gets them for 3 s and keeps them when a device answers; a recognised
+//                       DisplayPort monitor's hub never takes them from a plug at the other connector, and is left for a look at a
+//                       connector nobody reports on now and then (0.8 s, 3 s after the lines came, then at growing intervals up to 10 s)
+//                       unless something macOS drives hangs on it; a storage device is never left. The reports come from the DisplayPort
+//                       driver (the bottom connector, with baldur-dp=1 or 2) and from the battery driver's UCSI reader (both, with
+//                       baldur-typec=1); a connector no source reports on is looked at in turn with the other every 2 s until a device
+//                       answers, as the first versions did.
 //   baldur-usb-rails=0  no supply votes
 //
 // 5 V for a device comes from the tablet's Type-C firmware or from a powered hub, never from here: this driver knows no charger and no VBUS
@@ -22,6 +30,7 @@
 #include "BaldurUsbBoard.h"
 #include "BaldurUsbCore.h"
 #include "BaldurUsbHost.h"
+#include "BaldurUsbPlugs.h"
 #include "BaldurUsbPorts.h"
 #include "BaldurUsbRails.h"
 #include "BaldurUsbSmmu.h"
@@ -35,6 +44,7 @@ extern bool baldur_more_memory_given(unsigned index, uint64_t *base, uint64_t *e
 namespace {
 
 uint32_t gStarted, gLevel, gPort, gVotes = 1;
+PlugBoard gPlugs;                                 // what the other drivers report about the connectors (baldur_usb_plug, below)
 Controller gController;
 Stream gStream;
 SwitchPin gSwitch;
@@ -124,7 +134,7 @@ bool start()
     gHostUp = true;
     baldur_usb_host_tend(0);
     usb_log("host is up: %u root ports (USB 3: %#x), %s connector%s", gPorts.count, gPorts.usb3, connectorName(gConnector.now()),
-            gConnector.automatic() ? ", looking at both" : "");
+            gConnector.automatic() ? ", following the plugs" : "");
     usb_flush();
     return true;
 }
@@ -179,14 +189,15 @@ bool mayLog()                       // the log is small and everything here can 
     return ++gLines <= most;
 }
 
-void portNews(uint32_t (&seen)[RootPorts::kMost], bool *usb2, bool *usb3)
+void portNews(uint32_t (&seen)[RootPorts::kMost], Connector::Look *look)
 {
     static const char *const links[] = {"U0", "U1", "U2", "U3", "disabled", "waiting", "inactive", "polling", "recovery", "hot reset",
                                         "compliance", "test", "?", "?", "?", "resume"};
-    *usb2 = *usb3 = false;
+    look->usb2 = look->usb3 = look->enabled = false;
     for (unsigned i = 0; i < gPorts.count; ++i) {
         const uint32_t status = gPorts.status(gController.registers(), i);
-        if (connected(status)) *(gPorts.isUsb3(i) ? usb3 : usb2) = true;
+        if (connected(status)) *(gPorts.isUsb3(i) ? &look->usb3 : &look->usb2) = true;
+        if (connected(status) && (status & 2) && !gPorts.isUsb3(i)) look->enabled = true;
         if (!((status ^ seen[i]) & kPortNews)) continue;
         seen[i] = status;
         if (!mayLog()) continue;
@@ -196,10 +207,39 @@ void portNews(uint32_t (&seen)[RootPorts::kMost], bool *usb2, bool *usb3)
     }
 }
 
+// Every move of the lines with its reason, and the two things that happen without one. Looking around is only worth a line when something
+// hangs on the connector left behind.
+void logMove(const Connector &c, bool moved, bool usb2)
+{
+    const char *to = connectorName(c.now()), *from = connectorName(c.from()), *here = connectorName(c.now());
+    if (c.why() == Connector::Stayed || (c.why() == Connector::Looking && !usb2) || !mayLog()) return;
+    if (!moved) {
+        if (c.why() == Connector::Held) usb_log("a plug at the %s connector waits: a storage device is on the %s one", connectorName(c.now() ^ 1u), here);
+        else if (c.why() == Connector::NothingAnswered) usb_log("nothing answered in %u s on the %s connector, and nothing asks for the lines", static_cast<unsigned>(Connector::kAnswer / 1000), here);
+        return;
+    }
+    switch (c.why()) {
+    case Connector::Looking: usb_log("nothing answers on the %s connector, the %s one is next", from, to); break;
+    case Connector::Usb3: usb_log("lines to the %s connector: a USB 3 device", to); break;
+    case Connector::PlugThere: usb_log("lines to the %s connector: a plug there", to); break;
+    case Connector::MonitorThere: usb_log("lines to the %s connector: a monitor there, for its hub", to); break;
+    case Connector::NothingAnswered:
+        usb_log("back to the %s connector: nothing answered in %u s", to, static_cast<unsigned>(Connector::kAnswer / 1000));
+        break;
+    case Connector::PlugGone: usb_log("lines to the %s connector: the plug at the %s went", to, from); break;
+    case Connector::Monitor: usb_log("back to the %s connector: the plug at the %s is a monitor", to, from); break;
+    case Connector::Peek: usb_log("lines to the %s connector: a look there, nobody reports on it", to); break;
+    case Connector::NothingThere: usb_log("back to the %s connector: nothing at the %s one", to, from); break;
+    case Connector::EmptyHere: usb_log("lines to the %s connector: the %s one is reported empty", to, from); break;
+    default: break;
+    }
+    usb_flush();
+}
+
 void watch()
 {
     constexpr uint32_t tick = 50;                                                                   // ms
-    constexpr uint64_t devicesEvery = 500, reportEvery = 2000, countersEvery = 60000;
+    constexpr uint64_t devicesEvery = 250, reportEvery = 2000, countersEvery = 60000;
     uint32_t seen[RootPorts::kMost] = {}, stateSeen = 0;
     char report[256] = "", reported[256] = "";
     BaldurUsbCounts counts = {};
@@ -207,17 +247,19 @@ void watch()
     while (!__atomic_load_n(&gRest, __ATOMIC_ACQUIRE)) {
         baldur_usb_host_tend(tick);
         const uint64_t now = milliseconds();
-        bool usb2 = false, usb3 = false;
-        portNews(seen, &usb2, &usb3);
+        Connector::Look look = {};
+        portNews(seen, &look);
         if (now >= countAt) {
             baldur_usb_host_counts(&counts);
             countAt = now + devicesEvery;
         }
-        const unsigned before = gConnector.now(), wanted = gConnector.next(now, usb2, usb3, counts.devices != 0);
-        if (wanted != before) {
-            gSwitch.select(wanted);
-            if (usb2 && mayLog()) usb_log("nothing answers on the %s connector, the %s one is next", connectorName(before), connectorName(wanted));
-        }
+        look.answered = counts.devices != 0;
+        look.storage = counts.storage != 0;
+        look.busy = counts.busy != 0;
+        gPlugs.merge(&look, now, mayLog);
+        const unsigned before = gConnector.now(), wanted = gConnector.next(now, look);
+        if (wanted != before) gSwitch.select(wanted);
+        logMove(gConnector, wanted != before, look.usb2);
         if (now >= reportAt) {
             reportAt = now + reportEvery;
             baldur_usb_host_report(report, sizeof report);
@@ -271,7 +313,10 @@ void work(void *, wait_result_t)
             next("the repeater's reset line");
             gPmic.releaseRepeater();
             gPmic.look("before the host");
-            gConnector.begin(gPort, milliseconds());
+            Connector::Look plugged = {};
+            const uint64_t now = milliseconds();
+            gPlugs.merge(&plugged, now, nullptr);        // what the sources said before the host was up, unlogged
+            gConnector.begin(gPort, now, plugged);
             uint32_t sleep = 0;     // only then: without it macOS never sleeps
             if (PE_parse_boot_argn("baldur-sleep", &sleep, sizeof sleep) && sleep >= 2 && !registerSleepWakeInterest(sleepMessage, nullptr))
                 usb_log("not told about sleep");
@@ -296,6 +341,15 @@ void work(void *, wait_result_t)
 
 // For package/BaldurIdle (BaldurSleep.cpp): this driver takes its host down before macOS sleeps.
 extern "C" _Bool baldur_usb_sleeps(void) {return true;}
+
+// A plug at a connector, as a source sees it: connector 0 the bottom one, 1 the side one; source 0 the DisplayPort driver (the power firmware's
+// alternate mode notices, which only come for the bottom connector), 1 the battery driver's UCSI reader (both connectors, baldur-typec=1);
+// present < 0: the source withdraws what it said (its channel went, or it gave up). Called on their threads at any time, also before this
+// driver runs; only noted here (BaldurUsbPlugs.h), the driver's thread acts on it (watch()).
+extern "C" void baldur_usb_plug(unsigned connector, unsigned source, int present, int monitor)
+{
+    gPlugs.report(connector, source, present, monitor, milliseconds());
+}
 
 extern "C" void baldur_usb_start(void)
 {

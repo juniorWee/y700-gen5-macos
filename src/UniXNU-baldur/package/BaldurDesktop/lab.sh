@@ -377,10 +377,10 @@ animations() {
     report drag-wide-plain-boost.txt 100 "sysctl debug.baldur_cpu_boost=1; $smooth --drag 2 --wide 1 --plain 1; sysctl debug.baldur_cpu_boost=0"
     # Where WindowServer's time goes while the Safari-sized window moves: its processor share, and a sample of its threads (round 76 found
     # the plug-in's commit at 0.27 ms and the kernel's cache maintenance at 33 MB/s, neither the 6 ms before the swap).
-    report drag-wide-sample.txt.gz 70 "{ $smooth --drag 1 --wide 1 & sleep 1; top -l 3 -s 1 -stats pid,command,cpu,th -n 6 | tail -8; sample WindowServer 3 1 -mayDie -file /dev/stdout 2>&1; wait; } | gzip -1"
+    report drag-wide-sample.txt.gz 70 "{ $smooth --drag 1 --wide 1 & sleep 1; top -l 3 -s 1 -stats pid,command,cpu,th -n 6 | tail -8; sample WindowServer 3 1 -mayDie -file /dev/stdout 2>&1; wait; } 2>&1 | gzip -1"
     # The same for the opaque window and for the small one: what in WindowServer's own work grows with the window (round 79).
-    report drag-plain-sample.txt.gz 70 "{ $smooth --drag 1 --wide 1 --plain 2 & sleep 1; top -l 3 -s 1 -stats pid,command,cpu,th -n 6 | tail -8; sample WindowServer 3 1 -mayDie -file /dev/stdout 2>&1; wait; } | gzip -1"
-    report drag-small-sample.txt.gz 70 "{ $smooth --drag 1 & sleep 1; top -l 3 -s 1 -stats pid,command,cpu,th -n 6 | tail -8; sample WindowServer 3 1 -mayDie -file /dev/stdout 2>&1; wait; } | gzip -1"
+    report drag-plain-sample.txt.gz 70 "{ $smooth --drag 1 --wide 1 --plain 2 & sleep 1; top -l 3 -s 1 -stats pid,command,cpu,th -n 6 | tail -8; sample WindowServer 3 1 -mayDie -file /dev/stdout 2>&1; wait; } 2>&1 | gzip -1"
+    report drag-small-sample.txt.gz 70 "{ $smooth --drag 1 & sleep 1; top -l 3 -s 1 -stats pid,command,cpu,th -n 6 | tail -8; sample WindowServer 3 1 -mayDie -file /dev/stdout 2>&1; wait; } 2>&1 | gzip -1"
     # The kernel's own message buffer holds 1 MiB (13 minutes of macOS): saved here, with the boot and the monitor's attach still in it.
     report dmesg.txt.gz 20 "dmesg | gzip -1"
     # WindowServer's Metal plug-in counts the processor time of each of its commits (nmv2-commit-time, patch 0042 of the series).
@@ -467,6 +467,299 @@ glass_pass() {
         grep -a 'nmv2-fbfetch-drain\|nmv2-force-sysmem\|nmv2-pass-emit\|nmv2-rb-drain\|nmv2-commit' | tail -40 | cut -c1-400"
     report dmesg.txt.gz 20 "dmesg | gzip -1"
     for app in "System Settings" TextEdit Safari; do pkill -x "$app"; done
+}
+
+# baldur-lab=891: one change against how it is, in one start (docs/performance.md, "What the two rounds say"): the clocks' lower floors, debug.baldur_cpu_floors=1, which
+# the word baldur-cpu-floors=1 would set. Two starts of the same words differ by an eighth in a resize, so the two take turns inside one: eight minutes of a Safari
+# window resized, 0 1 1 0 0 1 1 0, so that what the heat of the minute before does falls on both alike. Every minute begins when a Load line of the kernel has been
+# seen (one every 60.1 s): the next one, pair-N-load.txt, has the level of each cluster, how long the fast one stood at its heat limit, and the tablet's power, for one setting
+# but for its first second or two. Then drags and openings of the Apps window, 0 1 1 0: what helps one and hurts another is no change to make. frame_drops has made
+# all this ready. A report that says NOT SET, NOT PLACED, NOT MEASURED,
+# LATE, NO LOAD LINE or "not tried", or has no "page:" lines, does not count, nor does the one it is paired with.
+# baldur-lab=2250: the same for half an hour: four blocks of seven minutes without a rest, first the setting the image was started with (none or baldur-cpu-floors=1),
+# then the other one twice, then the first again: an image with the word and one without it are each other's mirror. With the battery at 45 C, or no word of it, everything ends.
+frame_pairs() {
+    look() { dmesg | grep -a 'BALDUR Load: ' | tail -1; }
+    kernel_seconds() { echo $(($(date +%s) - $(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\),.*/\1/'))); }
+    too_warm() {    # says why when nothing more is to be asked for: the battery at 45 C, or no word of it for two and a half minutes (it comes every 30 to 40 s)
+        dmesg | sed -n 's/^\[ *\([0-9]*\)\.[0-9]*\].*iceland-gpu\] live L.* b=\([0-9][0-9]*\)\..*/\1 \2/p' | tail -1 >"$d/battery"
+        read -r then warm <"$d/battery" || { echo "nothing is known of the battery"; return 0; }
+        [ $(($(kernel_seconds) - then)) -le 150 ] || { echo "the battery's last word is of second $then"; return 0; }
+        [ "$warm" -ge 45 ] && echo "the battery has $warm C"
+    }
+    stopped() {     # before what
+        why=$(too_warm) || return 1
+        report pair-stopped.txt 5 "echo 'STOPPED before $1: $why'"
+    }
+    load_line() {   # name: the kernel's next Load line, kept in a report of its own; other lines of the log can run into it
+        : >"$d/load"
+        line=$(look)
+        if [ -n "$line" ] && [ "$line" != "$was" ]; then     # nobody saw it come: the next minute must not begin somewhere behind it
+            was=$line
+            printf 'LATE, it came while something was still measured: %s\n' "$line" >"$d/load"
+        fi
+        end=$(($(date +%s) + patience))
+        while line=$(look); { [ -z "$line" ] || [ "$line" = "$was" ]; } && [ "$(date +%s)" -lt "$end" ]; do sleep 1; done
+        if [ -z "$line" ] || [ "$line" = "$was" ]; then
+            echo "NO LOAD LINE in $patience s: what was measured before this has none of its own" >>"$d/load"
+            patience=8
+        else
+            was=$line
+            patience=75
+            printf '%s\n' "$line" >>"$d/load"
+            case $line in "["*"]: BALDUR Load: "*) ;; *) echo "MIXED: the time before that line may be another's" >>"$d/load" ;; esac
+        fi
+        echo "seen at $(kernel_seconds) s of the kernel's clock" >>"$d/load"
+        report "$1" 5 "sed 's/^\(\[[^]]*\]\):.*\(BALDUR Load: \)/\1: \2/; s/^[^[L].*\(BALDUR Load: \)/no time: \1/' $d/load | cut -c1-420"
+    }
+    floors() {
+        sysctl debug.baldur_cpu_floors="$1" >/dev/null 2>&1
+        is_set="sysctl debug.baldur_cpu_floors; [ \"\$(sysctl -n debug.baldur_cpu_floors)\" = $1 ] || echo 'NOT SET: $1 was asked for'"
+    }
+    first=$(sysctl -n debug.baldur_cpu_floors 2>/dev/null)
+    turns="0 1 1 0 0 1 1 0"        # each setting comes twice after itself and twice after the other
+    openings="0 1 1 0"
+    if [ "$restart" -eq 2250 ]; then
+        asked=$(echo "$line_words" | sed -n 's/.*baldur-cpu-floors=\([0-9]\).*/\1/p' | head -1)
+        report pair-start.txt 5 "echo 'started with floors $first, the boot line asks for ${asked:-0}'; [ '$first' = '${asked:-0}' ] || echo 'NOT SET: this start does not count'"
+        [ "$first" = 1 ] && other=0 || { first=0; other=1; }
+        block() { echo "$1 $1 $1 $1 $1 $1 $1"; }
+        turns="$(block "$first") $(block "$other") $(block "$other") $(block "$first")"
+        openings="$first $other $other $first $first $other $other $first"
+    fi
+    patience=75
+    was=$(look)
+    load_line pair-0-load.txt
+    minute=0
+    for floor in $turns; do
+        stopped "minute $((minute + 1))" && { openings=; break; }
+        minute=$((minute + 1))
+        floors "$floor"
+        step "pair-$minute-floors-$floor.txt" 56 "date; $is_set; $screens --place com.apple.Safari 60 50 1240 780 || echo 'NOT PLACED'
+            $smooth --resize 5 || echo 'NOT MEASURED'; sleep 1; $said"
+        [ $((minute % 7)) -eq 0 ] && [ "$restart" -eq 2250 ] && gpu_clock "pairs-to-$minute" 15         # in the time that is waited anyway
+        load_line "pair-$minute-load.txt"
+    done
+    [ -n "$openings" ] && stopped 'the drags' && openings=
+    turn=0
+    for floor in ${openings:+0 1 1 0}; do        # another size first: the page hears of it and stays for the drag
+        turn=$((turn + 1))
+        floors "$floor"
+        step "pair-drag-$turn-floors-$floor.txt" 45 "$is_set; $screens --place com.apple.Safari 60 50 1200 780; sleep 1
+            $screens --place com.apple.Safari 60 50 1240 780 || echo 'NOT PLACED'; $smooth --resize 2 --move 1 || echo 'NOT MEASURED'"
+    done
+    step dmesg.txt.gz 20 'dmesg | gzip -1'
+    stay() {        # so that the page does not go while the openings are measured
+        limited 5 /bin/sh -c "$screens --place com.apple.Safari 60 50 $1 780" >/dev/null 2>&1 ||
+            report "pair-stay-$1.txt" 5 "echo 'NOT PLACED: the page may go while the openings are measured'"
+        left=$(date +%s)
+    }
+    stay 1200
+    turn=0
+    for floor in $openings; do
+        turn=$((turn + 1))
+        floors "$floor"
+        step "pair-apps-$turn-floors-$floor.txt" 25 "$is_set; $smooth --apps 1 || echo 'NOT MEASURED'"
+        [ "$turn" -eq 4 ] && [ "$restart" -eq 2250 ] && stay 1240
+    done
+    floors "${first:-0}"
+    gpu_clock pairs 30
+}
+
+# baldur-lab=890: the owner's two reports of 28 December (docs/performance.md, "A window that is resized, and the first Apps window"): the Apps window, whose
+# first opening drops pictures, and a Safari window that is made larger and smaller. First the Apps window, because only its first opening after the start is
+# a cold one; then again with the program that draws it started anew, so that what is cold in that program is told from what is cold elsewhere. Then
+# Safari with a page of its own, that page empty, and three windows of baldur-smooth: what is WebKit's, the page's, the program's and macOS's own part.
+frame_drops() {
+    desktop_there && console_user || return
+    [ -c /dev/baldurpace ] || { report apps-first.txt 5 'echo no /dev/baldurpace: the image needs baldur-pace=1'; return; }
+    as_user="launchctl asuser $uid sudo -H -u $user"
+    smooth="launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid"
+    screens="$as_user /private/var/ngpu/bin/baldur-screens"
+    caffeinate -d -i -t "$((restart + 10))" 3<&- &
+    d=/Users/Shared/baldur-frames
+    rm -rf "$d"
+    mkdir -p "$d"
+    chmod 777 "$d"
+    cpu=$(sysctl -n debug.baldur_cpu_load 2>/dev/null); mem=$(sysctl -n debug.baldur_mem 2>/dev/null); boost=$(sysctl -n debug.baldur_cpu_boost 2>/dev/null)
+    clocks() {      # processor policy, memory mode, boost: as in animations; nothing: as they were
+        [ -n "$cpu" ] && sysctl debug.baldur_cpu_load="${1:-$cpu}"
+        [ -n "$mem" ] && sysctl debug.baldur_mem="${2:-$mem}"
+        [ -n "$boost" ] && sysctl debug.baldur_cpu_boost="${3:-$boost}"
+    } >/dev/null 2>&1
+    gpu_clock() {   # name, how many: the governor's lines of every 30 s: the clock and the load then, and the average since the line before
+        report "gpu-clock-$1.txt" 10 "date; sysctl debug.baldur_cpu_load debug.baldur_mem debug.baldur_cpu_boost; dmesg | grep -a 'iceland-gpu\] live L\|GpuRecover: \|GpuHang: ' |
+            sed 's/^\(\[[^]]*\]\):.*\(\[iceland-gpu\] live L\)/\1 \2/' | tail -${2:-5} | cut -c1-300"
+    }
+    plug_in() {     # name, for how long back: commits and shaders of every program that draws
+        report "$1" 45 "log show --last $2 --info --style compact --predicate 'subsystem == \"org.unixnu.nativemetal\"' |
+            grep -a 'nmv2-commit-time\|nmv2-shaders\|nmv2-air-cache' | tail -400 | cut -c1-330"
+    }
+
+    step apps-first.txt 40 "date; sysctl debug.baldur_cpu_floors; $smooth --apps 3 | tee $d/apps.txt"
+    gpu_clock apps-first
+    sleep 9         # the plug-in's count of shaders comes ten seconds after the last compile
+    plug_in apps-plug-in.txt 3m
+    hosts=; others=
+    for pid in $(sed -n 's/^    came: .* (pid \([0-9]*\)).*/\1/p' "$d/apps.txt" | sort -u); do
+        name=$(ps -p "$pid" -o comm= 2>/dev/null)
+        case ${name##*/} in
+        Dock|Spotlight|Launchpad|Apps) hosts="$hosts ${name##*/}" ;;        # launchd starts these again by itself
+        *) others="$others $(printf %s "${name##*/}" | tr -d "'")" ;;
+        esac
+    done
+    if [ -n "$hosts" ]; then
+        anew() { for name in $hosts; do pkill -x "$name"; done; sleep 10; }
+        anew
+        step apps-anew.txt 35 "echo 'started anew:$hosts'; $smooth --apps 2"
+        gpu_clock apps-anew
+        anew
+        clocks 0 3 1
+        step apps-anew-clocks.txt 35 "echo 'started anew:$hosts, the highest clocks'; $smooth --apps 2"
+        clocks
+        anew
+        step apps-anew-samples.txt.gz 45 "{ for p in $hosts WindowServer iconservicesagent; do (sleep 1; sample \$p 4 1 -mayDie -file $d/s-\$p.txt >/dev/null 2>&1) & done
+            $smooth --apps 1; wait; cat $d/s-*.txt; rm -f $d/s-*.txt; } 2>&1 | gzip -1"
+    else
+        report apps-anew.txt 5 "echo 'the Apps window belongs to: ${others:-nobody}; nothing was started anew'"
+    fi
+
+    cat >"$d/page.html" <<'PAGE'
+<!doctype html><meta charset=utf-8><title>Y700</title>
+<style>
+body { margin: 0; font: 16px/1.5 -apple-system, sans-serif; color: #222; background: #f6f6f8 }
+header { position: sticky; top: 0; padding: 12px 24px; background: #fffc; -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); border-bottom: 1px solid #ddd; z-index: 1 }
+header span { margin-right: 20px }
+main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(170px, 1fr); gap: 24px; padding: 24px }
+article { columns: 2 240px }
+section { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; padding: 0 24px 24px }
+section div { background: #fff; border-radius: 12px; box-shadow: 0 2px 8px #0002; overflow: hidden }
+section p { margin: 8px 12px }
+img { width: 100%; display: block; aspect-ratio: 8/5; object-fit: cover }
+</style>
+<body>
+<script>
+const full = true;
+const tell = t => { new Image().src = 'http://127.0.0.1:8099/t?' + encodeURIComponent((full ? 'page: ' : 'empty page: ') + t) };
+if (full) {
+  const line = 'The quick brown fox jumps over the lazy dog, and nobody minds. 天地玄黄，宇宙洪荒。日月盈昃，辰宿列张。 ';
+  const pictures = [...Array(12).keys()].map(i => {
+    const c = document.createElement('canvas'), x = c.getContext('2d');
+    c.width = 640, c.height = 400;
+    const g = x.createLinearGradient(0, 0, 640, 400);
+    g.addColorStop(0, `hsl(${i * 30} 70% 60%)`), g.addColorStop(1, `hsl(${i * 30 + 80} 70% 40%)`);
+    x.fillStyle = g, x.fillRect(0, 0, 640, 400), x.fillStyle = '#fff6';
+    for (let k = 0; k < 40; ++k) x.beginPath(), x.arc((k * 97 + i * 31) % 640, (k * 61) % 400, 8 + k % 30, 0, 7), x.fill();
+    return c.toDataURL('image/jpeg', 0.8);
+  });
+  const some = (n, f) => [...Array(n).keys()].map(f).join('');
+  const cards = (from, n) => some(n, i => `<div><img src="${pictures[(from + i) % 12]}"><p><b>Card ${from + i + 1}</b></p><p>${line}</p></div>`);
+  document.body.insertAdjacentHTML('afterbegin', `<header>${some(8, i => `<span>Menu ${i + 1}</span>`)}</header>
+    <section>${cards(0, 8)}</section>
+    <main><article>${some(24, i => `<p>${line.repeat(2 + i % 4)}</p>`)}</article><aside>${some(20, i => `<p><b>${i + 1}</b> ${line}</p>`)}</aside></main>
+    <section>${cards(8, 64)}</section>`);
+  scrollTo(0, 90);      // something for the header to blur
+}
+// The page's own view of it: how many new sizes a second it is told, from the first to the last of a movement. Whether it also drew each is not known here.
+// The layout for a size is done before; what one costs is measured once, at rest.
+let n = 0, first = 0, last = 0, most = 0, timer, idle;
+const leave = () => { clearTimeout(idle); idle = setTimeout(() => location.replace('about:blank'), 150000) };      // no missing file in Safari's next start
+const done = () => {
+  if (n < 3) tell(`only ${n} new sizes, now ${innerWidth}x${innerHeight}`);
+  else tell(`${n} sizes in ${Math.round(last - first)} ms, ${(1000 * (n - 1) / (last - first)).toFixed(1)} a second, longest gap ${Math.round(most)} ms, now ${innerWidth}x${innerHeight}`);
+  n = 0; leave();
+};
+addEventListener('resize', () => {
+  const t = performance.now();
+  if (n++) most = Math.max(most, t - last); else first = t, most = 0;
+  last = t;
+  clearTimeout(timer), timer = setTimeout(done, 500);
+});
+setTimeout(() => {
+  let k = -1, from = 0;
+  const f = t => {
+    if (++k === 0) from = t;
+    if (t - from < 1000) return requestAnimationFrame(f);
+    const wide = innerWidth, began = performance.now();
+    for (let i = 1; i <= 40; ++i) document.body.style.width = `${wide - 7 * i}px`, void document.body.offsetHeight;
+    const took = (performance.now() - began) / 40;
+    document.body.style.width = '';
+    tell(`at rest it may draw ${(1000 * k / (t - from)).toFixed(1)} times a second, one layout takes ${took.toFixed(2)} ms`);
+  };
+  requestAnimationFrame(f);
+}, 3000);
+leave();
+</script>
+PAGE
+    sed 's/^const full = true;/const full = false;/' "$d/page.html" >"$d/empty.html"
+    chmod 644 "$d/page.html" "$d/empty.html"
+    : >"$d/told.txt"
+    : >"$d/listening"
+    while [ -e "$d/listening" ]; do printf 'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n' | nc -l 127.0.0.1 8099 >>"$d/told.txt" || sleep 1; done 3<&- &
+    said="sed -n 's/^GET .t.\\([^ ]*\\) .*/    \\1/p' $d/told.txt | sed 's/%20/ /g; s/%2C/,/g; s/%3A/:/g'; : >$d/told.txt"
+    resized() {     # name, rounds, what baldur-smooth is told besides
+        case $3 in
+        *--whose*) step "$1.txt" 60 "date; $smooth --resize $2 $3" ;;
+        *) step "$1.txt" 60 "date; $screens --place com.apple.Safari 60 50 1240 780 || echo 'NOT PLACED'; $smooth --resize $2 $3 || echo 'NOT MEASURED'; sleep 1; $said" ;;
+        esac
+        gpu_clock "$1"
+    }
+    frames_end() {      # seconds after $left in which the page goes by itself
+        while [ $(($(date +%s) - left)) -lt "$1" ]; do sleep 2; done
+        pkill -x Safari
+        rm -f "$d/listening"
+        pkill -f 'nc -l 127.0.0.1 8099'
+        rm -rf "$d"
+    }
+    [ "$restart" -ne 890 ] && sed -i '' 's/150000);/90000);/' "$d/page.html"      # the round's end comes sooner after the last new size; no wait in it is as long
+    $as_user open -a Safari "$d/page.html"
+    sleep 14
+    if [ "$restart" -ne 890 ]; then
+        frame_pairs
+        frames_end 95
+        return
+    fi
+    resized resize-safari 3
+    resized move-safari 2 "--move 1"
+    clocks "$cpu" "$mem" 1
+    resized resize-safari-boost 2
+    clocks 0 3 1
+    resized resize-safari-clocks 2
+    clocks
+    resized resize-safari-again 2
+    # Who does what meanwhile: inside the second round, once the first has said its numbers. The page's process is the one that works most just then.
+    step resize-safari-samples.txt.gz 70 "{ $smooth --resize 1 >$d/s-round.txt & n=0
+        until grep -q '^resized 0' $d/s-round.txt || [ \$n -ge 100 ]; do sleep 0.2; n=\$((n + 1)); done
+        sleep 1.6; web=\$(ps -axo pid=,%cpu=,comm= | grep '/com.apple.WebKit.WebContent' | sort -k 2 -n -r | awk 'NR == 1 {print \$1}')
+        for p in WindowServer Safari \$web; do sample \$p 3 1 -mayDie -file $d/s-\$p.txt >/dev/null & done
+        wait; cat $d/s-*.txt; rm -f $d/s-*.txt; : >$d/told.txt; } 2>&1 | gzip -1"
+    $as_user open -a Safari "$d/empty.html"
+    sleep 7
+    resized resize-safari-empty 2
+    # WebKit draws a page about 60 times a second and no more ("Prefer Page Rendering Updates near 60fps" among Safari's feature flags): on a screen of 165 Hz every
+    # third refresh, 55. Safari is started twice in the same way, with the rule and without it, by the name under which Safari keeps that choice, for that start
+    # only. The page says at rest how often it may draw: about 55 and then more than 100, or the word did not work.
+    for rule in "sixty YES" "every NO"; do
+        pkill -x Safari
+        n=0
+        while pgrep -x Safari >/dev/null && [ "$n" -lt 15 ]; do sleep 1; n=$((n + 1)); done        # one that still runs would not read the word
+        if pgrep -x Safari >/dev/null; then report "resize-safari-${rule% *}.txt" 5 "echo NOT MEASURED: Safari did not end"; continue; fi
+        sleep 2
+        $as_user open -a Safari "$d/page.html" --args -WebKitExperimentalPreferPageRenderingUpdatesNear60FPSEnabled "${rule#* }"
+        sleep 14
+        resized "resize-safari-${rule% *}" 2
+    done
+    left=$(date +%s)
+    resized resize-own 2 "--whose 2"
+    resized resize-text 2 "--whose 3"
+    resized resize-glass 2 "--whose 4"
+    clocks 0 3 1
+    resized resize-text-clocks 2 "--whose 3"
+    clocks
+    plug_in plug-in.txt 14m
+    step apps-late.txt 30 "$smooth --apps 2"
+    step dmesg.txt.gz 20 "dmesg | gzip -1"
+    frames_end 155
 }
 
 # baldur-lab=500: what the kernel's own work costs, for the image with the kernel's checks off (validation_disables=, docs/performance.md, "The kernel's
@@ -714,6 +1007,8 @@ while read -r word value <&3; do
             memory_path 3<&- &
         elif [ "$value" -eq 480 ]; then
             glass_pass 3<&- &
+        elif [ "$value" -eq 890 ] || [ "$value" -eq 891 ] || [ "$value" -eq 2250 ]; then
+            frame_drops 3<&- &
         elif [ "$value" -eq 500 ]; then
             kernel_costs 3<&- &
             bench=$!
@@ -729,7 +1024,7 @@ while read -r word value <&3; do
     collect)
         [ -n "$bench" ] && wait "$bench"        # one report at a time, and nothing beside the benchmark
         began=$(date +%s)
-        [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] || [ "$lab" -eq 900 ] || [ "$lab" -eq 1750 ] || [ "$lab" -eq 1800 ] && continue
+        [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] || [ "$lab" -eq 890 ] || [ "$lab" -eq 891 ] || [ "$lab" -eq 900 ] || [ "$lab" -eq 1750 ] || [ "$lab" -eq 1800 ] || [ "$lab" -eq 2250 ] && continue
         if [ "$lab" -eq 340 ]; then earlier; else collect; fi
         if [ "$lab" -gt 900 ] || [ "$lab" -eq 340 ]; then lock_screen $((lab - value)) "$began"
         elif [ "$lab" -gt 0 ]; then power_key $((lab - value)) "$began"; fi ;;

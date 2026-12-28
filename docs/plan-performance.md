@@ -282,6 +282,14 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
   129's three patches, corrected forms; the USB-plug series) + `dp-mixers/0001` and `0002` + the series; first image
   `images/baldur-m3-dpdirect-lab.img` (600 s, nobody drives, collection at 500 s; words checked). Proof wanted in the log: `the copy itself 0`, `scanned directly:
   300 pictures`, `0 looks with underruns`, no `given up`, no `the SMMU refused`.
+
+  **Status 28 December, 15:58: third version built, not run.** The second image ran as log 166: refused again, by the driver's own verification this
+  time. Bank 77 took every word but bit 12 of the control word (ASIDPNE, 0x1127 written, 0x127 read), which this SMMU does not keep (the USB driver's bank
+  reads 0x27 for its 0x1027 too); the 0x400 in the fault word is the read-only FORMAT bit. The third version requires back only the bits the hardware keeps
+  (M, TRE, AFE, CFRE, and CFCFG clear), still writes the whole word, writes the TLB sync words all ones (Linux's dummy on Qualcomm chips), never retries a
+  route move that was not confirmed, re-reads the entry right before the write, and pins the non-global leaves with a static assertion; two reviews taken
+  into it (`work/drivers/dp-direct/README.md`). Kernel 127 of 15:57, `images/baldur-m3-dpdirect3-lab.img` (15:58, sha256 2a6631ad841d…), host tests and the
+  compile check pass. The next monitor round waits for the owner.
 - **Expected.** 3 ms of processor a picture and 2 GB/s at 4K60 gone, and with them some of the heat the owner feels with the monitor attached.
 - **Risk.** Medium, for the monitor only: underruns, a picture shown before it is finished.
 
@@ -299,6 +307,9 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
   with a 180 MB film: macOS got all 34,048 pages and used 16,086 of them, `hw.memsize` +133 MiB, the page test ok, no panic. Step 4 under way: rounds 157
   to 159 (the film round under `=2` twice, the quiet round once, 900 s each) clean, macOS using 22 to 52 % of the pages; the night goes on with the
   animations' tests under `=2` (`mem2anim-lab`) and the film round in turns (`tests/night16.sh`) before the word comes near an everyday image.
+  **Status, 2026-12-28, 17:50.** Step 4 met: rounds 169 to 172 (the animations' tests and the film under `=2`, twice each) clean, eight rounds of `=2`
+  in all without a fault. The word goes into an everyday candidate of its own after the base move's candidate (day110 on kernel 133, then day111 with
+  `=2` and the table line), so that a fault can be told from the base's.
 - **Expected.** 7 % more memory with both runs, 1 % with the smaller alone. It helps when memory is short and otherwise not at all.
 - **Risk.** High: a page that somebody else owns corrupts data, perhaps files. Never on the owner's daily data before the test has passed several times.
 

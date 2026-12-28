@@ -5,14 +5,18 @@ and checks passwords against it (selectors 74 to 78, 84 and 85), when the board 
 baldur-securetoken=1); without that these selectors stay unsupported. After KeyStoreStandIn.cpp of MiaM1ku/Y700-5th-Gen-macOS
 (BSD-2-Clause-Patent). Host tests: experiments/securetoken-tests/test_securetoken.py in the public repository. docs/baldur-securetoken.md says what it costs.
 ---
+diff --git a/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp b/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp
+index 24b6da9..ad61bab 100644
 --- a/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp
 +++ b/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp
-@@ -31,14 +31,20 @@
+@@ -31,20 +31,26 @@
  //   40       aks_generation                        scalars in: bag, operation; scalar out: generation 0
  //   43       aks_ref_key_*                         gated by aks-refkey / native_aks_ref_key_enabled (default on iPadOS/iOS):
  //                                                  canonical DER/ACL engine with authenticated encrypted 'UXRK'/'UXRC' payloads
-+//   74-78, 84, 85  aks_fv_* (a user's SecureToken)  only with native_aks_secure_token_enabled() > 0, see NativeKeyStoreSecureToken.h;
-+//                                                  unsupported otherwise
++//   74-78, 84, 85  aks_fv_* (a user's SecureToken)  with native_aks_secure_token_enabled() > 0 all of them go to
++//                                                  NativeKeyStoreSecureToken.h, before the keybag mode's own answers
+ //   57       aks_remote_peer_get_state             returns kIOReturnNotReady ("no remote peer", sharingd/AirDrop parity)
+ //   88, 105  aks_change_secret_epilogue            two-phase passcode change epilogue (105/0x69 is the iOS 26/27 selector)
  //   160      aks_enable_cache_flow                 succeeds, no outputs
  #include <IOKit/IOService.h>
  #include <IOKit/IOUserClient.h>
@@ -23,28 +27,32 @@ baldur-securetoken=1); without that these selectors stay unsupported. After KeyS
  #include <sys/random.h>
 +#include <sys/systm.h>
  #endif
+ #include "NativeKeyStoreCrypto.h"
+ #include "NativeKeyStoreKeybag.h"
+ #include "NativeKeyStoreKeybagFile.h"
+ #include "NativeKeyStorePasscodePolicy.h"
  #include "NativeKeyStoreRefKey.h"
 +#include "NativeKeyStoreSecureToken.h"
  
  extern "C" void native_keyevents_open_refused(void);
  extern "C" bool native_aks_state_enabled(void);
-@@ -46,6 +52,7 @@
- extern "C" int native_aks_per_user_not_found(void) __attribute__((weak_import));
- extern "C" int native_aks_soft_screen_lock(void) __attribute__((weak_import));
- extern "C" __attribute__((weak)) int native_aks_ref_key_enabled(void) { return -1; }
+@@ -76,6 +82,7 @@ extern "C" __attribute__((weak)) int native_aks_keybag_copyin(uint64_t uaddr, vo
+     (void)len;
+     return 14;  // EFAULT
+ }
 +extern "C" int native_aks_secure_token_enabled(void) __attribute__((weak_import));
  extern "C" void native_aks_call(uint32_t selector, int32_t result);
  extern "C" void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_t scalar_in0, int32_t result) __attribute__((weak_import));
  extern "C" void native_aks_opened(void);
-@@ -264,6 +271,7 @@
-     args->structureOutputSize = (uint32_t)n;
-     return kIOReturnSuccess;
+@@ -309,6 +316,7 @@ unixnu::aks_keybag::KeybagCallbacks makeKeybagCallbacks() {
+     return cb;
  }
+ 
 +#include "NativeKeyStoreSecureTokenCalls.h"
  IOReturn wrapKey(IOExternalMethodArguments *args) {
      size_t n = args->structureInputSize;
      if (args->scalarInputCount != 2 || !args->scalarOutput || args->scalarOutputCount != 1 || !args->structureInput ||
-@@ -411,7 +419,9 @@
+@@ -655,12 +663,15 @@ extern "C" size_t native_aks_encode_config(uint8_t *out, size_t capacity, const
  
  class AppleKeyStoreUserClient final : public IOUserClient {
      OSDeclareDefaultStructors(AppleKeyStoreUserClient)
@@ -54,19 +62,13 @@ baldur-securetoken=1); without that these selectors stay unsupported. After KeyS
      IOReturn clientClose() override { terminate(); return kIOReturnSuccess; }
      IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *,
                              OSObject *, void *) override {
-@@ -518,6 +528,11 @@
-             rc = kIOReturnSuccess;
-             break;
-         case kSelRefKey: rc = refKeyCall(args); break;
-+        case unixnu::secure_token::kSelNewToken: case unixnu::secure_token::kSelVerify: case unixnu::secure_token::kSelNewVerifier:
-+        case unixnu::secure_token::kSelRewrap: case unixnu::secure_token::kSelGetSize: case unixnu::secure_token::kSelSetProtection:
-+        case unixnu::secure_token::kSelBlobState:
-+            if (secureTokenEnabled()) rc = secureTokenCall(selector, args, secureTokenCaps_);
-+            break;
-         default: break;
-         }
-         uint32_t reportedInCount = (args && args->scalarInput) ? args->scalarInputCount : 0;
-@@ -536,6 +551,7 @@
+         IOReturn rc = kAksUnsupported;
+         if (!args) rc = kAksError;
++        else if (st::isSecureTokenSelector(selector) && secureTokenEnabled()) rc = secureTokenCall(selector, args, secureTokenCaps_);
+         else switch (selector) {
+         // Handshake right after IOServiceOpen (a failure makes libaks drop the connection and reopen on every call), and the
+         // bag/assertion/notification calls that need no answer in an environment without keybags.
+@@ -1254,6 +1265,7 @@ class AppleKeyStore final : public IOService {
          if (!native_aks_state_enabled() || !out) { native_keyevents_open_refused(); return kIOReturnNotReady; }
          AppleKeyStoreUserClient *client = new AppleKeyStoreUserClient;
          if (!client) return kIOReturnNoMemory;
@@ -74,6 +76,9 @@ baldur-securetoken=1); without that these selectors stay unsupported. After KeyS
          if (!client->initWithTask(task, security, type, properties) || !client->attach(this)) {
              client->release(); return kIOReturnError;
          }
+diff --git a/drivers/AppleKeyStoreState/NativeKeyStoreSecureToken.h b/drivers/AppleKeyStoreState/NativeKeyStoreSecureToken.h
+new file mode 100644
+index 0000000..309510d
 --- /dev/null
 +++ b/drivers/AppleKeyStoreState/NativeKeyStoreSecureToken.h
 @@ -0,0 +1,535 @@
@@ -612,6 +617,9 @@ baldur-securetoken=1); without that these selectors stay unsupported. After KeyS
 +}
 +
 +}  // namespace unixnu::secure_token
+diff --git a/drivers/AppleKeyStoreState/NativeKeyStoreSecureTokenCalls.h b/drivers/AppleKeyStoreState/NativeKeyStoreSecureTokenCalls.h
+new file mode 100644
+index 0000000..a4dcb6e
 --- /dev/null
 +++ b/drivers/AppleKeyStoreState/NativeKeyStoreSecureTokenCalls.h
 @@ -0,0 +1,98 @@

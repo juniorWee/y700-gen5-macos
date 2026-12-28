@@ -22,4 +22,13 @@ uint8_t *baldur_dp_frame(unsigned which);                           // two of th
 bool baldur_dp_show(unsigned which);                                // from the next refresh on; false: there is no picture now
 bool baldur_dp_shown(void);                                         // the last baldur_dp_show() has happened
 bool baldur_dp_refresh(uint64_t *since, uint64_t *left);            // ns from the last refresh and to the next; false: not known
+// BaldurDp.cpp, baldur-dp-direct: the controller reads macOS's surface itself (BaldurDpDirect.h). All from the copy thread.
+enum {kDirectShown, kDirectOff, kDirectNoWindow, kDirectNoPages, kDirectGone, kDirectLate, kDirectOutcomes};
+unsigned baldur_dp_direct_level(void);                              // 0: copy; 1: direct where a picture fits; 2: and the processor's cache cleaned first
+int baldur_dp_direct_show(void *memory, uint64_t offset, uint64_t stride, uint32_t width, uint32_t height, bool clean);  // memory: IOMemoryDescriptor
+bool baldur_dp_direct_latched(void);                                // the controller reads the last picture shown and nothing older
+void baldur_dp_direct_failed(const char *why);                      // no more direct pictures for this plug
+void baldur_dp_direct_release(void);                                // the surfaces are let go of (unplugged)
+void baldur_dp_direct_counts(uint32_t *mapped, uint32_t *faults);   // surfaces mapped so far; accesses the SMMU refused
+const char *baldur_dp_direct_why(void);                             // why the display's stream does not translate, once that was refused; else null
 }

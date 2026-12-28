@@ -26,6 +26,17 @@ MiaM1ku/Y700-5th-Gen-macOS 0a96f51 (v0.2.5, five fixes for unplugging and pluggi
     emptied and the refresh clock restarted at a plug were here already (BaldurDpDisplay.cpp). Not taken: DP_PHY+0xc8, a PHY reset between
     two attempts, a new attempt on a plain repeated "monitor there"
 
+mzakamin-hub/UniXNU-iceland P123-88B, drivers/xnu/bsd/dev/hakios_iceland_dpu.c and NativeLegacyDisplay.cpp (BSD-2-Clause-Patent; the same SoC)
+    baldur-dp-direct (BaldurDpDirect.h, BaldurDpSmmu.h): the method of letting the controller read macOS's surface through the apps SMMU's own
+    bank for the display's stream, written only in its context registers; a table whose empty window pages are one black page; the rule for
+    when the pipe has taken a picture up (the frame counter, the flush bits and the pipe's own address word, +0x64); which pictures are
+    read as they are (whole, 8 bits each, a stride the register takes). Written anew; the table layout, the windows and the fallbacks are this
+    driver's.
+torvalds/linux, drivers/iommu/arm/arm-smmu (GPL-2.0)
+    facts only: the context bank registers' offsets and bits, TLBIASID for a stage-1 context
+this repository, package/BaldurUsb/BaldurUsbSmmu.h, package/BaldurVideo/VideoSmmu.h
+    the free ASID, the TLB flush and the bank checks, as there
+
 Different here
     Four lanes and HBR3; two pixels a clock and two mixers for wide pictures.
     The FSA4480 over two GPIOs, not the WCD939x.
@@ -34,5 +45,6 @@ Different here
     A thread of its own copies macOS's pictures; the family's work loop and the panel do not wait for it.
     PAN messages through the battery driver's channel (package/BaldurPlatform/BaldurBattery.cpp).
     tests/dp_model.cpp: the whole hardware side against a model of clocks, PHY, switch, monitor and display controller.
+    baldur-dp-direct is off unless asked for; the copy stays the way back, taken on a latch that is late, an SMMU fault or underruns.
 
 Licence: BSD-2-Clause-Patent, see LICENSE.

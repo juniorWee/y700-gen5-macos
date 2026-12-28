@@ -28,6 +28,7 @@ static std::atomic<int> gSetEvents{0}, gOn{0}, gOff{0}, gQuiesced{0}, gTx{0}, gS
 static std::atomic<int> gKernelEvents{0}, gPipeEvents{0}, gFrames{0}, gLogs{0};
 static std::atomic<uint32_t> gLastAvailable{99};
 static nw_wifi_awdl_events gEvents;
+static std::atomic<int> gDiscovery{-1}, gFind{-1}, gPresenceReads{0};   // what the core was told last: AirDrop looks for peers; the boot word
 static std::mutex gTable;
 static std::set<std::vector<uint8_t>> gNeighbours;
 static IOServiceInterestHandler gSleepHandler;
@@ -45,6 +46,12 @@ void IOFreeData(void *p, size_t) { CHECK(p); --gAllocated; free(p); }
 int PE_parse_boot_argn(const char *name, void *out, int size)
 {
     if (!strcmp(name, "baldur-awdl-xfer")) return 0;             // the transfer level: not given here
+    if (!strcmp(name, "baldur-awdl-find")) {                     // looking for peers changes the visits, unless 0
+        if (gFind < 0) return 0;
+        const unsigned value = static_cast<unsigned>(gFind.load());
+        memcpy(out, &value, 4);
+        return 1;
+    }
     CHECK(!strcmp(name, "baldur-awdl") && size == 4);
     if (gBootArg < 0) return 0;
     const unsigned value = static_cast<unsigned>(gBootArg.load());
@@ -192,6 +199,14 @@ int nw_wifi_awdl_set_chanseq(const uint16_t *, size_t n) { entered(); CHECK(n <=
 void nw_wifi_awdl_sleep_quiesce(void) { entered(); ++gQuiesced; }
 int nw_wifi_awdl_tx_action(const uint8_t *, uint32_t, const uint8_t *, size_t) { entered(); return 0; }
 int nw_wifi_awdl_set_service_tlvs(const uint8_t *, size_t) { entered(); return 0; }
+void nw_wifi_awdl_presence(int discovery, uint32_t *visits, uint32_t *gone)
+{
+    entered();
+    if (discovery >= 0) gDiscovery = discovery;
+    else ++gPresenceReads;
+    if (visits) *visits = 7;
+    if (gone) *gone = 1;
+}
 }
 
 struct Request { char interface[16]; int32_t type, value; uint32_t length, reserved; user_addr_t data; };
@@ -387,9 +402,30 @@ static void neighbours()
     auto one = peers({2});
     gEvents.state_changed(&one);
     CHECK(gNeighbours.size() == 1);
+    // something nearby advertises over Bluetooth (request 229): the core is told that AirDrop looks for peers, and when it no longer does
+    uint8_t advertiser[44] = {};
+    memcpy(advertiser + 38, b, 6);
+    CHECK(gDiscovery == -1);
+    CHECK(client(kSet, SHENG_A80211_AWDL_ADVERTISERS, advertiser, sizeof advertiser) == 0 && gDiscovery == 1);
+    memset(advertiser + 38, 0, 6);
+    CHECK(client(kSet, SHENG_A80211_AWDL_ADVERTISERS, advertiser, sizeof advertiser) == 0 && gDiscovery == 0);
     gPower = false;
     baldur_wifi_awdl_radio();
     CHECK(gNeighbours.empty());
+}
+static void quiet()                                             // baldur-awdl-find=0: the core never hears that AirDrop looks for peers
+{
+    gFind = 0;
+    up();
+    const uint8_t b[6] = {6, 1, 2, 3, 4, 2};
+    uint8_t advertiser[44] = {};
+    memcpy(advertiser + 38, b, 6);
+    CHECK(client(kSet, SHENG_A80211_AWDL_ADVERTISERS, advertiser, sizeof advertiser) == 0 && gDiscovery == -1);
+    memset(advertiser + 38, 0, 6);
+    CHECK(client(kSet, SHENG_A80211_AWDL_ADVERTISERS, advertiser, sizeof advertiser) == 0 && gDiscovery == -1);
+    auto one = peers({2});
+    gEvents.state_changed(&one);                                // the status line still reads the core's counters
+    CHECK(gPresenceReads == 1 && gDiscovery == -1);
 }
 static void limits()
 {
@@ -455,7 +491,7 @@ static void crowd()                                             // the worker, m
 int main(int count, char **words)
 {
     const struct { const char *name; void (*run)(); } all[] = {{"absent", absent}, {"lifetime", lifetime}, {"half", half}, {"parked", parked},
-        {"traffic", traffic}, {"neighbours", neighbours}, {"limits", limits}, {"crowd", crowd}};
+        {"traffic", traffic}, {"neighbours", neighbours}, {"quiet", quiet}, {"limits", limits}, {"crowd", crowd}};
     for (auto &s : all)
         if (count > 1 && !strcmp(words[1], s.name)) {
             s.run();

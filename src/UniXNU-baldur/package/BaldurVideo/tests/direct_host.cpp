@@ -10,6 +10,7 @@
 #include "../VideoZeroCopy.h"
 #include "../VideoBringup.h"
 #include "../vt/Sm8750VideoVTContract.h"
+#include "../vt/Sm8750VideoVTEncoder.h"
 
 using namespace sm8750video;
 namespace zc = sm8750video::zerocopy;
@@ -116,6 +117,60 @@ static void attributeTests()
   CHECK(root2 >= 0 && plistNoExt.ok() && plistLen2 > 41);
   CHECK(!containsBytes(plistBuf2, plistLen2, "ExtendedPixelsBottom"));
   CHECK(!containsBytes(plistBuf2, plistLen2, "ExtendedPixelsRight"));
+
+  // baldur-video-fix=2: the surface is asked for with room for the decoder's picture, whatever its size, and nothing else changes.
+  CHECK(!containsBytes(plistBuf, plistLen, "IOSurfaceAllocSize"));
+  baldurvideo::gRoom = true;
+  vtwire::Plist plistRoom;
+  const int root3 = vt::pixelBufferAttributes(plistRoom, 854, 480, 864, 480, vtwire::cc("420v"), 8);
+  uint8_t plistBuf3[512] = {};
+  const uint32_t plistLen3 = root3 >= 0 ? plistRoom.write(root3, plistBuf3, sizeof plistBuf3) : 0;
+  CHECK(root3 >= 0 && plistRoom.ok() && plistLen3 > 41);
+  CHECK(containsBytes(plistBuf3, plistLen3, "IOSurfaceAllocSize") && containsBytes(plistBuf3, plistLen3, "ExtendedPixelsBottom") == false);
+  // The number itself, where CoreVideo looks for it; with the coded size where that is the larger one.
+  const struct { uint32_t w, h, cw, ch, depth; int64_t bytes; } sizes[] = {
+      {854, 480, 864, 480, 8, 651264}, {640, 480, 640, 480, 8, 466944}, {1280, 720, 1344, 768, 8, 1626112}, {3840, 2160, 3840, 2160, 10, 25071616}};
+  for (const auto &c : sizes) {
+    vtwire::Plist p;
+    const int at = vt::pixelBufferAttributes(p, c.w, c.h, c.cw, c.ch, vtwire::cc(c.depth == 10 ? "x420" : "420v"), c.depth);
+    uint8_t bytes[512] = {};
+    const uint32_t length = at >= 0 ? p.write(at, bytes, sizeof bytes) : 0;
+    vtenc::PlistView view;
+    uint64_t properties = 0, value = 0;
+    int64_t asked = 0;
+    const auto named = [&](uint64_t dict, const char *name, uint64_t &out) {
+      bool found = false;
+      view.forEachDict(dict, [&](const char *key, uint64_t object) {
+        if (!strcmp(key, name)) out = object, found = true;
+        return true;
+      });
+      return found;
+    };
+    CHECK(length && view.parse(bytes, length) && named(view.topObject, "IOSurfaceProperties", properties) &&
+          named(properties, "IOSurfaceAllocSize", value) && view.asInt(value, asked) && asked == c.bytes);
+  }
+  baldurvideo::gRoom = false;
+  vtwire::Plist plistAgain;                 // and with the word lower the list is the old one to the byte
+  const int root4 = vt::pixelBufferAttributes(plistAgain, 1280, 720, 1344, 768, vtwire::cc("420v"), 8);
+  uint8_t plistBuf4[512] = {};
+  CHECK(root4 >= 0 && plistAgain.write(root4, plistBuf4, sizeof plistBuf4) == plistLen && !memcmp(plistBuf4, plistBuf, plistLen));
+  for (uint32_t depth : {8u, 10u}) for (uint32_t w = 96; w <= 4096; w += 2) for (uint32_t h = 96; h <= 2304; h += 46) {
+    session::CodecGeometry g;
+    if (!g.configure(caps::CodecId::Hevc, w, h, depth, true)) continue;
+    const uint64_t room = zc::surfaceBytes(w, h, w, h, depth);
+    CHECK(room == uint64_t(g.raw) + 4096u && !(room & 4095u));
+    native::Layout l = makeLinearLayout(w, h, w, h, depth);
+    vt::Surface s = makeMatchingSurface(l);
+    for (uint32_t header : {0u, 4096u}) {   // where CoreVideo puts the first plane when planes start on pages
+      s.plane[1].offset = header + l.uvOffset; s.plane[0].offset = header; s.size = uint32_t(room);
+      CHECK(vt::zeroCopyPlan(l, s).ok());
+    }
+  }
+  // The report: 854x480 with what CoreVideo gave it there.
+  native::Layout shortL = makeLinearLayout(854, 480, 854, 480, 8);
+  vt::Surface shortS = makeMatchingSurface(shortL);
+  shortS.size = shortS.plane[0].offset + shortL.stride * shortL.scanlines / 2u * 3u;
+  CHECK((shortL.stride * shortL.scanlines / 2u * 3u) % 4096u == 0 || !vt::zeroCopyPlan(shortL, shortS).ok());
 
   // surface() must accept padded coded width/height within directAttributes envelope, and reject excessive padding.
   const native::Layout padL = makeLinearLayout(1280, 720, 1344, 768, 8);

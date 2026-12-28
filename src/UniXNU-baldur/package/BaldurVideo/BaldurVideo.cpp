@@ -72,6 +72,8 @@ struct Args {
 Args gArgs;
 }  // namespace
 bool baldurvideo::gFix = false;
+bool baldurvideo::gRoom = false;
+bool baldurvideo::gJump = false;
 namespace {
 extern "C" int baldur_video_vt_attach(bool publishNow);
 
@@ -98,7 +100,10 @@ void readArgs(uint32_t level)
   gArgs.step = bootArg("step", 0, 5);
   gArgs.vt = bootArg("vt", 1, 1);
   gArgs.enc = bootArg("enc", 0, 1);
-  baldurvideo::gFix = bootArg("fix", 0, 1) != 0;
+  const uint32_t fix = bootArg("fix", 0, 3);
+  baldurvideo::gFix = fix >= 1;
+  baldurvideo::gRoom = fix >= 2;
+  baldurvideo::gJump = fix >= 3;
   gArgs.cc = bootArg("cc", 1, 1);
   gArgs.smmu = bootArg("smmu", 2, 2);
   gArgs.carveout = bootArg("carveout", 0, 1);
@@ -2128,7 +2133,7 @@ void driverThread(void *, wait_result_t)
   thread_set_thread_name(current_thread(), "baldur-video");
   const uint32_t asked = gArgs.level;
   note("start: baldur-video=%u fix=%u step=%u idle-ms=%u floor=%#x firmware-in-kernel %u bytes; Iris %#llx VIDEO_CC %#llx INTID %u streams "
-       "%#x/%#x/%#x/%#x carveout %#llx", asked, unsigned(baldurvideo::gFix), gArgs.step, gArgs.idleMs, gArgs.mmcxFloor, baldur_video_fw_len,
+       "%#x/%#x/%#x/%#x carveout %#llx", asked, unsigned(baldurvideo::gFix) + baldurvideo::gRoom + baldurvideo::gJump, gArgs.step, gArgs.idleMs, gArgs.mmcxFloor, baldur_video_fw_len,
        (unsigned long long)sm8850::kIris, (unsigned long long)sm8850::kVideoCc, kIrisIntid, sm8850::kStreams[0], sm8850::kStreams[1],
        sm8850::kStreams[2], sm8850::kStreams[3], (unsigned long long)sm8850::kCarveout);
   flushLog();

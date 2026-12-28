@@ -6,6 +6,9 @@
 // about changes" (0x04), with baldur-battery-ending=1 at the end "the system goes" (0x47), all to the battery manager (owner 32778), and with baldur-charge=2 the two of BaldurCharge.h, which set the charge limit
 // and nothing else, and with baldur-charge-heat=2 the one of BaldurChargeHeat.h, which lowers the charge current of a warm battery as Android does. Nothing goes to UCSI (32779): voltages, currents and the USB-PD contract stay what the firmware makes of them. The DisplayPort driver (package/BaldurDp, baldur-dp=1 or 2) uses the same channel for
 // its owner, PAN (32780): its messages are passed on, unread, and its "tell me" and "understood" are sent for it.
+// The one exception to "nothing goes to UCSI", off unless asked for: with baldur-typec=1 the two connectors are asked what they hold through UCSI
+// (BaldurTypec.h): SET_NOTIFICATION_ENABLE, GET_CONNECTOR_STATUS and ACK_CC_CI only, no reset, no role and no contract; the USB driver
+// (package/BaldurUsb) hears the answers through baldur_usb_plug.
 //
 // The boot loader starts the SOCCP; like Android, this file only attaches to it: no firmware, no reset, no TrustZone call. The order is
 // Android's and the one that worked on the sibling tablet TB324ZC (wuji): our SMP2P item, a ping, then GLINK. No interrupt: the thread
@@ -23,6 +26,7 @@
 #include "BaldurCharge.h"
 #include "BaldurChargeHeat.h"
 #include "BaldurPlatform.h"
+#include "BaldurTypec.h"
 #ifdef KERNEL
 #include <sys/errno.h>
 #include <sys/sysctl.h>
@@ -39,6 +43,8 @@ extern "C" void baldur_dp_pan_receive(const uint8_t *message, uint32_t bytes);
 extern "C" int baldur_dp_pan_next(uint32_t message[6]);
 extern "C" void baldur_dp_pan_sent(int ok);
 extern "C" uint32_t baldur_dp_pan_pace(uint32_t ms);
+// package/BaldurUsb (BaldurUsb.cpp): what is plugged into a connector; stand-in in package/BaldurDrivers/BaldurDriverDefaults.c.
+extern "C" void baldur_usb_plug(unsigned connector, unsigned source, int present, int monitor);
 
 namespace {
 
@@ -97,6 +103,7 @@ struct Battery {
     baldur_charge_heat::Keeper heat;
     bool heating;                                 // the request under way (limitRequest) is the heat keeper's
     uint32_t heatFailures;
+    baldur_typec::Reader typec;                   // baldur-typec=1: the connectors through UCSI
 };
 Battery *gBattery;
 int32_t gTemperature = -1000, gOnline = -1;
@@ -106,6 +113,7 @@ uint32_t gCharge;                                 // baldur-charge: 0 nothing, 1
 uint32_t gAsked, gFallback;                       // from powerd or a test: percent, and powerd's policy bits << 8; from the boot argument or the sysctl
 uint32_t gHold;                                   // from Y700.app
 uint32_t gHeat;                                   // baldur-charge-heat: 0 nothing, 1 look, 2 work
+uint32_t gTypec;                                  // baldur-typec: 0 nothing, 1 the connectors through UCSI, told to the USB driver
 
 volatile uint32_t *item(uint16_t id, uint32_t *size)
 {
@@ -254,6 +262,7 @@ void linkState(void *, QcomGlinkChannel *, int up)
     Battery &b = *gBattery;
     b.up = up != 0;
     baldur_dp_pan_state(up);
+    b.typec.state(up != 0, baldur_platform_ms());
     b.sent = b.subscribed = b.limiting = b.heating = false;
     b.limiter.restart();
     b.heat.restart();
@@ -330,6 +339,7 @@ void receive(void *, QcomGlinkChannel *, const uint8_t *data, uint32_t length)
 {
     Battery &b = *gBattery;
     if (length >= 12 && word(data) == kOwnerDisplayPort) baldur_dp_pan_receive(data, length);
+    if (length >= 12 && word(data) == baldur_typec::kOwner) b.typec.receive(data, length, baldur_platform_ms());
     if (length < 12 || word(data) != kOwner) return;   // USB-PD messages come on the same channel: not ours to answer
     const uint32_t opcode = word(data + 8);
     if (opcode == kOpChanged) {
@@ -478,6 +488,23 @@ void tellForDisplayPort()
         if (rc != QcomGlinkOk) return;          // no buffer: the next pass tries again
     }
 }
+
+// The UCSI reader's turn (baldur-typec=1): after the others, one message at a time.
+void tellForTypec()
+{
+    Battery &b = *gBattery;
+    const uint64_t now = baldur_platform_ms();
+    b.typec.step(now);
+    uint8_t message[baldur_typec::kMessage];
+    uint32_t bytes = 0;
+    if (!b.up || !b.typec.next(message, &bytes)) return;
+    b.typec.sent(qcom_glink_send(&b.glink, b.channel, message, bytes) == QcomGlinkOk, now);
+}
+
+// known false: the reader withdraws what it said (the channel went, it gave up, the connector's status fails): the connector is unknown again
+// to the USB driver. So is a "nothing" before the firmware has shown that it reports that connector's changes (log 164: it said "nothing" once
+// and never again): a weak report. baldur_typec::usbPresent, so that tests/typec_look.cpp checks the same mapping.
+void plugSeen(void *, const baldur_typec::Report &r) {baldur_usb_plug(r.connector, 1, baldur_typec::usbPresent(r), r.monitor);}
 
 bool attach()
 {
@@ -739,6 +766,7 @@ void linkThread(void *, wait_result_t)
         }
         ask();
         tellForDisplayPort();
+        tellForTypec();
         if (b.complete) publish();
         const uint64_t now = baldur_platform_ms();
         if (!blocked && b.blockedMs && now - b.blockedMs > 5000) {
@@ -752,7 +780,7 @@ void linkThread(void *, wait_result_t)
             __atomic_store_n(&gOnline, -1, __ATOMIC_RELEASE);
         }
         stale = old;
-        const bool waiting = b.sent || b.limiter.busy() || b.heat.busy() || (b.up && b.at < Fields && !blocked) || (!b.up && age < 60000);
+        const bool waiting = b.sent || b.limiter.busy() || b.heat.busy() || b.typec.busy() || (b.up && b.at < Fields && !blocked) || (!b.up && age < 60000);
         IOSleep(baldur_dp_pan_pace(waiting ? 10 : 250));
     }
     finish();
@@ -873,6 +901,11 @@ void baldur_platform_battery(uint32_t level)
     const uint32_t charge = chargeLevel(&limit);
     (void)PE_parse_boot_argn("baldur-battery-ending", &gEnding, sizeof gEnding);
     (void)PE_parse_boot_argn("baldur-charge-heat", &gHeat, sizeof gHeat);
+    (void)PE_parse_boot_argn("baldur-typec", &gTypec, sizeof gTypec);
+    gBattery->typec.enabled = gTypec == 1;
+    gBattery->typec.report = plugSeen;
+    if (gTypec == 1) BP_LOG("typec: the connectors are asked through UCSI (baldur-typec=1)");
+    else if (gTypec) BP_LOG("typec: baldur-typec=%u is not a value this driver knows; nothing goes to UCSI", gTypec);
     if (there && level >= 2 && charge) {
         baldur_charge_early();                          // when package/BaldurDrivers has not done it
         __atomic_store_n(&gCharge, charge > 2 ? 2u : charge, __ATOMIC_RELEASE);

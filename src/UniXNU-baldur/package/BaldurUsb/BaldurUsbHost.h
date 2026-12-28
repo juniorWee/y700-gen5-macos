@@ -9,7 +9,11 @@ extern "C" {
 
 typedef struct {
     uint32_t interrupts, stray, served, polls;      // of the controller's line; of the two interrupters without one
-    uint32_t devices;                               // what macOS has on the bus, hubs included
+    uint32_t devices;                               // what macOS has on the USB 2 lines (low, full and high speed), hubs included
+    uint32_t storage;                               // of them, storage devices with their driver
+    uint32_t hid;                                   // of them, HID devices (keyboards, mice, game pads) with their driver
+    uint32_t busy;                                  // of them, interfaces other than a hub's that a driver or a program has: a keyboard, a mouse,
+                                                    // a storage device, a network or sound adapter; not a device nothing drives
 } BaldurUsbCounts;
 
 // BaldurUsbHost.cpp: Apple's AppleUSBXHCI on the controller. The controller is in its host role, stopped, and its DMA is mapped.

@@ -530,6 +530,40 @@ static void chromiumAndSafariSampleTests() {
     CHECK(written == out.size() && codec::normalized(out.data(), written, hevcCfg));
   }
 
+  // The first sample after a jump, its attachments as CoreMedia 27.3.1 writes them: ResetDecoderBeforeDecoding (10) and
+  // ResumeOutput (13). Its CRA goes to the firmware as BLA_W_LP.
+  for (bool word : {true, false}) for (uint8_t set : {uint8_t(9), uint8_t(8)}) {
+    baldurvideo::gJump = word;
+    hevcfixture::Fixture f(8);
+    codec::Config hevcCfg;
+    CHECK(codec::parseHevc(f.hvcc.data(), uint32_t(f.hvcc.size()), hevcCfg));
+    std::vector<uint8_t> boolean = {'b', 'p', 'l', 'i', 's', 't', '0', '0', set, 8, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0,
+                                    0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9};
+    const uint8_t resetKey[2] = {10, 0}, resumeKey[2] = {13, 0};
+    std::vector<uint8_t> resetPair, resumePair, dict, satt, au, body;
+    appendAtom(resetPair, cc("idxk"), resetKey, 2);
+    appendAtom(resetPair, cc("bulv"), boolean.data(), uint32_t(boolean.size()));
+    appendAtom(resumePair, cc("idxk"), resumeKey, 2);
+    appendAtom(resumePair, cc("nmbv"), boolean.data(), uint32_t(boolean.size()));
+    appendAtom(dict, cc("keyv"), resetPair.data(), uint32_t(resetPair.size()));
+    appendAtom(dict, cc("keyv"), resumePair.data(), uint32_t(resumePair.size()));
+    appendAtom(satt, cc("dict"), dict.data(), uint32_t(dict.size()));
+    hevcfixture::append(au, f.slice(21, 2));
+    appendAtom(body, cc("satt"), satt.data(), uint32_t(satt.size()));
+    appendAtom(body, cc("sdat"), au.data(), uint32_t(au.size()));
+    auto req = wrapDfrm(body, 1, true, false);
+    vtcontract::InputReport r;
+    CHECK(vtcontract::inputRequest(req.data(), uint32_t(req.size()), r, &hevcCfg));
+    CHECK(r.picture.nalType == 21 && r.restart == (word && set == 9));   // without baldur-video-fix=3 nobody looks
+    std::vector<uint8_t> out(au.size() + hevcCfg.parameterBytes());
+    const uint32_t written = vtcontract::normalize(r.data, r.bytes, out.data(), uint32_t(out.size()), hevcCfg, true);
+    sm8750video::hevc::craAsBla(r.data, r.bytes, out.data() + hevcCfg.parameterBytes());
+    codec::Picture bla;
+    CHECK(written == out.size() && codec::normalized(out.data(), written, hevcCfg, &bla) && bla.nalType == 16 &&
+          bla.pocLsb == r.picture.pocLsb);
+  }
+  baldurvideo::gJump = false;
+
   // Safari H.264 sample shape: nsmp=1, ssiz, 72-byte stia, 24-byte opts, fdsc,
   // AUD+SEI+IDR sdat, dfl=9 (EnableAsynchronousDecompression | EnableTemporalProcessing).
   {

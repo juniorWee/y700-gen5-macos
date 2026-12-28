@@ -1,0 +1,32 @@
+Subject: [PATCH] build-boot-runtime: a switch for the job that turns SecureToken off
+
+Since 68ce043 (25 Dec 2026) every macOS image carries a start-up job that writes ";DisabledTags;SecureToken" into each account without a token.
+A board whose key store makes a SecureToken itself (0004) needs those accounts as they are: runtime.securetoken_disable = false leaves the job out,
+as runtime.spotlight_off = false does for Spotlight's. Without the key nothing changes.
+---
+diff --git a/scripts/build-boot-runtime.py b/scripts/build-boot-runtime.py
+index 8093c67..01e62e2 100644
+--- a/scripts/build-boot-runtime.py
++++ b/scripts/build-boot-runtime.py
+@@ -400,7 +400,8 @@ def securetoken_disable_job():
+     APFSVolumeSetUnlockRecord with EILSEQ during password changes unless the user carries
+     ;DisabledTags;SecureToken. Direct writes to /private/var/db/dslocal are denied by SIP,
+     so this one-shot LaunchDaemon updates local user records through Apple-signed dscl once
+-    opendirectoryd is ready.
++    opendirectoryd is ready. Boards whose key store makes a SecureToken itself can omit
++    the job with runtime.securetoken_disable = false.
+     """
+     command = (
+         'DSCL="${UNIXNU_DSCL:-/usr/bin/dscl}"\n'
+@@ -809,8 +810,9 @@ def main():
+             if not test_scripts:
+                 (jobs / 'org.unixnu.icon-cache.generation.plist').write_bytes(
+                     plistlib.dumps(icon_cache_job(), fmt=plistlib.FMT_XML))
+-            (jobs / 'org.unixnu.securetoken-disable.plist').write_bytes(
+-                plistlib.dumps(securetoken_disable_job(), fmt=plistlib.FMT_XML))
++            if request.get('securetoken_disable', True):
++                (jobs / 'org.unixnu.securetoken-disable.plist').write_bytes(
++                    plistlib.dumps(securetoken_disable_job(), fmt=plistlib.FMT_XML))
+             if request.get('spotlight_off', True):
+                 (jobs / 'org.unixnu.spotlight-off.plist').write_bytes(
+                     plistlib.dumps(spotlight_off_job(), fmt=plistlib.FMT_XML))

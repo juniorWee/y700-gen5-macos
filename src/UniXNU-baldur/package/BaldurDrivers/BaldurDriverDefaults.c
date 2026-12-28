@@ -31,6 +31,7 @@ __attribute__((weak, visibility("hidden"))) void baldur_dp_pan_receive(const uns
 __attribute__((weak, visibility("hidden"))) int baldur_dp_pan_next(unsigned message[6]) { (void)message; return 0; }
 __attribute__((weak, visibility("hidden"))) void baldur_dp_pan_sent(int ok) { (void)ok; }
 __attribute__((weak, visibility("hidden"))) unsigned baldur_dp_pan_pace(unsigned ms) { return ms; }
+__attribute__((weak, visibility("hidden"))) void baldur_usb_plug(unsigned connector, unsigned source, int present, int monitor) { (void)connector; (void)source; (void)present; (void)monitor; }
 __attribute__((weak, visibility("hidden"))) void baldur_sensors_link(void *link, void (*wake)(void)) { (void)link; (void)wake; }
 __attribute__((weak, visibility("hidden"))) void baldur_sensors_service(unsigned state) { (void)state; }
 __attribute__((weak, visibility("hidden"))) unsigned baldur_sensors_pace(unsigned ms) { return ms; }

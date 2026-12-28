@@ -260,6 +260,10 @@ target = "macos27"
 build = "26C5035r"
 # UniXNU's login agent that opens the last session's programs again; UniXNU itself dropped it on 23 December (484b8a6).
 session_restorer = false
+# Two start-up jobs UniXNU added since: one writes ";DisabledTags;SecureToken" into every account without a token, which would end the board's own
+# software SecureToken ("Open Anyway"; patches/unixnu/0005 adds the switch), the other turns Spotlight's index off.
+securetoken_disable = false
+spotlight_off = false
 gpu_addon = false
 wifi_tool = "scripts/build-baldur-wifi.py"
 wifi_target = "macos27"

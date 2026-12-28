@@ -10,6 +10,9 @@ void baldur_clock_start(void);
 void baldur_backlight_start(void);
 void baldur_platform_start(void);
 void baldur_usb_start(void);
+// package/BaldurUsb: what a source sees plugged into connector 0 (bottom) or 1 (side); source 0 the DisplayPort driver, 1 the battery driver's
+// UCSI reader; monitor: a DisplayPort monitor; present < 0 withdraws the source's report. Any thread, any time; the USB driver's own thread acts on it.
+void baldur_usb_plug(unsigned connector, unsigned source, int present, int monitor);
 void baldur_platform_early(void);  // the SysCfg service, which MobileGestalt waits for in every process; touches no hardware
 void baldur_bluetooth_early(void); // /dev/cu.BLTH and the address, before bluetoothd looks for them; touches no hardware
 void baldur_bluetooth_start(void);

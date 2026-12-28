@@ -6,6 +6,8 @@
 //
 // Boot argument baldur-awdl: 0 or absent = nothing of this exists and the core is never told about AWDL; 1 = awdl0. The core does nothing
 // for AWDL until macOS asks for it (AirDrop's window, or something nearby announcing itself over Bluetooth), and stops when it is done.
+// baldur-awdl-find=0: while AirDrop looks for peers the core keeps the joined network's cadence (visits a second apart; the peers come and
+// go); absent or 1: it visits at the transfer cadence then (core/0006), as during a transfer.
 //
 // Threads. gLock: the state behind the requests; the core's calls and the events are made under it. A thread of macOS that the core has
 // stopped for good inside such a call keeps it, so nobody waits for it without a limit (take). gNodeLock: the neighbour table; taken under
@@ -28,6 +30,9 @@ extern "C" {
 }
 #include <pexpert/pexpert.h>
 #include <string.h>
+// core/0006, beyond nw_abi.h: discovery 1 or 0 tells the core whether AirDrop is looking for peers (-1: no change); visits = the core's
+// visits of the AWDL channels so far, gone = peers it dropped from its table after the timeout (core/0005). Any thread.
+extern "C" void nw_wifi_awdl_presence(int discovery, uint32_t *visits, uint32_t *gone);
 #include <sys/errno.h>
 #include <sys/kauth.h>
 #include <sys/kern_event.h>
@@ -209,8 +214,24 @@ void peerPosted(void *, const uint8_t mac[6])
     sheng_awdl_nodes_ppp_done(gNodes, mac);
     IOLockUnlock(gNodeLock);
 }
+// baldur-awdl-find=0: looking for peers leaves the visits as they are
+static bool findWanted()
+{
+    static int wanted = -1;
+    if (wanted < 0) {
+        unsigned n = 1;
+        wanted = !PE_parse_boot_argn("baldur-awdl-find", &n, sizeof n) || n != 0;
+        if (!wanted) ALOG("looking for peers at the joined network's cadence");
+    }
+    return wanted;
+}
+void setDiscovery(void *, int on)
+{
+    ALOG("AirDrop is %slooking for peers", on ? "" : "not ");
+    if (findWanted() && coreThere()) nw_wifi_awdl_presence(on, nullptr, nullptr);
+}
 const sheng_awdl_ops kOps = {nullptr, configure, setChannels, getStatus, getCountry, quiesce, postEvent, setLink, wakeWorker, sendAction,
-                             setServices, peerPosted};
+                             setServices, peerPosted, setDiscovery};
 const sheng_awdl_errnos kErrors = {EINVAL, EOPNOTSUPP};
 
 // ---- callbacks of the core, on the worker, outside its locks ----
@@ -255,13 +276,19 @@ void onState(const nw_wifi_awdl_status *status)
     static uint32_t told;                                       // the worker's alone
     if (told < 200) {
         ++told;
+        uint32_t visits = 0, gone = 0;                          // the core's: visits of the AWDL channels, peers dropped after the timeout
+        if (coreThere()) nw_wifi_awdl_presence(-1, &visits, &gone);
         ALOG("%s, %s, peers %u; announcements out %u in %u; packets out %u (radio %u, not sent %u), in %u (radio %u, lost %u); "
-             "frames to macOS %u, lost %u", status->enabled ? "on" : "off", status->is_master ? "leading" : "following", status->peer_count,
-             status->tx_psf + status->tx_mif, status->rx_psf + status->rx_mif, now(gSent), status->tx_data, now(gNotSent), now(gReceived),
-             status->rx_data, now(gNotReceived), now(gActions), now(gActionsLost));
+             "frames to macOS %u, lost %u; gone %u visits %u", status->enabled ? "on" : "off", status->is_master ? "leading" : "following",
+             status->peer_count, status->tx_psf + status->tx_mif, status->rx_psf + status->rx_mif, now(gSent), status->tx_data, now(gNotSent),
+             now(gReceived), status->rx_data, now(gNotReceived), now(gActions), now(gActionsLost), gone, visits);
     }
+    static uint32_t posted = ~0u;                               // the worker's alone
     const uint32_t state = status->enabled ? (status->is_master ? 2u : 1u) : 0u;
-    postEvent(nullptr, SHENG_A80211_EV_AWDL_SYNC_STATE, &state, sizeof state);
+    if (state != posted) {                                      // the core also sends its state every 30 s, for the line: no news for macOS
+        posted = state;
+        postEvent(nullptr, SHENG_A80211_EV_AWDL_SYNC_STATE, &state, sizeof state);
+    }
     IOLockLock(gNodeLock);
     sheng_awdl_nodes_update(gNodes, status);
     IOLockUnlock(gNodeLock);
@@ -299,6 +326,7 @@ void resume()
         (void)setChannels(nullptr, mhz, 16);
     }
     gState->sync_enabled = 0;
+    gState->discovery_on = 0;
     sheng_awdl_handle_radio_power(gState, &kOps, 1);
 }
 

@@ -49,6 +49,14 @@ Not taken from the same days: 7434912 (a refused encoder session no longer resta
 less of a stream and leaves the rest to the firmware), 6664aae (a line buffer for VPU 3.3; VPU 4 has its own sizes here), 0d74c15 (the core starts
 again after a failure; here it already does, three times a boot), 28042d8 (low-latency rate control), bbeef22 (encoding up to 8K).
 
+baldur-video-fix=2 is all of 1 and:
+  - olivezane/UniXNU-caihong 96eca05 (BSD-2-Clause-Patent, 27 December 2026), written again for this driver: the players' surfaces are asked for
+    with IOSurfaceAllocSize, the decoder's picture and one page. Without it CoreVideo gives some sizes less, and a processor copies the film.
+baldur-video-fix=3 is all of 2 and:
+  - yzddmr6/onepluspad-2pro-macos 32a9fa3 (25 December 2026): the first picture after a jump starts a new sequence if it is a CRA, and corrupt
+    data or an overflow costs one picture. Without it such a jump ends the session, and the film stands still until macOS has a new one.
+    Different here: the count of surfaces the firmware holds beyond one a frame knows the buffers that stood in for a surface.
+
 Upstream's own notes follow (names, paths and checksums are those of their trees). vt/UPSTREAM is unchanged.
 -------------------------------------------------------------------------------------------------------------------------------------------------
 PianoVideo is new code for UniXNU-piano (BSD-2-Clause-Patent, LICENSE). Level 1: a read-only survey; levels 2-4 (2026-11-11): the

@@ -5,6 +5,7 @@
 // takes a Demt that arrives while the session is still there. A frame left over hangs the caller's thread. All with baldur-video-fix=1, and
 // once without it: the hang as it was.
 #include <cassert>
+#include <csignal>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -13,6 +14,7 @@
 #include "vt/Sm8750VideoNative.h"
 #include "vt/Sm8750VideoVTCallerSurface.h"
 #include "vt/Sm8750VideoVTEncHost.h"
+#include "HEVCFixture.h"
 #include "VideoFixture.h"
 using namespace vtwire;
 
@@ -29,6 +31,18 @@ struct Firmware {
   uint32_t sequence = 0, session = 0;
   int error = 0;
   std::vector<uint64_t> submitted, ready;   // decoded without a picture to show
+  // With books: the output buffers it was given, and a picture only if it holds one, as the real one.
+  struct Raw { bool held = false, loaned = false; int slot = -1; };
+  struct Picture { uint64_t token; bool damaged, keeps; unsigned pick; };     // keeps: the damaged one never takes a buffer (index ~0)
+  bool books = false;
+  std::vector<Raw> raws;
+  std::vector<unsigned> order;              // of the buffers it holds
+  std::vector<Picture> pictures;
+  std::vector<std::vector<uint8_t>> units;  // what was submitted
+  std::set<int> slots;
+  int nextSlot = 0;
+  std::vector<uint8_t> memory = std::vector<uint8_t>(147456, 0x80);
+  void take(unsigned index, int slot) { assert(!raws[index].held && !raws[index].loaned); raws[index] = {true, false, slot}; order.push_back(index); }
   void change(const std::function<void()> &f)
   {
     { std::lock_guard<std::mutex> l(lock); f(); ++sequence; }
@@ -48,6 +62,7 @@ struct Guest {
   std::set<int64_t> inFlight;
   uint64_t invalidate = 0;
   unsigned refuse = 0;      // the queue is full for so many messages
+  uint32_t surface = 0;     // the next one it gives for a Dbuf
   bool leaves = false;      // answers nothing more: dinv's answer need not wait for it
 
   Guest() { host = baldur_video_vthost_client_open(this, receive, this, 42); }
@@ -144,6 +159,68 @@ struct Guest {
     put32(fds.data(), uint32_t(fds.size()));
     assert(call(cc("+dec"), [](Writer &w) { w.s32(cc(",cod"), int32_t(cc("avc1"))); }) == 0);
     assert(call(cc("dsta"), [&](Writer &w) { w.raw(cc(",fds"), cc("=fds"), fds.data(), uint32_t(fds.size())); }) == 0);
+  }
+  void startHevc(const std::vector<uint8_t> &hvcc)
+  {
+    std::vector<uint8_t> fds(86);
+    put32(fds.data() + 4, cc("hvc1"));
+    put32(fds.data() + 32, (1920u << 16) | 1080u);
+    atom(fds, cc("hvcC"), hvcc);
+    put32(fds.data(), uint32_t(fds.size()));
+    assert(call(cc("+dec"), [](Writer &w) { w.s32(cc(",cod"), int32_t(cc("hvc1"))); }) == 0);
+    assert(call(cc("dsta"), [&](Writer &w) { w.raw(cc(",fds"), cc("=fds"), fds.data(), uint32_t(fds.size())); }) == 0);
+  }
+  static void atom(std::vector<uint8_t> &out, uint32_t kind, const std::vector<uint8_t> &body)
+  {
+    uint8_t head[8];
+    put32(head, 8 + uint32_t(body.size()));
+    put32(head + 4, kind);
+    out.insert(out.end(), head, head + 8);
+    out.insert(out.end(), body.begin(), body.end());
+  }
+  // One HEVC access unit that asks for no picture; marked: with ResetDecoderBeforeDecoding (10), as the first sample after a jump has it.
+  void decodeHevc(int64_t frame, const std::vector<uint8_t> &nal, bool marked)
+  {
+    std::vector<uint8_t> unit, body, sbuf;
+    hevcfixture::append(unit, nal);
+    if (marked) {
+      const std::vector<uint8_t> yes = {'b', 'p', 'l', 'i', 's', 't', '0', '0', 9, 8, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0,
+                                        0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9};
+      std::vector<uint8_t> pair, dict, satt;
+      atom(pair, cc("idxk"), {10, 0});
+      atom(pair, cc("bulv"), yes);
+      atom(dict, cc("keyv"), pair);
+      atom(satt, cc("dict"), dict);
+      atom(body, cc("satt"), satt);
+    }
+    atom(body, cc("sdat"), unit);
+    atom(sbuf, cc("sbuf"), body);
+    { std::lock_guard<std::mutex> l(lock); inFlight.insert(frame); }
+    assert(send(message(cc("dfrm"), [&](Writer &w) {
+      w.s64(cc(",frm"), frame);
+      w.u32(cc(",dfl"), 3);
+      w.raw(cc(",sbf"), cc("=sbf"), sbuf.data(), uint32_t(sbuf.size()));
+    })) == 0);
+  }
+  // The oldest request once more, a Dbuf with a surface.
+  void give()
+  {
+    std::vector<uint8_t> m;
+    Header h;
+    {
+      std::lock_guard<std::mutex> l(lock);
+      m = requests.front();
+      assert(header(m.data(), uint32_t(m.size()), h) && h.type == cc("Dbuf"));
+      requests.erase(requests.begin());
+    }
+    uint8_t reply[160];
+    const uint8_t name[16] = {1, 2, 3};
+    const uint32_t id = ++surface;
+    Writer w(reply, sizeof reply);
+    w.header(h.type, FlagGuestReply, uuid, h.request);
+    w.s32(cc(",err"), 0);
+    w.raw(cc(",uui"), cc("=uui"), name, 16);
+    assert(w.ok() && baldur_video_vthost_message(host, reply, w.size(), &id, 1) == 0);
   }
   // Asynchronous frames (,dfl 1), or 3 for one that shows no picture.
   uint64_t decode(int64_t frame, uint32_t flags = 1)
@@ -324,6 +401,97 @@ void droppedWhileWaiting()
   assert(g.invalidated() && std::chrono::steady_clock::now() - began < std::chrono::milliseconds(500));
 }
 
+// What the firmware is given at each level: a CRA stays a CRA; only with baldur-video-fix=3, and only with the mark of a jump, it starts a new
+// sequence (BLA_W_LP), and the picture that leans on what was before it is left out. Everything after it goes there as it came.
+void jumps()
+{
+  const hevcfixture::Fixture film;
+  for (unsigned level = 0; level <= 3; ++level) {
+    baldurvideo::gFix = level >= 1, baldurvideo::gRoom = level >= 2, baldurvideo::gJump = level >= 3;
+    Guest g;
+    g.startHevc(film.hvcc);
+    const struct { uint8_t type, poc; bool marked; uint8_t sent; } pictures[] = {
+        {19, 0, false, 19}, {21, 8, false, 21}, {9, 4, false, 9}, {21, 40, true, uint8_t(level == 3 ? 16 : 21)}, {9, 36, false, uint8_t(level == 3 ? 0 : 9)},
+        {1, 44, false, 1}, {21, 52, false, 21}, {9, 48, false, 9}};
+    int64_t frame = 0;
+    size_t sent = 0;
+    for (const auto &p : pictures) {
+      g.decodeHevc(frame, film.slice(p.type, p.type < 16 ? 1 : 2, 0, 0, 1, p.poc), p.marked);
+      if (p.sent) {
+        std::vector<uint8_t> unit;
+        g.wait([&] { std::lock_guard<std::mutex> l(firmware.lock); return firmware.units.size() == sent + 1; });
+        { std::lock_guard<std::mutex> l(firmware.lock); unit = firmware.units[sent++]; }
+        const auto original = film.slice(p.type, p.type < 16 ? 1 : 2, 0, 0, 1, p.poc);
+        assert(unit.size() >= original.size() + 4 && (sent == 1 || unit.size() == original.size() + 4));
+        const uint8_t *nal = unit.data() + unit.size() - original.size();
+        assert((nal[0] >> 1 & 63) == p.sent && std::equal(original.begin() + 1, original.end(), nal + 1));
+        firmware.change([&] { firmware.ready.push_back(uint64_t(frame)); });
+      }
+      g.waitRequests(1);
+      g.answer();
+      assert(g.completed.at(frame).first == 0);
+      ++frame;
+    }
+    std::lock_guard<std::mutex> l(firmware.lock);
+    assert(firmware.units.size() == sent);
+  }
+  baldurvideo::gFix = true, baldurvideo::gRoom = baldurvideo::gJump = false;
+}
+
+// Films with damaged pictures, frames that show nothing and surfaces the guest has not got, in any order. The firmware model decodes only into a
+// buffer it holds: a surface that is counted and is not there stops the film. Every frame completes, none is left over and the session goes on.
+void damagedPictures(bool word)
+{
+  baldurvideo::gJump = word;
+  firmware.books = true;
+  IOMemoryDescriptor::physical = true;
+  for (uint32_t seed = 1; seed <= (word ? 400u : 1u); ++seed) {
+    uint32_t random = seed * 2654435761u;
+    const auto one = [&](uint32_t in) { random = random * 1103515245u + 12345u; return word && (random >> 16) % in == 0; };
+    Guest g;
+    g.start();
+    const int64_t frames = 40;
+    int64_t sent = 0, shown = 0;              // frames count from 0: that is a number too
+    std::map<int64_t, bool> damaged, hidden;
+    const auto done = [&] { std::lock_guard<std::mutex> l(g.lock); return int64_t(g.completed.size()); };
+    const auto began = std::chrono::steady_clock::now();
+    while (done() < frames) {
+      assert(std::chrono::steady_clock::now() - began < std::chrono::seconds(4));     // the film stands still
+      if (sent < frames && sent - done() < 4) {
+        hidden[sent] = one(9);
+        g.decode(sent, hidden[sent] ? 3 : 1);
+        ++sent;
+      }
+      firmware.change([&] {
+        while (shown < int64_t(firmware.submitted.size())) {
+          const uint64_t token = firmware.submitted[size_t(shown++)];
+          damaged[int64_t(token)] = one(5);        // a hidden one can be whole as well
+          firmware.pictures.push_back({token, damaged[int64_t(token)], one(3), one(2) ? random >> 20 : 0});
+        }
+      });
+      bool any = false, surface = false;
+      {
+        std::unique_lock<std::mutex> l(g.lock);
+        any = g.event.wait_for(l, std::chrono::milliseconds(2), [&] { return !g.requests.empty(); });
+        Header h;
+        if (any) assert(header(g.requests.front().data(), uint32_t(g.requests.front().size()), h)), surface = h.type == cc("Dbuf");
+      }
+      if (any && surface && !one(6)) g.give();
+      else if (any) g.answer();
+    }
+    // A picture that had to be copied and whose second surface the guest has not got either fails alone; a damaged one is no error.
+    for (int64_t f = 0; f < frames; ++f) assert(!(damaged[f] || hidden[f]) || g.completed[f].first == 0);
+    g.sendInvalidate();
+    assert(g.invalidateAnswer() == 0);
+    assert(g.send(g.message(cc("-dec"))) == 0);
+    std::lock_guard<std::mutex> l(firmware.lock);
+    assert(firmware.pictures.empty());
+  }
+  firmware.books = false;
+  IOMemoryDescriptor::physical = false;
+  baldurvideo::gJump = false;
+}
+
 void nothingInFlight()
 {
   Guest g;
@@ -335,16 +503,22 @@ void nothingInFlight()
 } // namespace
 
 namespace sm8750video { namespace vtsurface {
-OSObject *rootLookupSurface(OSObject *, uint32_t, task_t) { return nullptr; }
-IOMemoryDescriptor *surfaceMemory(const OSObject *) { return nullptr; }
+// 320x240 in 420v, as the decoder writes it.
+struct Surface : OSObject {
+  std::vector<uint8_t> bytes = std::vector<uint8_t>(147456);
+  IOMemoryDescriptor memory;
+  Surface() { memory.addr = bytes.data(); memory.len = bytes.size(); }
+};
+OSObject *rootLookupSurface(OSObject *, uint32_t, task_t) { return firmware.books ? new Surface() : nullptr; }
+IOMemoryDescriptor *surfaceMemory(const OSObject *s) { return const_cast<IOMemoryDescriptor *>(&static_cast<const Surface *>(s)->memory); }
 uint64_t surfaceAllocOffset(const OSObject *) { return 0; }
-uint64_t surfaceAllocSize(const OSObject *) { return 0; }
-uint32_t surfacePixelFormat(const OSObject *) { return 0; }
-uint32_t surfacePlaneCount(const OSObject *) { return 0; }
-uint64_t surfacePlaneWidth(const OSObject *, uint32_t) { return 0; }
-uint64_t surfacePlaneHeight(const OSObject *, uint32_t) { return 0; }
-uint64_t surfacePlaneOffset(const OSObject *, uint32_t) { return 0; }
-uint64_t surfacePlaneBytesPerRow(const OSObject *, uint32_t) { return 0; }
+uint64_t surfaceAllocSize(const OSObject *) { return 147456; }
+uint32_t surfacePixelFormat(const OSObject *) { return cc("420v"); }
+uint32_t surfacePlaneCount(const OSObject *) { return 2; }
+uint64_t surfacePlaneWidth(const OSObject *, uint32_t p) { return p ? 160 : 320; }
+uint64_t surfacePlaneHeight(const OSObject *, uint32_t p) { return p ? 120 : 240; }
+uint64_t surfacePlaneOffset(const OSObject *, uint32_t p) { return p ? 98304 : 0; }
+uint64_t surfacePlaneBytesPerRow(const OSObject *, uint32_t) { return 384; }
 uint8_t surfacePlaneCompression(const OSObject *, uint32_t) { return 0; }
 IOReturn deviceLockSurface(OSObject *, uint32_t) { return kIOReturnSuccess; }
 IOReturn deviceUnlockSurface(OSObject *, uint32_t) { return kIOReturnSuccess; }
@@ -352,8 +526,8 @@ IOReturn deviceUnlockSurface(OSObject *, uint32_t) { return kIOReturnSuccess; }
 
 extern "C" {
 int arm_aperture_contains_pa(unsigned long long) { return 0; }
-boolean_t pmap_valid_address(uint64_t) { return 0; }
-vm_offset_t phystokv_range(uint64_t, vm_size_t *) { return 0; }
+boolean_t pmap_valid_address(uint64_t) { return firmware.books; }
+vm_offset_t phystokv_range(uint64_t pa, vm_size_t *) { return vm_offset_t(pa); }
 unsigned baldur_video_vtenc_inventory(Plist *, int *, unsigned) { return 0; }
 int baldur_video_vtenc_message(void **, const sm8750video::vtenc::HostCallbacks *, const uint8_t *, uint32_t, const uint32_t *,
                               unsigned) { return -1; }
@@ -368,13 +542,19 @@ int baldur_video_native_open(uint32_t *session)
   firmware.error = 0;
   firmware.submitted.clear();
   firmware.ready.clear();
+  firmware.raws.assign(8, {});
+  firmware.order.clear();
+  firmware.pictures.clear();
+  firmware.units.clear();
+  firmware.slots.clear();
   *session = firmware.session = 1;
   return 0;
 }
 int baldur_video_native_prepare(uint32_t, const sm8750video::codec::Config *) { return 0; }
-int baldur_video_native_submit(uint32_t, const uint8_t *, uint32_t, uint64_t token, const sm8750video::codec::Config *)
+int baldur_video_native_submit(uint32_t, const uint8_t *bytes, uint32_t size, uint64_t token, const sm8750video::codec::Config *)
 {
   std::lock_guard<std::mutex> l(firmware.lock);
+  firmware.units.emplace_back(bytes, bytes + size);
   firmware.submitted.push_back(token);
   return 0;
 }
@@ -382,6 +562,27 @@ int baldur_video_native_poll(uint32_t, sm8750video::native::Frame *frame)
 {
   std::lock_guard<std::mutex> l(firmware.lock);
   if (firmware.error) return firmware.error;
+  if (firmware.books) {
+    if (frame->hasFrame() || firmware.pictures.empty()) return 1;
+    const auto picture = firmware.pictures.front();
+    if (!(picture.damaged && picture.keeps) && firmware.order.empty()) return 1;
+    firmware.pictures.erase(firmware.pictures.begin());
+    frame->token = picture.token;
+    frame->noOutput = picture.damaged;
+    if (picture.damaged && picture.keeps) return 0;
+    const auto taken = firmware.order.begin() + picture.pick % firmware.order.size();   // any of those it holds
+    frame->index = *taken;
+    firmware.order.erase(taken);
+    auto &raw = firmware.raws[frame->index];
+    raw.held = false, raw.loaned = true;
+    frame->zeroCopySlot = raw.slot;
+    if (raw.slot < 0 && !picture.damaged) {
+      auto *memory = new IOMemoryDescriptor();
+      memory->addr = firmware.memory.data(), memory->len = firmware.memory.size();
+      frame->memory = memory, frame->cpu = firmware.memory.data(), frame->length = uint32_t(firmware.memory.size());
+    }
+    return 0;
+  }
   if (frame->hasFrame() || firmware.ready.empty() || firmware.submitted.empty()) return 1;
   frame->noOutput = true;
   frame->token = firmware.ready.front();
@@ -389,17 +590,48 @@ int baldur_video_native_poll(uint32_t, sm8750video::native::Frame *frame)
   return 0;
 }
 int baldur_video_native_frame_release(uint32_t, sm8750video::native::Frame *frame) { *frame = {}; return 0; }
-int baldur_video_native_frame_release_ext(uint32_t, sm8750video::native::Frame *frame, uint32_t, int, bool)
+int baldur_video_native_frame_release_ext(uint32_t, sm8750video::native::Frame *frame, uint32_t, int slot, bool requeue)
 {
+  if (firmware.books) {
+    std::lock_guard<std::mutex> l(firmware.lock);
+    if (frame->memory) frame->memory->release();
+    if (frame->index != ~0u) {
+      assert(firmware.raws[frame->index].loaned);
+      firmware.raws[frame->index].loaned = false;
+      if (frame->zeroCopySlot >= 0 && (!requeue || slot != frame->zeroCopySlot)) assert(firmware.slots.erase(frame->zeroCopySlot) == 1);
+      if (requeue) firmware.take(frame->index, slot);
+    } else assert(!requeue || slot < 0);
+  }
   *frame = {};
   return 0;
 }
 bool baldur_video_native_layout(uint32_t, sm8750video::native::Layout *out) { *out = {}; return true; }
 bool baldur_video_native_zerocopy_init(uint32_t) { return true; }
-int baldur_video_native_zerocopy_bind(uint32_t, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t *, int *) { return 1; }
+int baldur_video_native_zerocopy_bind(uint32_t, IOMemoryDescriptor *, uint64_t, uint32_t, uint32_t *iova, int *slot)
+{
+  if (!firmware.books) return 1;
+  std::lock_guard<std::mutex> l(firmware.lock);
+  if (firmware.nextSlot % 7 == 6) { ++firmware.nextSlot; return 1; }   // now and then no place: that surface is copied to
+  *slot = firmware.nextSlot++;
+  *iova = 0x40000000;
+  firmware.slots.insert(*slot);
+  return 0;
+}
 void baldur_video_native_zerocopy_release_inflight(uint32_t, int) {}
-int baldur_video_native_raw_free_index(uint32_t) { return 0; }
-int baldur_video_native_raw_requeue(uint32_t, uint32_t, uint32_t, int) { return 0; }
+int baldur_video_native_raw_free_index(uint32_t)
+{
+  if (!firmware.books) return 0;
+  std::lock_guard<std::mutex> l(firmware.lock);
+  for (unsigned i = 0; i < firmware.raws.size(); ++i) if (!firmware.raws[i].held && !firmware.raws[i].loaned) return int(i);
+  return -1;
+}
+int baldur_video_native_raw_requeue(uint32_t, uint32_t index, uint32_t, int slot)
+{
+  if (!firmware.books) return 0;
+  std::lock_guard<std::mutex> l(firmware.lock);
+  firmware.take(index, slot);
+  return 0;
+}
 void baldur_video_native_cancel(uint32_t) {}
 int baldur_video_native_drain(uint32_t) { return 0; }
 int baldur_video_native_drain_status(uint32_t, uint64_t *) { return 1; }
@@ -425,8 +657,22 @@ uint64_t baldur_video_native_deadline_us(uint32_t) { return UINT64_MAX; }
 uint64_t baldur_video_native_irq_count(void) { return 0; }
 }
 
+// The driver reads the cache line's size to clean what it copied. macOS traps that instruction outside the kernel: answered here, 64 bytes.
+void cacheType(int, siginfo_t *, void *context)
+{
+  auto &state = static_cast<ucontext_t *>(context)->uc_mcontext->__ss;
+  const uint32_t instruction = *reinterpret_cast<const uint32_t *>(state.__pc);
+  if ((instruction & ~31u) != 0xd53b0020u) { std::signal(SIGILL, SIG_DFL); return; }
+  if ((instruction & 31) < 29) state.__x[instruction & 31] = 0x8444c004;
+  state.__pc += 4;
+}
+
 int main()
 {
+  struct sigaction action = {};
+  action.sa_sigaction = cacheType;
+  action.sa_flags = SA_SIGINFO;
+  sigaction(SIGILL, &action, nullptr);
   before();
   baldurvideo::gFix = true;
   framesInFirmware();
@@ -439,5 +685,8 @@ int main()
   fullQueue();
   fullQueueHeldAdmission();
   droppedWhileWaiting();
+  jumps();
+  damagedPictures(false);
+  damagedPictures(true);
   std::puts("VT decoder host session PASS: every frame completes before dinv is answered");
 }

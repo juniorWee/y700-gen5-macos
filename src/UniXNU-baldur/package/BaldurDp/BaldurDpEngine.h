@@ -7,6 +7,7 @@
 #include "BaldurDpLink.h"
 #include "BaldurDpPlug.h"
 #include "BaldurDpScan.h"
+#include "BaldurDpSmmu.h"
 #include "BaldurDpSound.h"
 
 namespace {
@@ -27,6 +28,9 @@ struct Engine {
     Display display;
     Link link;
     Scan scan;
+    Translation translation;                                        // baldur-dp-direct: the controller reads macOS's surfaces through it
+    uint64_t tablePa;                                               // its table (BaldurDpDirect.h, built by BaldurDp.cpp); 0: no direct scan-out
+    uint32_t faults;                                                // accesses the SMMU refused since translation went on
     Sound sound;                                                    // on only between shows() and the next change of anything
     ModeList list;
     PlugReport now;                                                 // the bottom connector's last report
@@ -166,6 +170,13 @@ struct Engine {
         }
         if (gone()) return false;
         if (!keep && !display.clear(display.context, m)) return false;
+        if (tablePa && !translation.active()) {                     // once: it stays on, the panel's and our frames translate one to one
+            next("translation for the display's stream");
+            if (!translation.enable(tablePa)) {
+                dp_log("the display's stream does not translate (%s): every picture is copied", translation.why ? translation.why : "no reason kept");
+                tablePa = 0;
+            }
+        }
         next("display path");
         if (!scan.start(m, uint32_t(kFrame[onScreen]), m.w * 4)) return false;
         link.handOver();
@@ -352,6 +363,10 @@ struct Engine {
         }
         if (!link.displayAwake()) return failed("the display controller's clock");
         const uint32_t frames = scan.frames(), late = scan.late();
+        uint64_t far = 0;
+        uint32_t fsr = 0, syndrome = 0;
+        if (translation.fault(&far, &fsr, &syndrome) && faults++ < 10)
+            dp_log("the SMMU refused the display's access to %#llx (fault %08x, syndrome %08x; frame %u)", static_cast<unsigned long long>(far), fsr, syndrome, frames);
         if (frames == lastFrames) return again("no frames for a second");
         if (t >= tellAt) {
             const uint64_t shown = (t - shownAt) / 1000;

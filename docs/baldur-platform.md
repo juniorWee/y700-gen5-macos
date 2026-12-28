@@ -96,20 +96,31 @@ second start hung too, so a restart alone is no cure. Not known: whether Android
 
 **The connectors through UCSI (`baldur-typec=1`, kernel 128, `work/drivers/usb-plug`).** The first and only thing that goes to UCSI (owner 32779), and only
 with the word spelled exactly `baldur-typec=1`: from the link thread, 3 s after the channel is up, the UCSI block is read (1.x: 48 bytes, 2.x: 528; log 164:
-UCSI 2.1, 528), a busy boot loader command is waited for and what it left unacknowledged is acknowledged, `SET_NOTIFICATION_ENABLE` goes first (command
-complete, error, connect and partner changes: a policy manager may ignore everything else before it), then a round of `GET_CONNECTOR_STATUS` over both
-connectors, and a round again after every notice, every connector change the CCI shows, and every 10 s without one; every command gets its `ACK_CC_CI`, a
-change only together with the status that answered it. No reset, no role, no contract. What each connector holds (a plug, a partner in an alternate mode,
-a charger) goes to the USB driver's rule for its data lines (`docs/baldur-usb.md` "The rule for the lines") and to the log: `BALDUR Platform: typec:
-connector 2 (side): a plug, a device, powered by the tablet`; each round logs both connectors' raw status words (`round 3: CCI …; connector 1: …,
-connector 2: …; N notices, N changes`). A "nothing" is weak until the firmware has shown that it reports changes at all (a connector change in the CCI,
-or a status that differs from the last one): in log 164 it reported both connectors empty at boot and never a change afterwards, while the owner plugged
-and unplugged for ten minutes; the USB driver takes a weak "nothing" as unknown. A lost answer, a refused write, a command that errs or does not complete
-in 3 s: three in a row and it gives up for the boot (`given up for this boot`), also when the channel comes back; when the channel goes or it gives up,
-the USB driver hears that the connectors are unknown again. Off without the word: then nothing goes to UCSI, as before.
+UCSI 2.1, 528), a busy boot loader command is waited for and what it left unacknowledged is acknowledged (before any status: what it left is no evidence of
+anything), `SET_NOTIFICATION_ENABLE` goes first (command complete, error, connect and partner changes: a policy manager may ignore everything else before
+it), then a round of `GET_CONNECTOR_STATUS` over both connectors, and a round again after a connector change the CCI shows, after a notice that shows none
+as long as such rounds find a change (two in a row that find none, or a change the firmware leaves shown after its ACK, and rounds come with the poll
+only, until one finds a change), and about every 10 s from the last block read in any case; every command gets its `ACK_CC_CI`, a change together with the
+status that answered it. No reset, no role, no contract. What each connector holds (a plug, a partner in an alternate mode, a charger) goes to the USB
+driver's rule for its data lines (`docs/baldur-usb.md` "The rule for the lines") and to the log: `BALDUR Platform: typec: connector 2 (side): a plug, a
+device, powered by the tablet`; each round logs what started it, the CCI before it, both connectors' raw status words (`no answer` for a status that
+failed), the notices so far (and how many came while idle), the connect changes and the status errors per connector, and which connectors are trusted
+(`round 3 by the poll: CCI …; connector 1: …, connector 2: …; 4 notices (0 idle), changes 1/0, errors 0/0; trusted: bottom`). A connector's "nothing"
+is weak until the firmware has shown that it reports that connector's changes: a connector change in the CCI answered by that connector's status, or
+its connect status (bit 19) differing from the last one read on this channel session; the USB driver takes a weak "nothing" as unknown. Log 164 showed
+no notice and no connector change while the owner plugged and unplugged for ten minutes; whether the status changes at all is what the rounds will show.
+A lost answer, a refused write, a command that errs or does not complete in 3 s (one still busy is waited for, not written over, a failure each 3 s):
+three in a row and it gives up for the boot (`given up for this boot`), also when the channel comes back; a read that fails is read again, never the
+command (it may have gone through). One connector whose status fails three times in a row is withdrawn on its own (`unknown to the USB driver until
+its status answers again`) and asked again by the poll, with one retry at once before that. When the channel goes or the reader gives up, the USB
+driver hears that the connectors are unknown again, and what the firmware showed before (the trust, the last status words) is forgotten. Off without
+the word: then nothing goes to UCSI, as before.
 `package/BaldurPlatform/BaldurTypec.h`; the host test `tests/typec_look.cpp` runs a model of the firmware's block, written with the specification's own bit
-values, through the start, plugs, two changes at once, a firmware that changes its status but never indicates a change (log 164), errors, lost answers, a
-busy or silent or refusing firmware, and a 2.x block.
+values, through the start, plugs, two changes at once and two on one connector, a firmware that changes its status but never indicates a change (log 164),
+one whose bottom connector works and whose side is dead, one that notifies every ACK late, one that leaves a change shown, one connector whose status
+always errs, a read that fails after the command was taken, a command busy past its time, a firmware restarted while the channel was down, the boot
+loader's leftovers and a connector number this tablet has not, errors, lost answers, a busy or silent or refusing firmware, a 2.x block, and the
+mapping of every kind of report to what the USB driver is told.
 
 ## Buttons
 

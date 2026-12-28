@@ -9,6 +9,7 @@
 //   baldur-screens --characters APP   how many characters the text in front of that program has, for a test of a keyboard, and after how many the insertion
 //                                     point is. Not which
 //   baldur-screens --fill APP         that program's window as large as the desktop, for a test that has to know where its text is
+//   baldur-screens --place APP X Y WIDTH HEIGHT        that program's window there, in points from the upper left corner
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 
@@ -226,15 +227,15 @@ static bool named(NSRunningApplication *app, const char *name)
     return [app.bundleIdentifier isEqualToString:want] || [app.bundleIdentifier.pathExtension isEqualToString:want];
 }
 
-static int fill(const char *name)
+static int place(const char *name, const CGRect *there)       // NULL: the whole desktop
 {
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         if (!named(app, name)) continue;
         AXUIElementRef e = AXUIElementCreateApplication(app.processIdentifier);
         id window = attribute(e, kAXFocusedWindowAttribute);
         const NSRect all = NSScreen.screens.firstObject.frame, room = NSScreen.screens.firstObject.visibleFrame;
-        CGPoint at = {NSMinX(room), NSMaxY(all) - NSMaxY(room)};
-        CGSize size = room.size;
+        CGPoint at = there ? there->origin : CGPointMake(NSMinX(room), NSMaxY(all) - NSMaxY(room));
+        CGSize size = there ? there->size : room.size;
         id where = CFBridgingRelease(AXValueCreate(kAXValueTypeCGPoint, &at)), large = CFBridgingRelease(AXValueCreate(kAXValueTypeCGSize, &size));
         const AXError moved = window ? AXUIElementSetAttributeValue((__bridge AXUIElementRef)window, kAXPositionAttribute, (__bridge CFTypeRef)where) : kAXErrorNoValue;
         const AXError sized = window ? AXUIElementSetAttributeValue((__bridge AXUIElementRef)window, kAXSizeAttribute, (__bridge CFTypeRef)large) : kAXErrorNoValue;
@@ -273,8 +274,9 @@ int main(int argc, char **argv)
         if (argc == 2 && !strcmp(argv[1], "--try")) return tryAll();
         if (argc >= 2 && !strcmp(argv[1], "--page")) return page(argc > 2 ? argv[2] : NULL);
         if (argc == 3 && !strcmp(argv[1], "--characters")) return characters(argv[2]);
-        if (argc == 3 && !strcmp(argv[1], "--fill")) return fill(argv[2]);
-        fputs("usage: baldur-screens --list | --try | --page [NAME] | --characters APP | --fill APP\n", stderr);
+        if (argc == 3 && !strcmp(argv[1], "--fill")) return place(argv[2], NULL);
+        if (argc == 7 && !strcmp(argv[1], "--place")) return place(argv[2], &(CGRect){{atof(argv[3]), atof(argv[4])}, {atof(argv[5]), atof(argv[6])}});
+        fputs("usage: baldur-screens --list | --try | --page [NAME] | --characters APP | --fill APP | --place APP X Y WIDTH HEIGHT\n", stderr);
         return 2;
     }
 }

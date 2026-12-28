@@ -113,7 +113,13 @@ public:
   uint64_t getLength() const { return len; }
   IOReturn prepare(IOOptionBits = 0) { return kIOReturnSuccess; }
   IOReturn complete(IOOptionBits = 0) { return kIOReturnSuccess; }
-  addr64_t getPhysicalSegment(IOByteCount, IOByteCount *, IOOptionBits) { return 0; }
+  static inline bool physical = false;      // a test that lets the driver copy: memory is where its address says
+  addr64_t getPhysicalSegment(IOByteCount off, IOByteCount *length, IOOptionBits)
+  {
+    if (!physical || off >= len) return 0;
+    *length = len - off;
+    return addr64_t(static_cast<uint8_t *>(addr) + off);
+  }
   IOMemoryMap *createMappingInTask(task_t, uint64_t, IOOptionBits, uint64_t off = 0, uint64_t mapLen = 0)
   {
     auto *m = new IOMemoryMap();

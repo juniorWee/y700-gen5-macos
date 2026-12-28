@@ -328,14 +328,18 @@ All 47 repositories of which we have a copy fetched again at 13:30 (+08), eight 
 
 ### Our base: UniXNU 733ec93 (21 December) to 44ed3bf (28 December)
 
-41 commits, 51 files outside their documentation. **Tried in a copy, `work/unixnu-next` (its README has the plan, the conflicts and what waits); `src/` stays on 733ec93 until the lab has passed the image `base44`.**
+41 commits, 51 files outside their documentation. **`src/` stands on 44ed3bf since the afternoon of 28 December** (kernel 133; `kernel.macho` `b5e0c7cae44c3179…`, image `base133` `7245d44ef2458b20…`). Two unattended rounds passed: `base44` from a copy (log 168) and `base133` from `src/` (log 175).
+
+**The verdict:** twice ten minutes of macOS, the desktop, a clean restart and no new crash report, read against day109 on the old base (log 156). In log 175 the Photos widget's icon is cut at the top in every picture, in none of the 28 earlier rounds that show it; seen once, not explained. The Data volume is now known to macOS as the system's own, and macOS renews its list of networks after our scans. No session's work had to be changed for the move. The everyday candidate is `day110` (kernel 133, day109's words); it waits for the owner's checks and a night of use.
+
+**The owner's checks on day110** (in full: `work/unixnu-next/README.md`): System Settings > General > Storage shows the volumes; `f=/bin/ls; ls -li $f /.vol/$(stat -f %d $f)/$(stat -f %i $f)` in Terminal gives the same number twice; the picture lifts over the docked keyboard with 26 keys; the hub at the side connector works and comes back after a pull; the monitor at the bottom connector, hub first, then the other order; the Photos widget is whole; a night of use. Not covered by the two rounds: all of these, sleep, films, games.
 
 | What it brings | For us |
 |---|---|
 | A guard for a panic at shutdown; a page that cannot be decrypted ends the program instead of asking for ever | Corrections of paths we use |
 | System Settings > Storage shows the volumes; the system and data volumes appear as one group. The file numbers a program sees change once | Replaces our `0125`; Spotlight and the like may look at everything again |
 | Entitlements and team of programs signed again on the tablet | Which program here needs it was not looked at |
-| Processor interrupts sent another way (`armcpu-spi-ipi`, now on), USB devices as power children (`platform-pm-tree`, new and on) | **Both off in the first image**: each its own trial later |
+| Processor interrupts sent another way (`armcpu-spi-ipi`, now on), USB devices as power children (`platform-pm-tree`, new and on) | **Both off**, by a patch of ours that makes off the default (`patches/unixnu/0006`): each its own trial later |
 | Two jobs at the start: secure token off, Spotlight off | Both off in our `board.toml`: the first would end our own secure token |
 | GopFramebuffer `526b52c`, Adreno740 `9bf9160` | **Held at the old versions**: 28 of the display's text edits no longer fit |
 
@@ -343,7 +347,7 @@ All 47 repositories of which we have a copy fetched again at 13:30 (+08), eight 
 
 | Folder, word | What it takes over | What it does for us | Risk |
 |---|---|---|---|
-| `work/drivers/wifi-scanlist`, no word | The idea of Ath12kWifi `73de387`, sheng PR 328, a414339491 `c35f199` | In kernel 132. Reviewed by GPT-6.3 Astra: five corrections, two of them to older faults of our own scan code. macOS is told that the list of networks is new when it has read it after a scan. Without the message location services have to ask for scans of their own. Expected, not seen yet | Low: one message per scan |
+| `work/drivers/wifi-scanlist`, no word | The idea of Ath12kWifi `73de387`, sheng PR 328, a414339491 `c35f199` | In kernel 132. Reviewed by GPT-6.3 Astra: five corrections, two of them to older faults of our own scan code. macOS is told that the list of networks is new when it has read it after a scan. Without the message location services have to ask for scans of their own. **Seen in log 168** (our own message also in log 175)**:** the system's Wi-Fi service took the message and renewed its list; whether the place is found sooner was not measured | Low: one message per scan |
 
 ### The same tablet: bobsixsixsix-boop/legion-y700-macos (`a4b00eb`, 25 December, new here)
 

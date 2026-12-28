@@ -18,7 +18,7 @@ CHECK=0 REFRESH=0 REF="" ONLY="" BAD=0
 
 # name | folder | repository | commit | what it is for
 PINS='
-unixnu|src/UniXNU|https://github.com/UniXNU/UniXNU.git|733ec93c4b6e41e9b08eef71c7062a9f4758418f|kernel build, boot loader, payload
+unixnu|src/UniXNU|https://github.com/UniXNU/UniXNU.git|44ed3bf26dbbb74b9711cd4b975dabee67ca78bf|kernel build, boot loader, payload
 mu-silicium|src/Mu-Silicium|https://github.com/Project-Silicium/Mu-Silicium.git|08e225dcf92bf954fae48ac6eda3d2d572191d12|UEFI
 shengufs|src/ShengUfs|https://github.com/UniXNU/ShengUfs.git|31f953f472bc6c06a0483585583283a7fb3ff2ce|storage driver
 ath12k|work/drivers/wifi/Ath12kWifi|https://github.com/UniXNU/Ath12kWifi.git|1846d2db2bc0adba9ce5a3de7283a958544ef94c|Wi-Fi driver core
@@ -92,10 +92,12 @@ take() {
   did "$name at $(echo "$commit" | cut -c1-12)"
 }
 
-# submodule PARENT PATH [REFERENCE PARENT]: the commit comes from PARENT, the address from its .gitmodules.
+# submodule PARENT PATH [REFERENCE PARENT] [COMMIT]: the commit comes from PARENT, the address from its .gitmodules. COMMIT holds a driver at another
+# one ("held" in upstream.lock.json); it is staged, because the builder checks out what the index names and would move the driver without a word.
 submodule() {
-  local parent=$1 path=$2 ref=${3:-} commit url="" key value
+  local parent=$1 path=$2 ref=${3:-} held=${4:-} commit url="" key value
   commit=$(git -C "$parent" rev-parse -q --verify "HEAD:$path") || { bad "$path is not in ${parent#$ROOT/}"; return 1; }
+  commit=${held:-$commit}
   while read -r key value; do
     if [ "$value" = "$path" ]; then url=$(git -C "$parent" config -f .gitmodules --get "${key%.path}.url"); break; fi
   done <<LIST
@@ -106,6 +108,8 @@ LIST
   if [ $CHECK = 0 ]; then
     git -C "$parent" submodule --quiet init -- "$path"
     git -C "$parent" submodule absorbgitdirs -- "$path" 2>/dev/null || true
+    [ -z "$held" ] || git -C "$parent" update-index --cacheinfo "160000,$held,$path"
+  elif [ -n "$held" ] && [ "$(git -C "$parent" rev-parse -q --verify ":$path")" != "$held" ]; then bad "$path is held at $held, which is not staged"; return 1
   fi
 }
 
@@ -145,7 +149,8 @@ export GIT_TERMINAL_PROMPT=0
 if want unixnu && get unixnu; then
   U=$ROOT/src/UniXNU
   for path in $(git -C "$U" config -f .gitmodules --get-regexp '^submodule\..*\.path$' | cut -d' ' -f2); do
-    submodule "$U" "$path" "${REF:+$REF/src/UniXNU}" || true
+    held=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("held", {}).get(sys.argv[2], ""))' "$BOARD/upstream.lock.json" "$path")
+    submodule "$U" "$path" "${REF:+$REF/src/UniXNU}" "$held" || true
   done
   for file in "$BOARD"/patches/unixnu/*.patch; do put "$U" "$file" || true; done
 fi

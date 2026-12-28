@@ -152,7 +152,16 @@ there, but every picture was copied (`scanned directly: 0 pictures, … 300 off`
 not translate: every picture is copied`. The touch driver routes its two DMA streams (0x536, 0x523; entries 0 and 1) to the display's bank 2, as the bank
 that passes addresses unchanged, and the Wi-Fi and audio drivers copy that route; their memory lies above 4 GiB, which our 32-bit table does not reach, so
 turning translation on in bank 2 would have faulted their DMA. The first version refused, rightly, and the round measured the copy path (`made in 4138 us
-on average (the copy itself 3611)`, as log 153). The fix below moves the stream to a bank of its own; not run yet.
+on average (the copy itself 3611)`, as log 153). The second version moved the stream to a bank of its own.
+
+**Run again, log 166 (kernel 127 of 15:19, `images/baldur-m3-dpdirect2-lab.img`):** refused once more, now with the reason: `SMMU: entry 0 shares the
+display's bank 2: the stream gets bank 77 of its own`, then `SMMU: bank 77 does not keep its setup (attributes 0001f000, 64-bit 00000001, control 00000127,
+table 004e0008 e8c59000, TCR 00038062 00803520, MAIR 00000044, fault 00000400)`. Every word read back as written but the control word: 0x127 for the 0x1127
+written. Bit 12 (ASIDPNE) is not kept by this SMMU; the USB driver's bank reads 0x27 for the 0x1027 it writes and verifies only the M bit. The 0x400 in the
+fault word is the read-only FORMAT bit (bank 2 shows it too in the panel's line). So the second version's own verification, added after the review, was
+the refusal; the rollback left bank 77 off and the route unmoved, the panel and the touch went on, and the round measured the copy path again. Third
+version: the control word is still written as Linux writes it, but only M, TRE, AFE and CFRE are required back (the log prints what it reads: `control
+00000127`), and the model keeps bit 12 out and the FORMAT bit in, as the tablet does. Not run yet.
 
 **Why there was a copy.** The DMA pipes' address registers hold 32 bits, and the memory macOS owns begins at physical 0x8c0000000. So every picture went
 through one of two 32 MiB frames in low DDR (0xbe000000, 0xc0000000), 4 ms of a processor each at 4K60 (log 153: `made in 4723 us on average (the copy
@@ -199,12 +208,17 @@ same way, once its own flush is taken up. A surface's stride that is not the fra
 
 **What the log shows.** At start `direct scan-out (baldur-dp-direct=1): table at …, 4 windows of 64 MiB from 0x40000000`; at the first mode `SMMU: entry 0
 shares the display's bank 2: the stream gets bank 77 of its own` and `SMMU: the display's stream translates: entry 2 80020800 -> bank 77 (its own; bank 2 is
-shared with entry 0 and stays as found), control 00001127, table …, ASID …`; the first picture `first picture from macOS, 3840x2160 of 3840x2160, scanned
+shared with others and stays as found), control 00000127, table …, ASID …`; the first picture `first picture from macOS, 3840x2160 of 3840x2160, scanned
 directly, pointed to in N us`; every 300 pictures the known `N pictures: made in … (the copy itself 0)` line, the copy figure 0 being the proof, followed by
 `scanned directly: N pictures, taken up … us after the flush on average, … at most, N later than one and a half refreshes; copied: … not whole, … half float,
 … stride, … too large, … no window, … pages, … not translated, … gone, … late; N surfaces mapped, N SMMU faults`. When the SMMU refused, the mode's line
 reads `the display's stream does not translate (REASON): every picture is copied`, preceded by the SMMU line with the numbers, and every `scanned directly`
-line ends with `; the stream does not translate: REASON`. The `showing for … s` line's `looks with underruns` must stay at 0 as in log 153. A refused access
+line ends with `; the stream does not translate: REASON`. The reasons: `no table within 40 bits`, the layout ones (`the stream is not routed to a bank`,
+`more than one entry covers the stream`, `the stream's entry covers other streams too`, `the stream's bank is not stage 1 with translation off and no
+fault`), `no bank is idle`, `no ASID is free`, `the bank does not finish a TLB invalidation`, `the bank does not keep its setup` (log 166's), `the stream's
+entry changed meanwhile` (all of these leave nothing routed to our bank), and after the route write `the stream's route write was ignored`, `the stream's
+route changed unexpectedly` and `the SMMU did not finish dropping the old route` (the bank stays on, and `the stream's route is in doubt from an earlier
+try` is the answer to any later try). The `showing for … s` line's `looks with underruns` must stay at 0 as in log 153. A refused access
 prints `the SMMU refused the display's access to … (fault …, syndrome …)`. Giving up prints `direct scan-out is given up for this plug: …` with the pipe's
 error words.
 
@@ -241,7 +255,10 @@ error words.
   route moves; there is no quiescing the panel), the global invalidation after the route change (the SMMU may cache the stream's mapping; the others'
   translations fill again), the idle-bank choice by inspection (no common owner of the SMMU exists among the drivers; the USB driver inspects the same
   way, minutes earlier at boot), the ASID choice by inspection, and the windows' rewrite order (a window is never rewritten while a pipe reads it, and it
-  is emptied and invalidated before it is filled).
+  is emptied and invalidated before it is filled). The third version (after log 166) was reviewed once more: the TLB sync and global invalidate words are
+  written all ones (a Qualcomm hypervisor drops a store of the zero register, Linux's dummy value), a doubtful route move is never tried again, the
+  entry's words are re-read right before the write, and the control, MAIR and TCR2 words are compared field by field; ASIDPNE and HUPCF are still
+  written, bank and ASID are still found by inspection.
 - *The GPU still drawing* is the fence wait, unchanged; the new danger is only the one above, drawing after the swap, which the retire-after-latch rule
   removes for the next swap's surface.
 

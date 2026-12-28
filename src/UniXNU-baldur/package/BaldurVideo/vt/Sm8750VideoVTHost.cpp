@@ -86,6 +86,8 @@ struct Session {
     sm8750video::vtsurface::Caller surface;   // held from its Dbuf reply until the frame is emitted
   } zcRaw[sm8750video::stream::Raws];
   bool frameDbufSent[sm8750video::stream::Credits] = {};
+  bool rawForFrame[sm8750video::stream::Raws] = {}; // an internal buffer went to the firmware in a frame's place: no surface came for it, or it shows nothing
+  unsigned spareSurfaces = 0; // surfaces the firmware holds beyond one for each frame: a frame that asked for one had no picture
   uint64_t currentToken=0;
   bool current=false, currentAccepted=false, currentEmitted=false, currentImage=false;
   int currentError=0;
@@ -397,6 +399,7 @@ void worker(void *arg,wait_result_t){
             if(freeIdx<0){failure(s,31,replyError?replyError:kDecodeError);break;}
             const int rrc=baldur_video_native_raw_requeue(s->native,uint32_t(freeIdx),0,-1);
             if(rrc){failure(s,74,rrc);break;}
+            if(freeIdx<int(sm8750video::stream::Raws))s->rawForFrame[freeIdx]=true;
             ++s->zcRefused;
             if(s->zcRefused==1||strcmp(s->zcLastRefusal,"dbuf-unavailable"))
               baldur_video_log("vt: zerocopy copy-fallback dbuf-unavailable session %u err %d surf %u",
@@ -504,8 +507,14 @@ void worker(void *arg,wait_result_t){
             if((zr.direct&&zr.slot!=s->frame.zeroCopySlot)||(!zr.direct&&s->frame.zeroCopySlot>=0)){failure(s,75,kBadData);break;}
             nextIova=zr.direct?zr.iova:0;nextSlot=zr.direct?zr.slot:-1;requeue=true;
           }else if(s->frame.zeroCopySlot>=0){failure(s,75,kBadData);break;}
+          // The firmware holds one buffer for each frame that asked. What is left over when a frame asked and its buffer stays there is a spare
+          // one; a buffer that went there in another frame's place goes back if this frame had asked for none.
+          const uint32_t at=s->frame.index;const bool own=at<sm8750video::stream::Raws&&s->rawForFrame[at],asked=s->frameDbufSent[fIdx];
+          if(baldurvideo::gJump&&!s->tiles&&own&&!asked)requeue=true;
           const int released=baldur_video_native_frame_release_ext(s->native,&s->frame,nextIova,nextSlot,requeue);
           if(released){failure(s,74,released);break;}
+          if(own&&!requeue)s->rawForFrame[at]=false;
+          if(baldurvideo::gJump&&!s->tiles&&asked&&!(own&&!requeue))++s->spareSurfaces;
           if(s->tiles)emitTile(s,unsigned(fIdx),0,false);else emitFrame(s,0);
         }else if(s->frame.index<sm8750video::stream::Raws&&s->zcRaw[s->frame.index].active){
           auto &zr=s->zcRaw[s->frame.index];
@@ -545,10 +554,12 @@ void worker(void *arg,wait_result_t){
         }else{
           if(s->frame.zeroCopySlot>=0){failure(s,75,kBadData);break;}
           uint64_t dbufTok=s->currentToken;
+          const bool own=s->frame.index<sm8750video::stream::Raws&&s->rawForFrame[s->frame.index]; // went there in a frame's place: no surface is left over
+          if(own)s->rawForFrame[s->frame.index]=false;
           IOLockLock(s->lock);
           if(fIdx>=0&&!s->frameDbufSent[fIdx]){
             s->frameDbufSent[fIdx]=true;
-          }else{
+          }else if(!baldurvideo::gJump||!own){
             dbufTok=0;
             int bestIdx=-1;uint64_t bestSerial=UINT64_MAX;
             for(unsigned i=0;i<sm8750video::stream::Credits;++i){
@@ -560,9 +571,10 @@ void worker(void *arg,wait_result_t){
               }
             }
             if(bestIdx>=0){s->frameDbufSent[bestIdx]=true;dbufTok=s->frames.frames[bestIdx].token;}
+            else if(baldurvideo::gJump){dbufTok=s->currentToken;++s->spareSurfaces;}
           }
           IOLockUnlock(s->lock);
-          if(dbufTok){
+          if(dbufTok||baldurvideo::gJump){   // 0 is a frame's number too
             sendDbuf(s,dbufTok);
           }else{
             failure(s,75,kBadState);break;
@@ -572,7 +584,7 @@ void worker(void *arg,wait_result_t){
     }
     if(s->zcReady&&!s->current&&!s->zcDbufPending&&!s->frame.hasFrame()){
       const int freeIdx=baldur_video_native_raw_free_index(s->native);
-      if(freeIdx>=0){
+      if(freeIdx>=0||s->spareSurfaces){
         IOLockLock(s->lock);
         int pickIdx=-1;uint64_t pickSerial=UINT64_MAX,pickTok=0;bool pickNoOut=false;
         for(unsigned i=0;i<sm8750video::stream::Credits;++i){
@@ -582,16 +594,21 @@ void worker(void *arg,wait_result_t){
             pickSerial=f.serial;pickIdx=int(i);pickTok=f.token;pickNoOut=(f.flags&2)!=0||s->tiles; // a tile's place is known: no Dbuf
           }
         }
+        const bool spare=pickIdx>=0&&!pickNoOut&&s->spareSurfaces;
+        if(freeIdx<0&&!spare)pickIdx=-1;
         if(pickIdx>=0){
           s->frameDbufSent[pickIdx]=true;
-          if(!pickNoOut){s->zcDbufPending=true;s->zcDbufToken=pickTok;s->zcDbufFrameIdx=pickIdx;}
+          if(spare)--s->spareSurfaces;
+          else if(!pickNoOut){s->zcDbufPending=true;s->zcDbufToken=pickTok;s->zcDbufFrameIdx=pickIdx;}
         }
         IOLockUnlock(s->lock);
         if(pickIdx>=0){
           progress=true;
+          if(spare)continue;
           if(pickNoOut){
             const int rrc=baldur_video_native_raw_requeue(s->native,uint32_t(freeIdx),0,-1);
             if(rrc){failure(s,74,rrc);break;}
+            if(!s->tiles&&freeIdx<int(sm8750video::stream::Raws))s->rawForFrame[freeIdx]=true;
           }else if(!sendDbuf(s,pickTok)){s->zcDbufPending=false;s->zcDbufToken=0;s->zcDbufFrameIdx=-1;break;}
         }
       }
@@ -729,6 +746,8 @@ void worker(void *arg,wait_result_t){
   baldur_video_log("vt: surface final lookups %u refused %u",s->surfaceLookups,s->surfaceRefusals);
   s->zcReady=false;s->zcDbufPending=false;s->zcDbufToken=0;s->zcDbufFrameIdx=-1;
   for(unsigned i=0;i<sm8750video::stream::Credits;++i)s->frameDbufSent[i]=false;
+  s->spareSurfaces=0;
+  for(auto &raw:s->rawForFrame)raw=false;
   for(auto &in:s->inputs)if(in.bytes){IOFree(in.bytes,in.allocBytes);in={};}
   if(finish){Header h;h.type=s->finishType;h.request=finishID;memcpy(h.uuid,s->uuid,16);IOLockLock(s->lock);deliver(s,[&,say=true]()mutable{const bool first=say;say=false;return status(s->client,h,kDecodeError,first);});IOLockUnlock(s->lock);}
   baldur_video_log("vt: worker close session %u status %d pending0 cancelled %u high-water %u worker-joined-next 1",
@@ -816,14 +835,16 @@ int admit(Session *s,uint64_t request,contract::InputReport &r,sm8750video::vtsu
   if(!s->started||s->stopping||s->firstError||s->finishWanted||s->frames.pending==sm8750video::stream::Credits||s->frames.find(uint64_t(r.token))){
     IOLockUnlock(s->lock);r.decision="state-or-credit-or-duplicate";return kBadState;
   }
-  bool dropNoOutput=false;
+  bool dropNoOutput=false,craRestart=false;
   uint32_t hevcType=0;
   int32_t hevcPoc=0;
   auto nextHevcPoc=s->hevcPoc;
   uint64_t nextDecodeOrder=s->hevcDecodeOrder;
   if(s->config.isHevc()){
     if(!r.picture.hasPoc){IOLockUnlock(s->lock);r.decision="hevc-poc-invalid";return kBadData;}
-    hevcType=r.picture.nalType;
+    // After a jump a CRA starts a new sequence, as at the start of a session: its RASL pictures have no references.
+    craRestart=baldurvideo::gJump&&r.restart&&r.picture.nalType==21;
+    hevcType=craRestart?16:r.picture.nalType;
     const bool irap=hevcType>=16&&hevcType<=21;
     const bool firstIrap=s->hevcAccess.phase()==sm8750video::hevcra::Phase::WaitingFirstIrap;
     const bool resetMsb=irap&&(firstIrap||hevcType!=21);
@@ -852,6 +873,7 @@ int admit(Session *s,uint64_t request,contract::InputReport &r,sm8750video::vtsu
     if(!input){IOLockUnlock(s->lock);r.decision="no-memory";return kNoMemory;}
     normalized = contract::normalize(r.data, r.bytes, input, allocSize, s->config, first);
     if(!normalized){IOLockUnlock(s->lock);IOFree(input,allocSize);r.decision="normalize-failed";return kBadData;}
+    if(craRestart)sm8750video::hevc::craAsBla(r.data,r.bytes,input+extra);
   }
   auto *record=s->frames.accept(uint64_t(r.token),r.flags,false);
   if(!record){IOLockUnlock(s->lock);if(input)IOFree(input,allocSize);r.decision="credit-or-duplicate";return kBadState;}

@@ -57,19 +57,61 @@ static inline PaceSum pace_sum(const PaceList *list, uint64_t from, uint64_t to)
     return s;
 }
 
-// The gaps of at least `least` microseconds inside a movement, each with the time it begins after `from`: at the start, or in the middle?
-static inline void pace_gaps(const PaceList *list, uint64_t from, uint64_t to, uint32_t least)
+// The twelve longest gaps of at least `least` microseconds inside a movement, in order of time; of equal ones the earlier. Returns how many there are in all.
+typedef struct { uint64_t at; uint32_t us; } PaceGap;
+static inline unsigned pace_top_gaps(const PaceList *list, uint64_t from, uint64_t to, uint32_t least, PaceGap kept[12])
 {
     uint64_t before = 0;
+    unsigned all = 0, n = 0;
+    for (uint32_t i = 0; i < list->count; ++i) {
+        const uint64_t us = list->at[i].us;
+        if (us < from || us >= to) continue;
+        if (before && us - before >= least && us - before <= PaceApart) {
+            const PaceGap gap = {before, (uint32_t)(us - before)};
+            ++all;
+            if (n < 12) kept[n++] = gap;
+            else {
+                unsigned k = 0;
+                for (unsigned o = 1; o < 12; ++o)
+                    if (kept[o].us <= kept[k].us) k = o;         // the shortest, of equal ones the last
+                if (gap.us > kept[k].us) {
+                    for (; k < 11; ++k) kept[k] = kept[k + 1];
+                    kept[11] = gap;
+                }
+            }
+        }
+        before = us;
+    }
+    return all;
+}
+// Those gaps, each with the time it begins after `from`: at the start, or in the middle?
+static inline void pace_gaps(const PaceList *list, uint64_t from, uint64_t to, uint32_t least)
+{
+    PaceGap kept[12];
+    const unsigned all = pace_top_gaps(list, from, to, least, kept);
+    for (unsigned i = 0; i < all && i < 12; ++i)
+        printf("%s%.0f ms at %.0f", i ? ", " : "    gaps: ", (double)kept[i].us / 1000, (double)(kept[i].at - from) / 1000);
+    if (all > 12) printf(" (the longest of %u)", all);
+    if (all) printf("\n");
+}
+
+// The pauses longer than that between two pictures, which count as the end of a movement and are in no gap above: right for a drag, but where something
+// opens slowly they are what one sees. Returns how long they are together, in microseconds.
+static inline uint64_t pace_pauses(const PaceList *list, uint64_t from, uint64_t to)
+{
+    uint64_t before = 0, all = 0;
     unsigned shown = 0;
     for (uint32_t i = 0; i < list->count; ++i) {
         const uint64_t us = list->at[i].us;
         if (us < from || us >= to) continue;
-        if (before && us - before >= least && us - before <= PaceApart && shown < 12)
-            printf("%s%.0f ms at %.0f", shown++ ? ", " : "    gaps: ", (double)(us - before) / 1000, (double)(before - from) / 1000);
+        if (before && us - before > PaceApart) {
+            all += us - before;
+            if (shown < 8) printf("%s%.0f ms at %.0f", shown++ ? ", " : "    no picture for ", (double)(us - before) / 1000, (double)(before - from) / 1000);
+        }
         before = us;
     }
     if (shown) printf("\n");
+    return all;
 }
 
 // Where the longest gap inside a movement begins; 0 without one. *length: its microseconds.

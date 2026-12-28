@@ -1382,7 +1382,8 @@ def main():
         raise SystemExit('Framework revision differs from upstream.lock.json')
 
     gop_dir = framework / 'drivers/GopFramebuffer'
-    expected_gop = subprocess.check_output(
+    # "held" in upstream.lock.json names an older driver than the framework's own: transform_display() below edits its text.
+    expected_gop = lock.get('held', {}).get('drivers/GopFramebuffer') or subprocess.check_output(
         ['git', '-C', str(framework), 'rev-parse', lock['unixnu']['commit'] + ':drivers/GopFramebuffer'],
         text=True).strip()
     if revision(gop_dir) != expected_gop:

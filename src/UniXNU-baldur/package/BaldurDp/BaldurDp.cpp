@@ -10,9 +10,14 @@
 // and plugged in again as long after (at most 600).
 // baldur-dp-wait=2: the thread that copies the pictures sleeps while it waits for the GPU and for the refresh (BaldurDpWait.h); absent or 1: it asks.
 // baldur-dp-audio=1 looks what sound the monitor takes, 2 plays (BaldurDpSound.h).
+// baldur-dp-direct=1: the display controller reads macOS's own surface where a picture is the whole screen, no copy (BaldurDpDirect.h, BaldurDpSmmu.h);
+// 2: and the processor's cache is cleaned of the surface first, should stale pixels show. Absent or 0: every picture is copied. debug.baldur_dp_direct
+// changes it while running.
+#include "BaldurDpDirect.h"
 #include "BaldurDpDisplay.h"
 #include "BaldurDpEngine.h"
 #include "BaldurDpPretend.h"
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLocks.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
@@ -20,9 +25,12 @@
 
 extern "C" boolean_t ml_set_interrupts_enabled(boolean_t on);
 extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t physical, vm_size_t bytes);
+extern "C" void flush_dcache64(addr64_t address, unsigned bytes, int physical);
 // package/BaldurAudio/BaldurAudioDp.cpp; a kernel without the sound driver has neither.
 extern "C" bool baldur_audio_dp_on(const char *name, const char *maker, uint32_t product) __attribute__((weak_import));
 extern "C" bool baldur_audio_dp_off(bool leaves, uint32_t ms) __attribute__((weak_import));
+// package/BaldurUsb (BaldurUsb.cpp): what is plugged into a connector; stand-in in package/BaldurDrivers/BaldurDriverDefaults.c.
+extern "C" void baldur_usb_plug(unsigned connector, unsigned source, int present, int monitor);
 
 namespace {
 
@@ -34,6 +42,187 @@ uint8_t *gFrame[2];
 uint32_t gLevel, gStarted, gPretend, gPretendCycle;
 volatile int gPretendWish = -1;                                     // sysctl debug.baldur_dp_pretend: 1 plug the pretended monitor in now, 0 pull it
 struct sysctl_oid gPretendOid;
+
+// ---- direct scan-out: the table, the windows and what is on the screen. gDirectLock, then gShow. ------------------------------------------------
+struct Direct {
+    baldur_dp_direct::Table table;
+    IOBufferMemoryDescriptor *tableMemory;
+    uint64_t *pages;                                                // the physical pages of one surface while it is mapped
+    baldur_dp_direct::Windows windows;
+    IOMemoryDescriptor *held[baldur_dp_direct::kWindows];           // retained and prepared while in a window
+    baldur_dp_direct::Latch latch;
+    bool latchPending, bad;                                         // a flush not yet taken up; given up for this plug
+    int pendingWindow, shown;                                       // the window that flush shows, and the one on the screen; -1: our frame
+    struct {int window; uint32_t address, stride, w, h;} last;     // the last direct picture: shown again when the mode restarts in place
+    uint32_t underrunsAt, mapped, faultsSeen;
+};
+Direct gDirect;
+IOLock *gDirectLock;
+volatile uint32_t gDirectLevel;                                     // sysctl debug.baldur_dp_direct
+struct sysctl_oid gDirectOid;
+
+int directSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    int changed = 0;
+    uint32_t wanted = __atomic_load_n(&gDirectLevel, __ATOMIC_RELAXED);
+    const int error = sysctl_io_number(request, wanted, sizeof wanted, &wanted, &changed);
+    if (error || !changed) return error;
+    if (wanted > 2) return EINVAL;
+    __atomic_store_n(&gDirectLevel, wanted, __ATOMIC_RELAXED);
+    return 0;
+}
+
+void cleanTable(uint32_t offset, uint32_t bytes)                    // the SMMU walks memory, not our cache
+{
+    const uint8_t *at = reinterpret_cast<const uint8_t *>(gDirect.table.word) + offset;
+    for (uint32_t i = 0; i < bytes; i += 64) __asm__ volatile("dc cvac, %0" ::"r"(at + i) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+bool buildTable()
+{
+    using namespace baldur_dp_direct;
+    const uint32_t bytes = kTablePages * kPage;
+    IOBufferMemoryDescriptor *m = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), bytes,
+                                                                                   0xffffff000ull);
+    if (!m || m->prepare() != kIOReturnSuccess) {
+        OSSafeReleaseNULL(m);
+        return false;
+    }
+    IOByteCount length = 0;
+    const addr64_t pa = m->getPhysicalSegment(0, &length, kIOMemoryMapperNone);
+    gDirect.pages = static_cast<uint64_t *>(IOMallocData(kPagesPerWindow * sizeof(uint64_t)));
+    if (!pa || (pa & 0xfff) || length < bytes || !m->getBytesNoCopy() || !gDirect.pages) {
+        dp_log("no memory for the direct scan-out's table");
+        m->complete();
+        m->release();
+        return false;
+    }
+    gDirect.table = {static_cast<uint64_t *>(m->getBytesNoCopy()), pa};
+    gDirect.table.build();
+    cleanTable(0, bytes);
+    gDirect.tableMemory = m;
+    gDirect.shown = gDirect.pendingWindow = gDirect.last.window = -1;
+    return true;
+}
+
+// Under gDirectLock and gShow: the flush before, if any, has been taken up; then the windows it freed are free.
+bool settled()
+{
+    Direct &d = gDirect;
+    if (!d.latchPending) return true;
+    if (!d.latch.done(gEngine.scan.frames(), gEngine.scan.shown(), gEngine.scan.reading(0))) return false;
+    d.latchPending = false;
+    d.windows.busy = d.pendingWindow >= 0 ? 1u << d.pendingWindow : 0;
+    d.shown = d.pendingWindow;
+    return true;
+}
+// Under gDirectLock and gShow, live: the controller takes the picture at address from the next refresh on.
+void flush(int window, uint32_t address, uint32_t stride)
+{
+    Direct &d = gDirect;
+    const uint32_t frame = gEngine.scan.frames();
+    gEngine.scan.show(address, stride);
+    d.latch.flushed(frame, address);
+    d.latchPending = true;
+    d.pendingWindow = window;
+    if (window >= 0) d.windows.busy |= 1u << window;
+}
+void giveUp(const char *why);
+// Black, the TLB rid of the window, and only then the surface let go of: the controller cannot reach its pages any more. false: the TLB did not say so.
+bool emptyWindow(unsigned w)
+{
+    Direct &d = gDirect;
+    (void)d.table.fill(w, nullptr, 0);
+    uint32_t offset = 0, bytes = 0;
+    baldur_dp_direct::Table::filled(w, &offset, &bytes);
+    cleanTable(offset, bytes);
+    const bool gone = gEngine.translation.invalidate();
+    if (!gone) giveUp("the SMMU does not finish a TLB invalidation");
+    else if (d.held[w]) {
+        d.held[w]->complete();
+        d.held[w]->release();
+        d.held[w] = nullptr;
+    }
+    d.windows.slot[w] = {};
+    return gone;
+}
+// Under gDirectLock: the surface's pages in a window. >= 0: the window; -1: none free; -2: its pages cannot be had. A window on the screen is
+// never written to.
+int mapInto(IOMemoryDescriptor *memory, uint64_t used)
+{
+    using namespace baldur_dp_direct;
+    Direct &d = gDirect;
+    int w = d.windows.find(memory);
+    if (w >= 0 && uint64_t(d.windows.slot[w].pages) * kPage >= used) {
+        d.windows.touch(w);
+        return w;
+    }
+    if (w >= 0 && (d.windows.busy >> w & 1)) return -1;
+    if (w < 0 && (w = d.windows.pick()) < 0) return -1;
+    uint32_t n = 0;                                                 // the pages first: a mapping is only replaced by a complete one
+    const bool keep = d.held[w] == memory;
+    if (!keep && memory->prepare() != kIOReturnSuccess) return -2;
+    for (uint64_t at = 0; at < used;) {
+        IOByteCount length = 0;
+        const addr64_t pa = memory->getPhysicalSegment(at, &length, kIOMemoryMapperNone);
+        if (!pa || !length || (pa & (kPage - 1)) || (pa + length) >> 40 || ((length & (kPage - 1)) && at + length < used)) break;
+        for (uint64_t p = 0; p < length && n < kPagesPerWindow; p += kPage) d.pages[n++] = pa + p;
+        at += length;
+        if (at < used && n == kPagesPerWindow) break;
+    }
+    if (uint64_t(n) * kPage < used) {
+        if (!keep) memory->complete();
+        return -2;
+    }
+    if (d.held[w] && !keep && !emptyWindow(unsigned(w))) {
+        memory->complete();
+        return -2;
+    }
+    if (!keep) {
+        memory->retain();
+        d.held[w] = memory;
+    }
+    (void)d.table.fill(unsigned(w), d.pages, n);
+    uint32_t offset = 0, bytes = 0;
+    Table::filled(unsigned(w), &offset, &bytes);
+    cleanTable(offset, bytes);
+    if (!gEngine.translation.invalidate()) {
+        giveUp("the SMMU does not finish a TLB invalidation");
+        return -2;
+    }
+    d.windows.take(unsigned(w), memory, n);
+    ++d.mapped;
+    return w;
+}
+void giveUp(const char *why)                                        // under gDirectLock: the copy path from now on; the windows stay as they are
+{
+    Direct &d = gDirect;
+    if (d.bad) return;
+    d.bad = true;
+    d.latchPending = false;
+    for (unsigned w = 0; w < baldur_dp_direct::kWindows; ++w)
+        if (d.windows.slot[w].key) d.windows.busy |= 1u << w;
+    uint32_t e2 = 0;
+    const uint32_t e1 = gEngine.scan.errors(0, &e2);
+    dp_log("direct scan-out is given up for this plug: %s (pipe error words %08x %08x, frame %u, reads %#x)", why, e1, e2, gEngine.scan.frames(), gEngine.scan.reading(0));
+}
+// Under gDirectLock: a plug, or the mode started again in place. The last direct picture is shown again where it still fits, or the monitor
+// would keep the frame of a copy made long ago (macOS draws a still picture only once).
+void directAgain(bool plugged)
+{
+    Direct &d = gDirect;
+    if (!d.tableMemory) return;
+    IOLockLock(gShow);
+    d.windows.busy = 0;
+    d.latchPending = false;
+    d.shown = -1;
+    d.underrunsAt = gEngine.scan.underruns;
+    if (plugged) d.bad = false, d.last.window = -1;
+    if (!d.bad && d.last.window >= 0 && d.windows.slot[d.last.window].key && gLive && gEngine.scan.width == d.last.w && gEngine.scan.height == d.last.h)
+        flush(d.last.window, d.last.address, d.last.stride);
+    IOLockUnlock(gShow);
+}
 
 int pretendSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
 {
@@ -108,12 +297,22 @@ bool clearFrames(void *, const Mode &m)
     return true;
 }
 
-bool connectDisplay(void *, const ModeList &list, unsigned chosen, const uint8_t *edid, uint32_t bytes)
+void live(bool plugged)                                             // the picture is there: direct scan-out starts afresh with it
 {
-    if (!baldur_dp_display_ready()) return false;
+    if (gDirectLock) IOLockLock(gDirectLock);
     IOLockLock(gShow);
     gLive = true;
     IOLockUnlock(gShow);
+    if (gDirectLock) {
+        directAgain(plugged);
+        IOLockUnlock(gDirectLock);
+    }
+}
+
+bool connectDisplay(void *, const ModeList &list, unsigned chosen, const uint8_t *edid, uint32_t bytes)
+{
+    if (!baldur_dp_display_ready()) return false;
+    live(true);
     if (baldur_dp_display_connect(&list, chosen, edid, bytes)) return true;
     IOLockLock(gShow);
     gLive = false;
@@ -142,9 +341,7 @@ void holdDisplay(void *)
 }
 void releaseDisplay(void *)
 {
-    IOLockLock(gShow);
-    gLive = true;
-    IOLockUnlock(gShow);
+    live(false);
     baldur_dp_display_hold(false);
 }
 
@@ -275,7 +472,23 @@ extern "C" void baldur_dp_start(void)
         if (kernel_thread_start(pretend, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
         return;
     }
-    const uint32_t rate = argument("baldur-dp-rate", kRates), test = argument("baldur-dp-test", 0);
+    const uint32_t rate = argument("baldur-dp-rate", kRates), test = argument("baldur-dp-test", 0), direct = argument("baldur-dp-direct", 0);
+    if (gLevel >= 2 && direct && direct <= 2 && (gDirectLock = IOLockAlloc()) && buildTable()) {
+        gDirectLevel = direct;
+        gEngine.tablePa = gDirect.table.pa;
+        gDirectOid.oid_parent = &sysctl__debug_children;
+        gDirectOid.oid_number = OID_AUTO;
+        gDirectOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2;
+        gDirectOid.oid_name = "baldur_dp_direct";
+        gDirectOid.oid_handler = directSysctl;
+        gDirectOid.oid_fmt = "IU";
+        gDirectOid.oid_descr = "BaldurDp: 0 copies every picture for the monitor, 1 lets the display controller read macOS's surface, 2 cleans the cache first";
+        gDirectOid.oid_version = SYSCTL_OID_VERSION;
+        sysctl_register_oid(&gDirectOid);
+        dp_log("direct scan-out (baldur-dp-direct=%u): table at %#llx, %u windows of %u MiB from %#x", direct, static_cast<unsigned long long>(gDirect.table.pa),
+               baldur_dp_direct::kWindows, baldur_dp_direct::kWindowBytes >> 20, baldur_dp_direct::kWindowBase);
+    } else if (direct)
+        dp_log("direct scan-out (baldur-dp-direct=%u) is not available: every picture is copied", direct);
     gEngine.link.rateLimit = rate >= 1 && rate <= kRates ? rate : kRates;
     gEngine.display = {nullptr, connectDisplay, disconnectDisplay, clearFrames, holdDisplay, releaseDisplay};
     const uint32_t sound = argument("baldur-dp-audio", 0);
@@ -298,13 +511,19 @@ extern "C" bool baldur_dp_mode_waits(void) {return __atomic_load_n(&gEngine.want
 extern "C" uint8_t *baldur_dp_frame(unsigned which) {return gFrame[which & 1];}
 extern "C" bool baldur_dp_show(unsigned which)
 {
+    const bool direct = gDirect.tableMemory != nullptr;
+    if (direct) IOLockLock(gDirectLock);
     IOLockLock(gShow);
     const bool live = gLive;
     if (live) {
-        if (!gPretend) gEngine.scan.show(uint32_t(kFrame[which & 1]));
+        if (direct && gEngine.translation.active()) {               // a window on the screen is free once this is taken up; the copy is the last picture now
+            flush(-1, uint32_t(kFrame[which & 1]), gEngine.scan.width * 4);
+            gDirect.last.window = -1;
+        } else if (!gPretend) gEngine.scan.show(uint32_t(kFrame[which & 1]));
         gEngine.onScreen = which & 1;
     }
     IOLockUnlock(gShow);
+    if (direct) IOLockUnlock(gDirectLock);
     return live;
 }
 extern "C" bool baldur_dp_shown(void)
@@ -322,6 +541,96 @@ extern "C" bool baldur_dp_refresh(uint64_t *since, uint64_t *left)
     IOLockUnlock(gShow);
     return known;
 }
+// ---- direct scan-out, for the copy thread -----------------------------------------------------------------------------------------------------
+
+extern "C" unsigned baldur_dp_direct_level(void)
+{
+    return gDirect.tableMemory && !gPretend ? __atomic_load_n(&gDirectLevel, __ATOMIC_RELAXED) : 0;
+}
+extern "C" int baldur_dp_direct_show(void *memory, uint64_t offset, uint64_t stride, uint32_t width, uint32_t height, bool clean)
+{
+    using namespace baldur_dp_direct;
+    Direct &d = gDirect;
+    IOMemoryDescriptor *m = static_cast<IOMemoryDescriptor *>(memory);
+    if (!d.tableMemory || !gEngine.translation.active()) return kDirectOff;
+    IOLockLock(gDirectLock);
+    if (!d.bad && gEngine.faults != d.faultsSeen) {
+        d.faultsSeen = gEngine.faults;
+        giveUp("the SMMU refused an access");
+    }
+    if (!d.bad && gEngine.scan.underruns - d.underrunsAt >= 3) giveUp("the controller underran three times");
+    int got = kDirectOff;
+    if (!d.bad) {
+        IOLockLock(gShow);
+        (void)settled();
+        IOLockUnlock(gShow);
+        const uint64_t used = offset + stride * height;
+        const int w = mapInto(m, used);
+        got = w == -1 ? kDirectNoWindow : w < 0 ? kDirectNoPages : kDirectShown;
+        if (got == kDirectShown && clean)                          // the processor's cache may hold newer pixels than memory (software drawing)
+            for (uint64_t at = offset; at < used;) {
+                IOByteCount length = 0;
+                const addr64_t pa = m->getPhysicalSegment(at, &length, kIOMemoryMapperNone);
+                if (!pa || !length) {
+                    got = kDirectNoPages;
+                    break;
+                }
+                if (length > used - at) length = used - at;
+                flush_dcache64(pa, unsigned(length), 1);
+                at += length;
+            }
+        if (got == kDirectShown) {
+            IOLockLock(gShow);
+            if (gLive) {
+                const uint32_t address = Windows::iova(unsigned(w), offset);
+                flush(w, address, uint32_t(stride));
+                d.last = {w, address, uint32_t(stride), width, height};
+            } else got = kDirectGone;
+            IOLockUnlock(gShow);
+        }
+    }
+    IOLockUnlock(gDirectLock);
+    return got;
+}
+extern "C" bool baldur_dp_direct_latched(void)
+{
+    IOLockLock(gDirectLock);
+    IOLockLock(gShow);
+    const bool done = !gLive || settled();
+    IOLockUnlock(gShow);
+    IOLockUnlock(gDirectLock);
+    return done;
+}
+extern "C" void baldur_dp_direct_failed(const char *why)
+{
+    IOLockLock(gDirectLock);
+    giveUp(why);
+    IOLockUnlock(gDirectLock);
+}
+extern "C" void baldur_dp_direct_release(void)
+{
+    using namespace baldur_dp_direct;
+    Direct &d = gDirect;
+    if (!d.tableMemory) return;
+    IOLockLock(gDirectLock);
+    for (unsigned w = 0; w < kWindows; ++w)
+        if (d.held[w]) (void)emptyWindow(w);
+    d.windows = {};
+    d.latchPending = false;
+    d.shown = d.pendingWindow = d.last.window = -1;
+    d.bad = false;
+    IOLockUnlock(gDirectLock);
+}
+extern "C" void baldur_dp_direct_counts(uint32_t *mapped, uint32_t *faults)
+{
+    *mapped = gDirect.mapped;
+    *faults = __atomic_load_n(&gEngine.faults, __ATOMIC_RELAXED);
+}
+extern "C" const char *baldur_dp_direct_why(void)
+{
+    return gEngine.tablePa || gEngine.translation.active() ? nullptr : gEngine.translation.why;   // set once by the engine's thread, then only read
+}
+
 // The pretended monitor's picture, for package/BaldurLab.
 extern "C" bool baldur_dp_picture(const void **frame, uint32_t *width, uint32_t *height)
 {
@@ -333,8 +642,19 @@ extern "C" bool baldur_dp_picture(const void **frame, uint32_t *width, uint32_t 
 
 // ---- for the GLINK channel (BaldurBattery.cpp's link thread) ---------------------------------------------------------------------------
 
-extern "C" void baldur_dp_pan_state(int up) {gPlug.state(up != 0);}
-extern "C" void baldur_dp_pan_receive(const uint8_t *message, uint32_t bytes) {gPlug.receive(message, bytes);}
+extern "C" void baldur_dp_pan_state(int up)
+{
+    gPlug.state(up != 0);
+    if (!up) for (unsigned c = 0; c < 2; ++c) baldur_usb_plug(c, 0, -1, 0);     // the channel went: what this driver said about either connector is withdrawn
+}
+extern "C" void baldur_dp_pan_receive(const uint8_t *message, uint32_t bytes)
+{
+    PlugReport r;
+    // The USB driver hears of every plug the firmware reports (mux 0: nothing there), whatever this driver makes of it. The notices come once
+    // the firmware was asked for them (PlugLine::next, with baldur-dp=1 or 2), and only for the bottom connector so far (log 153, 28 December).
+    if (decodePlug(message, bytes, r) && r.port < 2) baldur_usb_plug(r.port, 0, r.mux != 0, r.display);
+    gPlug.receive(message, bytes);
+}
 extern "C" int baldur_dp_pan_next(uint32_t message[6]) {return gPlug.next(message);}
 extern "C" void baldur_dp_pan_sent(int ok) {gPlug.sent(ok != 0);}
 extern "C" uint32_t baldur_dp_pan_pace(uint32_t ms) {return __atomic_load_n(&gPlug.enabled, __ATOMIC_ACQUIRE) && ms > 50 ? 50 : ms;}
