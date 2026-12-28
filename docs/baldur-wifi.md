@@ -111,6 +111,11 @@ a time. The core does nothing for it until macOS switches AWDL on.
 - **Switching it on**: Finder > AirDrop, or Control Center > AirDrop, "Everyone". "Contacts Only" needs Apple certificates that this machine lacks.
   Others report a six-digit code on the first transfer. One port asks to sign out of the Apple Account; with `airdrop-compat` that should not be needed.
 - **Tests**: `package/BaldurWifi/tests/run.sh` (address, undefined-behaviour and thread checkers).
+- **28 December, the owner at the tablet (day109, log 154):** the phone and the MacBook did not find the tablet at first, set to Everyone, and could send
+  after a while. The kernel log has AWDL on and peers at -55 dBm, but they flap: `a peer is reachable` 28 times and `a peer is gone` 27 times in ten minutes,
+  `following, peers 1..3` alternating with `leading, peers 0`, `announcements out 902 in 301`, and `Failed to delete host route to fe80::… for interface
+  awdl0 with error: 65` at every loss. sharingd advertised its endpoint and Bluetooth saw the devices all the time. The tablet hears a third of what it sends
+  and loses the peers between visits; the airdrop-presence session works on the peer timeout and on visiting at the transfer cadence while a discovery is on.
 
 | log line | meaning |
 |---|---|

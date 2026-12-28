@@ -113,6 +113,10 @@ full screen, sleep.
 - All of it on the tablet. TrustZone accepting PAS 9 from this kernel, the SMMU under Gunyah with four streams, the interrupt, the clock plan.
 - That slot 0 of the RPMh interface is free enough: USB uses it once at its start without the shared word; the driver waits 100 ms for it.
 - 4K at 60 pictures a second without a DDR vote. VP9 and AV1 on this core. More than two sessions. Sandboxed programs, Safari and QuickTime Player.
+  Seen by the owner on 28 December: on the memory round's image (`mem123b-lab`, `baldur-video-plugin=0`, no `baldur-video-fix=1`) a 180 MB film plays in
+  QuickTime Player but freezes when the progress bar is dragged; the log shows `ParavirtualizedVideoDecoder_FinishDelayedFrames` 259 times, so QuickTime
+  decoded on the virtual machine's decoder, not ours. The same drag on day109 (plug-in and fix on) works, seen by the owner at 11:25: that image is the
+  memory test's, not a fault of the decoder.
 - System sleep with an open decoder: the core is off by then if nothing played for 1.5 s; nothing handles a sleep in the middle of a film.
 - Protected films (FairPlay) are refused.
 

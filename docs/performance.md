@@ -1298,6 +1298,14 @@ dropped). With the table the test ran: `run 2, 133 MiB at 0x8b0000000: no other 
 differing, one atomic instruction in each page, `tested 133 MiB at 0x8b0000000: ok` at 104 s and again at 814 s, after the film and the encodes (`read before the reports:
 0 differ`). Three of three, the last under a film, so step 2 above (`=2`, the round that gives macOS the pages) is next; it needs someone at the tablet with a large document.
 
+**Round 155 (28 December, 11:05): step 2 passes, the owner at the tablet.** `mem123b-lab` (`local/scripts/mem123-lab.sh mem123b "baldur-lab=900
+baldur-lab-collect=100 baldur-more-memory=2 baldur-video-plugin=0"`), a RAM boot of 900 s, the owner playing a 180 MB video in QuickTime Player and using the
+tablet. The kernel: `macOS has 34048 of 34048 pages at 0x8b0000000 now`, then before the reports `BALDUR MoreMemory: 0x8b0000000: macOS uses 16086 of its
+34048 pages` (47 %, so the round tested something), `tested 133 MiB at 0x8b0000000: ok`; `hw.memsize` 14,079,229,952 against 13,939,900,416 before (+133 MiB);
+no panic, the one CacheDeleteExtension crash file of every boot, the film played (QuickTime's seeking froze, but on the paravirtualized decoder: this image
+leaves the plug-in out and lacks `baldur-video-fix=1`, so that is the image, not the memory; it is checked again on day109). Step 4 is next: a night of use
+with `=2` in RAM boots (the night queue's rounds with the film and the animations) before the word goes near an everyday image.
+
 ## The 45 % pass, draw by draw
 
 Item 4 of [plan-performance.md](plan-performance.md). Round 88 left one full-screen pass of the glass window at 2.7 to 3.6 ms, 2.9 in the middle: 6 draws
