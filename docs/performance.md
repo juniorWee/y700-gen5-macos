@@ -2438,6 +2438,96 @@ pictures). That range is wide: there is no sign of a gross disturbance, but how 
 no change:** the beginning and end of each such wait by the clock of the pictures, who holds the lock, and how often a wait falls into a late picture and how often into one in time, during the resize and the first Apps window, two starts. Its conditions are to be written before that round, in this sense: the lock matters if in both starts at least a tenth of the late pictures of the resize (later than 1/60 s) have a wait of
 4 ms or more in them, and clearly more often than the pictures in time. Only then consider a change, for instance that waiting for the GPU no longer holds the connection's lock. That touches how the driver is closed while a call is running, which the lock guards today: it needs a review of its own, and the owner's yes.
 
+### Next: count the waits for the driver's lock
+
+**The reason.** In the first Apps window WindowServer's main thread waited to map memory each time while a thread of the graphics plug-in was inside a call that waits for the GPU (rounds 185 and 186). That both use one connection, and that the one call held the lock throughout, was inferred from stacks every 10 ms. IOKit gives each
+connection a lock: a call to the driver holds it together with other calls, mapping memory takes it alone, so mapping waits for every call that is under way, also for one that only sleeps until a fence. Whether this costs pictures where it matters most, a window that is resized or dragged, nobody has looked.
+
+**First only a count, nothing behaves differently** (`patches/xnu-12377/0136`, `package/adreno840/LockTimes.cpp`, kernel 137, the word `baldur-gpu-calls=1`). IOKit reads the clock before it asks for the lock, when it has it and before it leaves it, and tells the driver's recorder afterwards: which connection, which thread, what it called, alone or shared.
+Waits of 50 µs and holds of 100 µs are kept. The measuring program prints, after each movement, every wait of WindowServer's threads from 0.5 ms on with who held the lock in that time and for how long, and the time of every picture, by one clock. What takes the lock in other ways (closing, notifications), and a hold under 100 µs, shows as "nobody seen". A wait is the time from asking to having: a thread that only lost its processor in that moment counts too, but then nobody is seen to hold the lock.
+
+**The image is `frames-lock`,** the words of `frames-calls` (the resize round, `baldur-lab=890`) on kernel 137; two starts, runner 30 minutes, battery full. `python3 -I work/drivers/resize-lab/tools/read_lock.py N N` reads and judges them.
+
+**What is counted.** The eleven counted resizes of Safari's window with the page (`resize-safari`, `-again`, `-sixty`, `-boost`, `-clocks`; 4 s each).
+- A picture is **late** when it comes 1/60 to 150 ms after the one before it. **Its time** goes from two refreshes (12.1 ms) before the picture before it until itself, because the work for a picture is done before it is seen.
+- A **wait** is one of WindowServer's oldest thread, to have the lock of a connection to the graphics driver alone (to map or unmap memory). It falls into a picture's time when 4 ms or more of it lie there. Only what lies in the 4 s counts.
+- **By chance:** a late picture's time is long, so it holds more of anything. So all waits of a movement are moved round by 200, 237 ... 3789 ms of its 4 s and counted again; the average is what chance gives. It is a measure of how much denser they are, not a test of significance.
+
+**Worth a change only if,** written before they run, in each of the two starts by itself:
+1. at least a tenth of the late pictures have such a wait in their time;
+2. that is at least twice what chance gives;
+3. at least a tenth of the late pictures have such a wait, and their gap less all told waits of that kind in their time is 1/60 s or less. A favourable estimate of what a change could mend, not a promise: a wait between two pictures helps both, and a refresh that is just missed costs more than the wait;
+4. for at least half of the length of these waits the lock is held by a call that waits for the GPU. Otherwise it is another matter than the one supposed. If only the time in which nobody was seen would decide, there is no verdict.
+
+A start needs all five reports, whole, and 30 late pictures. Anything missing: no verdict. If one condition is missed in either start, the lock stays as it is; that says these conditions were missed, not that the lock costs nothing. Drags, the windows of our own programs and Safari's page without its rule of 60 are told beside it and decide nothing.
+
+**What a yes does not say.** A heavy moment makes the GPU slow, the fence long and the picture late, all at once: the wait can be a companion and not the cause. A change (waiting for a fence without holding the connection's lock) touches the driver, so it needs a review of its own, the owner's yes, and a test against the driver as it is.
+
+### The first count gave no verdict (rounds 187 and 188, 29 December)
+
+**No verdict: not one wait was told, by a mistake of the measuring program.** Both starts ran whole. The kernel kept its record, and each reading of it succeeded, but then the program did not find WindowServer (39 times in each round) and printed no line. It asked for the names of all programs in a way that gives none for a program of another
+user, and WindowServer has a user of its own. The record went with the restart. So nothing is known yet about the lock, neither for nor against, and `read_lock.py` says "NO VERDICT: something is missing". Its "MISSED" for the four conditions means empty reports here and no result.
+
+- **The cold start of 187 (22.9 °C) decides nothing here.** For the next reading: conditions 1 to 4 compare a start with itself, so a cool tablet does not void them; it makes fewer late pictures. 187 had 62 in the eleven resizes, 188 (30.9 °C) 108; 160 and 161 had 280 and 127. The 30 that a start needs were there. A start at
+  about 31 °C is still better, because it is closer to daily use and has more to count.
+- **The conditions stay word for word.** The numbers of late pictures are known now, nothing of the lock is.
+- **Repaired** (patch 9, the measuring program only, kernel 137 as it was): WindowServer comes from the list of all processes, and a test on the Mac, where it belongs to another user as well, compares it with `pgrep`. Each movement also says how many records there are of its main thread on the graphics driver at all; with none in a whole start there is
+  no verdict and not a no. Rounds 185 and 186 confirm that the thread which waited is the oldest one, as the record takes it.
+
+**What comes next: the same count again, image `frames-lock2`,** two starts, runner 30 minutes, battery full, about 31 °C. No change to the driver is proposed before that.
+- **All four conditions met in both:** a proposal for the owner, that a call waiting for a fence does so without holding the connection's lock, with what must not break (closing a connection or ending a program while such a call sleeps, the fence's life after its queue is gone).
+- **Otherwise:** the lock is closed, and the next question is what WindowServer's own calls to free memory cost. The driver's record of the calls was printed in these rounds. In 4 s of Safari's resize WindowServer frees 310 to 380 pieces of memory, and that takes 540 to 800 ms, single calls up to 11 ms; for a window of our own or a drag it is 2 to 4 pieces
+  and 2 ms at most. The two reports with the longest single calls (11.1 and 8.2 ms) have 16.5 and 15.5 late pictures in 4 s, but the one with the most, 25.5, has 6.6 ms as its longest. That is a lead found by looking and no result: a hot, slow moment makes both, and the times do not say on which thread. It needs a count with conditions of its own.
+
+### What the count of the lock says (rounds 189 and 190, 29 December)
+
+`frames-lock2` twice, nobody at the tablet, 29.7 and 30.9 °C at the start. Both starts are whole: eleven movements each, every picture and every wait told, 103 and 251 late pictures.
+
+| The eleven resizes of Safari's window, 44 s in each start | 189 | 190 | Needed |
+|---|---|---|---|
+| Waits of the main thread of 0.5 ms and more | 3: 0.6, 0.7, 0.9 ms | 2: 0.9, 2.2 ms | |
+| Late pictures with 4 ms or more of such a wait in their time | **0 of 103** | **0 of 251** | a tenth: missed |
+| By chance | 0 | 0 | twice that, and more than none: missed |
+| In time without it | 0 | 0 | a tenth: missed |
+| Of these waits, held by a call that waits for the GPU | nothing to judge | nothing to judge | half: not met |
+
+**The verdict: no, in both starts. None of the four conditions was met; for the fourth there was nothing to judge. The lock of a driver's connection stays as it is, and no change is proposed.** It is not a near miss: in the 88 s that count, the five waits of 0.5 ms and more came to 5.3 ms in all. Drags and the windows of our own programs have none of 4 ms either.
+
+- **The record was at work.** Each of the 39 movements of a start has 628 to 3140 entries of all programs, and the main thread was seen on the graphics driver in both starts.
+- **The inference of rounds 185 and 186 was right, and it is rare here.** Every one of these waits is for mapping memory, and the lock is held nearly to the microsecond by the plug-in's thread `rt-completion` in a call that waits for the GPU, on the same connection. Outside the count, in the first round of a report in 190, there is a longer one, 8.4 ms, in the time of a picture that
+  took 24.6 ms. That is long enough to account for its lateness; whether it would have been in time without it, nobody can tell. In the first opening of the Apps window, which maps much new memory at once, it was 22 and 23 samples of 172; that is closed for reasons of its own, and this count says nothing about it.
+- Waits under 0.5 ms come to 0.6 and 0.9 ms in all; below 0.05 ms nothing is recorded.
+
+### Next: does freeing graphics memory keep WindowServer's main thread waiting for the driver's own lock?
+
+**The lead, looked at again before any round.** In 4 s of Safari's resize WindowServer's calls that free graphics memory last 510 to 1060 ms together (187 to 190). **Little of that seems to be taken from the main thread:** in the stacks of the resize (`resize-safari-samples`, 189 and 190) the freeing is on the threads of
+`com.apple.windowserver.root_queue`, and no sample of the main thread is in it. So the lead is weaker than it looked. Two ways are left in which it could cost pictures:
+1. **The driver's own lock.** This is another lock than the one above: one for all programs, inside the driver. A call that frees takes it to retire what the GPU is done with and to take the memory out of the GPU's tables. The main thread's own calls (import, map, allocate, submit) can have to stand behind it. As far as the reports tell, WindowServer's
+   calls, of all its threads, stand 52 to 201 ms of each 4 s behind others; behind whom, and on which thread, they do not say.
+2. **The processor's time.** The calls together last as long as 13 to 27 % of the 4 s. How much of that is work, and what it costs the pictures from other threads, a count cannot tell; only a comparison could.
+
+**Only the first is counted. Nothing is built yet.** The records of kernel 137 are not enough for it: the one with the time behind the driver's lock has no thread, the one with the threads leaves out short calls and does not know that lock. To marry them afterwards could give a wait to the wrong thread or to the wrong holder. So the driver itself has to note, for each stretch
+of its lock, the thread, the method, and when it asked, had it and left it, with `baldur-gpu-calls=1` only and with nothing else changed: a kernel of its own, a review of its own. A call can take the lock more than once, and each time is a stretch. Stretches with less than 20 µs of waiting and of holding are not kept one by one, but their number and sum are, for the main thread and for all others.
+
+**What is counted.** The same eleven resizes, late pictures and "its time" as above.
+- **Standing:** the time from asking for the driver's lock to having it, on WindowServer's main thread. It is **behind freeing** while a call that frees memory, on another thread of any program, holds that lock; not while that call waits itself or gives the pages back afterwards. Only the part inside a picture's time counts for that picture.
+- **By chance:** first the parts behind freeing are found. Then they are moved together round the 4 s, the pictures staying where they are, by 200, 237 ... 3789 ms, and the late pictures with 1 ms or more are counted anew each time; the mean of that is chance.
+
+**Worth a change only if,** in each of two starts by itself:
+1. at least a tenth of the late pictures have 1 ms or more of standing behind freeing in their time;
+2. that is at least twice what chance gives, and more than none;
+3. at least a tenth of all late pictures have such standing, and their gap less it is 1/60 s or less. That says it is long enough, not that the picture would have been in time;
+4. the times of the pictures of 1 taken together, each instant once: of all standing of the main thread in there, at least half is behind freeing. Otherwise another call is in the way, and it is that one's question.
+
+A start needs all five reports, whole, 30 late pictures, the main thread seen at that lock, and nothing of the record lost. If the short stretches that are only told as a sum could turn an answer, there is no verdict. **Before the two starts** the measuring program is tried on this Mac with a made-up record through its whole way, and the first movement on the tablet that does not count has to show both threads and holders;
+a round like 187 must not happen again. One condition missed in either start: the way the driver frees memory stays as it is.
+
+**Told beside it, deciding nothing:** who else holds that lock while the main thread stands, and how long the main thread is inside its own calls to import, map and allocate, in late pictures and in timely ones. In 187 to 190 these calls and submitting take WindowServer 256 to 562 ms of 4 s, and in the stacks of 189 and 190 the allocating is on the main thread. **If freeing is
+not in the way, that is the next thing to look at:** using the memory of a picture again in place of new memory for each size.
+
+**What a yes would lead to** (a proposal then, with the owner's yes, not before): the driver holds its lock for a shorter time when it frees, by taking several pieces out of the GPU's tables at once or on a thread of its own. The risk is memory that the GPU still uses while it is given to somebody else, which is why the order has to stay: retired, out of the tables, the
+GPU's translation cache told, only then freed.
+
 ### Seen beside it: pictures in a page that are black
 
 In both rounds, from the first screenshot of Safari on and before anything moved, the pictures in the test page are black from the top down to a ragged edge, some wholly, each at another height. On the Mac the page is right. The page paints them on
@@ -2456,7 +2546,8 @@ a canvas and reads them back (`toDataURL`): it looks as if they were read before
 | *Open (5 above):* the GPU's clock at the start of a movement | `iceland-gpu-floor`, `iceland-gpu-burst-busy`, one at a time | "its first way" at least 5 percentage points fewer late in `frames-top`, with the cap at 1200 MHz in both; then a trace |
 | *Not the cause of the first opening's stall (7 above):* shaders ready before they are needed | a warm-up after a new build of the plug-in | a compile lies inside a gap of the first opening, on two starts with the cache emptied |
 | *Closed:* the first Apps window made ready after the login | `baldur-lab=690`, `apps-look`, two starts: 211 and 167 ms of gaps that can be seen, no one cause, and the difference to the second opening missed in one start. **No change** | "What the first Apps window waited for" |
-| *A new question, a count first:* WindowServer waits for the driver's lock while the GPU works | how long, and whether a late picture falls into it; no change | "What the first Apps window waited for", at its end; the conditions are written before the round |
+| *Closed:* WindowServer waits for the lock of its connection to the driver while the GPU works | `frames-lock2`, two starts: no late picture of 103 and of 251 has such a wait of 4 ms or more. **The lock stays** (`frames-lock` had told nothing, by a mistake of ours) | "What the count of the lock says" |
+| *A new question, a count first:* freeing memory keeps WindowServer's main thread waiting for the driver's own lock | the driver notes who waits for its lock and who holds it; no change. Not built yet | "Next: does freeing graphics memory keep WindowServer's main thread waiting for the driver's own lock?"; the conditions are written before the round |
 
 ### What to accept
 
