@@ -255,7 +255,12 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::message(uint64_t length,
     bool owned = checked.type == vtwire::cc("decs") || checked.type == vtwire::cc("encs");
     for (unsigned i = 0; i < uuidCount; ++i) if (!memcmp(uuids[i], checked.uuid, 16)) owned = true;
     if (!owned) { baldur_video_log("vt: send-event request %llu decision uuid-rejected status %08x",checked.request,kIOReturnNotPermitted);IOFree(bytes, length); return kIOReturnNotPermitted; }
-    const uint32_t seq = baldur_video_vtpv_messages;
+    uint32_t ids[MaxSurfaces];
+    unsigned named = 0;
+    while (named < count && named < MaxSurfaces && surfaces[named]) { ids[named] = uint32_t(surfaces[named]); ++named; }
+    // The list is every program's and only for looking at: two at once may write the same entry, so nothing is ever read back from it. The pictures' numbers
+    // were: one film of eight got another program's, and with both counting in one place the numbers ran past the end of their array.
+    const uint32_t seq = __atomic_fetch_add(&baldur_video_vtpv_messages, 1u, __ATOMIC_RELAXED);
     baldur_video_vtpv_record &r = baldur_video_vtpv_log[seq % LogEntries];
     r.seq = seq;
     r.pid = uint32_t(ownerPid);
@@ -264,15 +269,12 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::message(uint64_t length,
     r.flags = big32(bytes + 12);
     memcpy(r.uuid, bytes + 16, sizeof r.uuid);
     r.request = big64(bytes + 32);
-    r.surface_count = 0;
-    for (unsigned i = 0; i < count && i < MaxSurfaces && surfaces[i]; ++i) r.surfaces[r.surface_count++] = uint32_t(surfaces[i]);
+    r.surface_count = named;
+    memcpy(r.surfaces, ids, named * sizeof *ids);
     memset(r.payload, 0, sizeof r.payload);
     memcpy(r.payload, bytes + HeaderBytes, length - HeaderBytes < sizeof r.payload ? length - HeaderBytes : sizeof r.payload);
     captureMessage(bytes, uint32_t(length), 0);
-    baldur_video_vtpv_messages = seq + 1;
-    uint32_t ids[MaxSurfaces];
-    for (unsigned i = 0; i < r.surface_count; ++i) ids[i] = r.surfaces[i];
-    const int rc = host ? baldur_video_vthost_message(host, bytes, uint32_t(length), ids, r.surface_count) : -1;
+    const int rc = host ? baldur_video_vthost_message(host, bytes, uint32_t(length), ids, named) : -1;
     if (!host || rc)
         baldur_video_log("vt: send-event request %llu flags %u decision %s status %d",checked.request,checked.flags,host?"host-transport-rejected":"host-closed",rc);
     IOFree(bytes, length);
