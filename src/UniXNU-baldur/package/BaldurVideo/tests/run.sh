@@ -12,7 +12,7 @@ flags="-O1 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-unused-
 inc="-I$here -I$here/vt -I$here/support -I$here/../BaldurQcom -I$here/tests"
 xcrun clang -std=c11 $flags -I"$here/../BaldurQcom" -c "$here/../BaldurQcom/QcomMdt.c" -o "$out/QcomMdt.o" || exit 1
 all="bringup_host direct_host enc_host geometry_host hevc_host hevc_random_access_host irq_host load_host session_host stream_host video_host
- vt_contract_host vt_dec_host_session vt_enc_host vt_enc_host_session vt_host vt_surface_host vt_sync_host clip_host service_host"
+ vt_contract_host vt_dec_host_session vt_enc_host vt_enc_host_session vt_host vt_surface_host vt_sync_host vt_user_client_host clip_host service_host"
 export BALDUR_VIDEO_FW=${BALDUR_VIDEO_FW:-$here/../../../../local/video-fw/vpu40_2v.mbn}
 bad=0
 for t in ${@:-$all}; do
@@ -33,6 +33,11 @@ for t in ${@:-$all}; do
   case $t in
     bringup_host|load_host) std=c++20; extra="$out/QcomMdt.o" ;;
     vt_surface_host) pre="-I$out/stubs" ;;
+    vt_user_client_host)   # it brings its own kernel along
+      own=$out/stubs-user-client; mkdir -p "$own/IOKit" "$own/libkern/c++" "$own/pexpert" "$own/sys" "$own/kern"
+      for h in IOKit/IOService.h IOKit/IOUserClient.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOSharedDataQueue.h IOKit/IOLib.h libkern/c++/OSMetaClass.h \
+        pexpert/pexpert.h sys/sysctl.h sys/proc.h kern/task.h; do : > "$own/$h"; done
+      pre="-I$own" ;;
     vt_enc_host_session) pre="-I$out/stubs"; extra="$here/vt/Sm8750VideoVTEncHost.cpp" ;;
     vt_dec_host_session) pre="-I$out/stubs -DBALDUR_VIDEO_LAST_ANSWERS_MS=2000"; extra="$here/vt/Sm8750VideoVTHost.cpp" ;;
   esac
