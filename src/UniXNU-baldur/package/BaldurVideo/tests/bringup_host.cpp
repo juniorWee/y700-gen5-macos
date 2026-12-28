@@ -2522,7 +2522,30 @@ struct Sm8850Model {
       if (l.find(text) != std::string::npos) return true;
     return false;
   }
-  void delayUs(uint32_t us) { now += us; }
+  // The bridges between the decoder and the memory's network come out of their reset whole only after all four resets stood together for 400 us (the
+  // manufacturer's driver). Let go earlier they stop the network at the next film: it did so on the tablet, once in some fifty power-ups.
+  uint32_t waysHeldUs = 0;
+  unsigned waysReset = 0;
+  uint32_t &aresReg(unsigned i)
+  {
+    const uint64_t pa[4] = {kGcc + sm8850::kGccVideoAxi0, kGcc + sm8850::kGccVideoAxi1, sm8850::kVideoCc + sm8850::kCcMvs0cFreerun,
+                            sm8850::kVideoCc + sm8850::kCcMvs0Freerun};
+    return R(pa[i]);
+  }
+  unsigned waysInReset() { unsigned n = 0; for (unsigned i = 0; i < 4; ++i) n += (aresReg(i) & kCbcrAres) != 0; return n; }
+  void aresChange(uint32_t from, uint32_t to)       // before the register changes
+  {
+    if (!(from & kCbcrAres) && (to & kCbcrAres) && !waysInReset()) waysHeldUs = 0;
+    if ((from & kCbcrAres) && !(to & kCbcrAres)) {
+      if (waysHeldUs < 400) violation("a reset is let go after %u us with all four held", waysHeldUs);
+      if (waysInReset() == 1) ++waysReset;
+    }
+  }
+  void delayUs(uint32_t us)
+  {
+    now += us;
+    if (waysInReset() == 4) waysHeldUs += us;
+  }
   void sleepMs(uint32_t ms) { now += uint64_t(ms) * 1000; }
   uint64_t nowUs() { return now; }
   void barrier() {}
@@ -2681,6 +2704,7 @@ struct Sm8850Model {
       event(o == sm8850::kGccVideoAxi0 ? "reset axi0" : "reset axi1");
       if (mvs0cOn()) violation("SM8850 GCC ARES while MVS0C GDSC on");
     }
+    if (o == sm8850::kGccVideoAxi0 || o == sm8850::kGccVideoAxi1) aresChange(old, v);
     R(kGcc + o) = v;
   }
 
@@ -2771,6 +2795,7 @@ struct Sm8850Model {
       event(o == sm8850::kCcMvs0cFreerun ? "reset core" : "reset vcodec0");
       if (mvs0cOn()) violation("SM8850 VIDEO_CC ARES with MVS0C on");
     }
+    if (o == sm8850::kCcMvs0cFreerun || o == sm8850::kCcMvs0Freerun) aresChange(R(sm8850::kVideoCc + o), v);
     const int ri = rcgIndex(o);
     if (ri >= 0 && o == rcgBase(ri) && (v & kRcgUpdate)) rcgs[ri].pending = true;
     const uint32_t prev = R(sm8850::kVideoCc + o);
@@ -3202,6 +3227,22 @@ static void testSm8850Bringup()
           m->mxc == kMxcLowSvs && m->mmcx == kMmcxNomL1);
     CHECK(m->first("pll3 latch 25") >= 0 && m->first("vote mxc 3") > m->first("pll3 latch 25"));
     CHECK(b->teardown() == kOk && m->allOff() && m->violations.empty());
+  }
+  // Every power-off, the sleep between two films as well, resets the ways to the memory once, and long enough (the model watches).
+  {
+    auto m = std::make_unique<Sm8850Model>();
+    auto b = std::make_unique<Bringup<Sm8850Model>>(*m);
+    b->firmware.pinBytes = 0;
+    b->firmware.pinSha = nullptr;
+    Options o;
+    o.soc = SocProfile::Sm8850;
+    o.level = 6;
+    CHECK(b->run(o) == kOk && b->firstHfi && b->pst.on && !m->waysReset);
+    for (unsigned film = 1; film <= 3; ++film) {
+      CHECK(b->idleCollapse() == kOk && !b->pst.on && m->waysReset == film && !m->waysInReset());
+      CHECK(b->resumeResident() == kOk && b->pst.on && m->waysReset == film);
+    }
+    CHECK(b->teardown() == kOk && m->allOff() && m->waysReset == 4 && m->violations.empty());
   }
   // F. Boot #2 regression: SM8850 cmd-db with >16 ARC entries (20 active levels, 32- and 40-entry padded aux tables)
   //    and an empty slave header slot 0 before ARC/BCM slots + zero-address placeholder entry.

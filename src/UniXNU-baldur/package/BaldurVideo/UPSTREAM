@@ -10,6 +10,8 @@ yzddmr6's shared support files (BSD-2-Clause-Patent): support/LogLine.h; support
 Adreno830, NativeAdreno contributors (MIT, notice in LICENSE): support/Sm8750Scm.h, support/Sm8750Scm.c; symbols renamed to BaldurVideoScm*
 Qualcomm, Linux drivers/media/platform/qcom/iris (GPL-2.0-only by its header): VideoGeometry.h, the decoder's buffer sizes. A kernel with this
     archive in it is therefore a combined work with GPL-2.0-only code; that matters when somebody passes binaries on, not for the owner's own use.
+Qualcomm, qualcomm-linux/video-driver 1875fc1, driver/variant/iris4/src/msm_vidc_iris4.c (GPL-2.0-only): facts only, no code. The four resets of the
+    power-off are held together for 400 us, and the order in which they are set and let go (VideoHw.h kResetHoldUs, VideoPower.h resetWaysSm8850).
 ht94911/UniXNU-nezha, NezhaIrisVpu4EncHfi.c (BSD-2-Clause-Patent; SM8850, encodes there): the encoder's buffer sizes for VPU 4 with two pipes
     (VideoEncGeometry.h) and the order of its start (VideoEncSession.h); every such place says BALDUR.
 yzddmr6/onepluspad-2pro-macos userland/video-service and olivezane/UniXNU-caihong 0953c30, ef9ea1e (BSD-2-Clause-Patent): userland/service with
