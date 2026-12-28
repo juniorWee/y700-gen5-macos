@@ -273,6 +273,12 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
   dp-direct session builds it as `work/drivers/dp-direct/` on kernel 127 (`local/scripts/kernel127.sh`), behind `baldur-dp-direct=1`, off by default, with
   `images/baldur-m3-dpdirect-lab.img` for a 600 s round with the owner's monitor; the acceptance is the same line without the copy, every picture shown, no
   underrun.
+  **Status 28 December, 11:55: built, not run.** `work/drivers/dp-direct/` (three patches, README), host tests pass on the Mac (`tests/run.sh`: the SMMU register
+  sequence and the latch against the model, the table walked as the SMMU would); GPT-6.3 Astra's review folded in. Design and what to watch: `baldur-dp.md`,
+  "Direct scan-out". Kernel 127 (`logs/kernel127.log`, rebuilt 12:12) = `src/` as it stood (kernel 129's three patches, corrected forms) + `dp-mixers/0001`
+  and `0002` + the series; image
+  `images/baldur-m3-dpdirect-lab.img` (600 s, nobody drives, collection at 500 s; words checked). Proof wanted in the log: `the copy itself 0`, `scanned directly:
+  300 pictures`, `0 looks with underruns`, no `given up`, no `the SMMU refused`.
 - **Expected.** 3 ms of processor a picture and 2 GB/s at 4K60 gone, and with them some of the heat the owner feels with the monitor attached.
 - **Risk.** Medium, for the monitor only: underruns, a picture shown before it is finished.
 
@@ -287,8 +293,9 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
   out:** its first 96 MiB are `lcp_dare_region`, which the hypervisor lends to protected owners. The 133 MiB run has no other owner. So item 9 is 133 MiB for now (1 %), and 796 (6 %) if the 663 MiB
   behind the reservation are ever taken as a run of their own. Owners, log lines and the rule from `=1` to `=2` to `=3`: `performance.md`, "More memory".
   **Status, 2026-12-28, 11:25.** Step 1 done (rounds 121, 127 and 147 clean) and step 2 done: round 155, `mem123b-lab` with `=2`, the owner at the tablet
-  with a 180 MB film: macOS got all 34,048 pages and used 16,086 of them, `hw.memsize` +133 MiB, the page test ok, no panic. Step 4 next: a night of use with
-  `=2` in RAM boots (the fourteenth night queue: the film round and the plain round under `=2`) before the word comes near an everyday image.
+  with a 180 MB film: macOS got all 34,048 pages and used 16,086 of them, `hw.memsize` +133 MiB, the page test ok, no panic. Step 4 under way: rounds 157
+  to 159 (the film round under `=2` twice, the quiet round once, 900 s each) clean, macOS using 22 to 52 % of the pages; the night goes on with the
+  animations' tests under `=2` (`mem2anim-lab`) and the film round in turns (`tests/night16.sh`) before the word comes near an everyday image.
 - **Expected.** 7 % more memory with both runs, 1 % with the smaller alone. It helps when memory is short and otherwise not at all.
 - **Risk.** High: a page that somebody else owns corrupts data, perhaps files. Never on the owner's daily data before the test has passed several times.
 

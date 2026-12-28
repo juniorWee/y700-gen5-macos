@@ -83,7 +83,7 @@ patch to carry over and test; large new driver code. What follows for performanc
 | `3c48226`, `9d17169`: OpenGL and OpenCL through macOS's own renderer, 2.9 → 410 pictures a second | OpenGL: the same way, runs on the Adreno (`docs/baldur-opengl.md`). OpenCL: not looked at | Small to look | Low |
 | `a81cf47`, `7d75086`: the external display without a copy, 4K60 and 1440p144, sound included; PR 644 (5K60) is a draft | We copy each picture (2.9 to 3.7 ms at 4K) | Large | Medium: the monitor only |
 | `37de7dc`: 15.26 GiB for macOS | 12.98 GiB | Medium | High: a wrong range corrupts memory |
-| `32a9fa3` seeking in films; `c0db519`, `afa7904`, `7097223` a processor lost at one start in fifty; `d98fc4b` the GPU named as Apple's for Unreal; `5b9963c` macOS 27.3.1 | Seeking: not compared. Lost processor: not seen here. We are on 27.3 | Small each | Low |
+| `32a9fa3` seeking in films; `c0db519`, `afa7904`, `7097223` a processor lost at one start in fifty; `d98fc4b` the GPU named as Apple's for Unreal; `5b9963c` macOS 27.3.1 | Seeking: ported on 28 December (`baldur-video-fix=3`). Lost processor: not seen here. We are on 27.3 | Small each | Low |
 | Issues: 645 Camera Raw's denoise stops at 10 % on 0.15.0; 655 pen pressure; 657 a lock-up after the GPU slept, on battery; 364 the clock read by a trap, 170 → 40 ns; 363, PR 606 refresh rate by content; 563, PR 571 the pointer as a layer of its own | 364: no such patch found here. The pointer is drawn by macOS | Small to medium | 657 speaks for leaving the GPU's sleep off |
 
 ### mzakamin-hub (SM8850, our chip)
@@ -226,3 +226,98 @@ ones named here in full. **Not read:** the branches `mirror-helper` (buhuisi), `
 Nothing new since the last look: J3n5en, K1ym/UniXNU-wuji, K1ym/uefi-wuji, Nothing1024, UniXNU's AdrenoMetal, ArmCpu, Ath12kWifi, QcaBluetooth, QcomIris and
 ShengUfs (main), Xianbei233, ainexur68, breezeczz, ht94911, ixame, joonhoekim, lenzhang, miaoyu114514-coder, ndq2002-source, zhangxucheng018, 5aaee9,
 daisukiKaffuChino, miner7222 (reached this time), wzfh001.
+
+## What is new, 2026-12-28
+
+All 42 repositories of which we have a copy fetched on 28 December 2026 at 10:58 (+08), 16 hours after the last look: 277 new commits in 21 of them. Five
+repositories are new here (end of this section). "Here" was looked up in our sources and in our logs. Figures are the authors' own. Read: every new commit by title; the four taken in full, the others by their messages and in the places a line names.
+The patches and this table were read by a second model (GPT-6.3 Astra); what it changed is in each folder's README (`0002`), and in the order and the wording here.
+
+**Taken** (tested on the Mac only, **no round on the tablet yet**: the third column says what is expected, not what was seen; one folder each in `work/drivers/`, with the proof to look for; all four are in kernel 127 as rebuilt on 28 December at 12:12, the first three in 130 and 131 too; 128 and 129 lack their `0002`):
+
+| Folder, word | What it takes over | What it does for us | Size | Risk |
+|---|---|---|---|---|
+| `wifi-cancel`, no word | UniXNU/Ath12kWifi `eb9c033` (lihaoyun6) | **Our own fault as well:** 10 of the last 54 lab runs that shut down ended with `bug at Ath12kWifi/shim/src/lx_rt.c:249` and a stopped radio. Harmless there. By the code it can also happen if the network's daemon crashes and is started again: then Wi-Fi would stay away until the next restart. Not with the switch in the menu | 1 commit and 1 correction | Low: a halt becomes a line in the log. Read through: nothing the waiting job uses is freed meanwhile |
+| `video-room`, `baldur-video-fix=2` | olivezane `96eca05` | Films of some sizes (640x480 seen here, 854x480 upstream) should be written straight into the player's surface instead of being copied by a processor. Whether CoreVideo of 27.3 honours the size is to be seen on the tablet | 1 commit | Low: a surface up to two pages larger |
+| `video-jump`, `baldur-video-fix=3` | yzddmr6 `32a9fa3` | A jump in an HEVC film with open groups (cameras, most downloads) should no longer end the decoder's session; a damaged picture should cost one picture. The mark of a jump was read by upstream on 27.3.1, ours is 27.3 | 1 commit and 1 correction (its count of surfaces could stop a film, upstream's too) | Medium: the decoder's books of surfaces |
+| `dp-mixers`, no word, for the dp-direct session, in kernel 127 (12:12) | The finding of MiaM1ku `73aedc2` (same tablet) | 2560x1440 at 120 Hz and more was a red screen: one layer mixer is too slow for it. Ours chose by width alone and has the same fault, by the code. What two mixers cannot draw either (above 1,064 MHz: 4K at 120 Hz with short blanking) is refused | Three lines and a test | Low: only pictures above 478.8 MHz change |
+
+**Worth taking next, in this order:**
+
+1. `b3a3e7f` (yzddmr6, the same as TurnipMetal `f08e456`): programs that draw an opaque layer through RenderBox ask for pixel formats 542 and 523 (surface `_RB4`) and **stay black** if they are refused. Ours refuses them (read in `nmdayg`; it knows 540 and 543 only). For the plug-in series. Which programs: their issue 913.
+2. A look, not a change: `4f034b6` (GuangYiDing, end of this section). On the OPPO, single bits of a storage transfer flipped while the memory ran at a vote their driver had lowered (4.8 GB/s), and an APFS volume was damaged. Ours never lowers what the firmware asked for, `baldur-mem=2` only adds to it, so it should not be exposed. To confirm in one round: the memory's real clock during a long write after a minute of rest, and `diskutil verifyVolume` on the tablet.
+3. `3c328f5` (olivezane): Wi-Fi requests wait while the radio's firmware restarts, instead of a panic after a long sleep. Its patch fits our core in part (3 of 8 places need work). No firmware crash is in our logs.
+4. `e52c9fc` (GuangYiDing), `6ee1416` (yzddmr6), `6e4a5c7` (mzakamin): Bluetooth comes back by itself after its firmware crashed; ours logs it and needs a restart. Never seen here.
+5. `ae02a6b` (zhangxucheng018), the ring's half: the cache flush of every submission moved to the part that only runs after a reset, three words fewer in each. Ours still flushes and invalidates each time (`NativeAdrenoRing.cpp:183-215`). Small; to be measured, no licence file.
+6. deanu's A830 series (below): one submission without a heap allocation, compute inline, tile memory for blended layers. Ideas for the plug-in, no licence file.
+
+Before `baldur-cpuidle=2` or `3` is ever the default: `3d36353` (yzddmr6, table below), a guard, not a gain.
+
+### The monitor scanned out without a copy: newer than the three sources in use
+
+| Source | What it adds |
+|---|---|
+| minghangfeng-maker/y700g5-macos `48e242e`, `51c5267`, `cab1290`, `30000f4`, `275d8b4`, `c1305fd` (27 and 28 December), `package/BaldurGopDisplay/BaldurDpu.c`, `BaldurDpuPresent.cpp` | **The same tablet and display controller 13.0**, the panel scanned out directly. Their lessons: the panel's SMMU entry (0x800) does not translate at the start; the boot picture (0xfc800000 to 0xff300000) has to be mapped one to one, or the monitor's pipe (DMA 0) stops; read only the banks that an entry points to (an unused one panicked); address-space numbers from 192 up, under one lock with Wi-Fi's; watch 100 ms for faults and go back if there is one; no direct scan-out while the picture is turned. No licence file: facts only |
+| MiaM1ku `73aedc2` | Two mixers above 479 MHz, see `dp-mixers`; such a picture needs both pipes with half a surface each |
+| yzddmr6 `317c6d5` | At 60 and 90 Hz a wait shorter than one refresh was read as "the vertical blank is dead" |
+| GuangYiDing/OPPO-Pad-Mini-macOS-Release `a1e653c` | The hardware's vertical blank of interface 1 on controller 13.0 (interrupt SPI 83, shared) |
+| zhangxucheng018 `ae02a6b`, mzakamin 7.30 to 7.33r2 | Four layers scanned out at once, on the panel |
+
+UniXNU-iceland's `icedpo_direct`, chenyuhao0628 `7cbb759`, yzddmr6 `a81cf47` and `7d75086` themselves did not change.
+
+### The USB 2 lines between the two connectors, and a Bluetooth mouse after sleep
+
+- **USB 2:** chenyuhao0628 `7852d82` (`EldenUsbMux.h` in the Gen 4's patch 06, BSD-2-Clause-Patent) has three rules, automatic (the long edge first), long, short. **Nobody has "the newest plug wins".**
+  Worth copying from it: a charger that only gives power never claims the lines; the last state stays while a connector is being read; the lines are switched only while the controller is
+  released, value before output, read back, 2 ms; both sides are stopped first.
+- **Mouse:** nothing newer than SilverCoastR's `eb2e890`, which is our `baldur-bt-fix=1`. olivezane `586bfc7` is about a program of its own for its keyboard.
+
+### yzddmr6/onepluspad-2pro-macos v1.0.0 (`4c19514`, 22 commits) and TurnipMetal (`49d06f6`)
+
+| What it does | Here | Effort | Risk |
+|---|---|---|---|
+| `b3a3e7f` RenderBox's surfaces | No, see "next" | Medium | Low |
+| `9bf2fb5`, `def7af6`: a queue's thread sleeps in the kernel until the next value; an empty submission 39 → 27 us | Another plug-in; idea | Medium | Low |
+| `317c6d5` a wait of one refresh; `0a3206a` a USB wake takes back a sleep request | The first: told to dp-direct. The second: no sleep here | Small | Low |
+| `3d36353`: no processor is switched off during a call into the secure world | Cannot happen with `baldur-cpuidle=1`. **Needed before 2 or 3 is ever the default** | Small | - |
+| `7b32eb4`: no kernel function may use more than 2 KiB of stack | Measured in our archives: 16 are above it, the largest `refKeyCall` (key store) 6,960 bytes and `needsAcquireWorkScoped` (GPU) 5,152 of 16 KiB. No overflow was ever seen | Small each | Low |
+
+### The Y700 ports
+
+| Repository | What is new | Here |
+|---|---|---|
+| MiaM1ku/Y700-5th-Gen-macOS (`0cb3f6e`) | `73aedc2`, above. `0cb3f6e`: a storm of refused Bluetooth advertisements | The storm: the command is answered with 00 here (round 154) |
+| minghangfeng-maker/y700g5-macos (`c1305fd`) | Direct scan-out, above; `30000f4` AppleSMC no longer spins | The spin: have it |
+| chenyuhao0628/legion-y700-gen4-macos (`bd1ca64`, toolkit 5.6) | Port of yzddmr6's v1.0.0, a trackpad program, glide typing, haptics after a wake, the lock screen after sleep | Nothing needed |
+| buhuisi, wenchen98 (new, `123ee33`) | wenchen98: NativeMetal V2 on this tablet on top of MiaM1ku v0.2.14, "the desktop lights up", 16 GiB of GPU addresses. No licence file | Behind ours |
+
+### Other tablets, and UniXNU
+
+| Repository | What is new | Here |
+|---|---|---|
+| mzakamin-hub/UniXNU-iceland 7.30 to 7.33r2 (`bfd9263`) | macOS 27.3.1 (26C91), Bluetooth crash recovery, four-layer display, battery at 3.3 A | We are on 27.3. DisplayPort 0x2200 (`cd7b736`): have it. A second read of the monitor's data at a new training and the release of the hold on four lanes: not compared |
+| olivezane/UniXNU-caihong (`bcb858d`, 27 commits) | `96eca05` taken, `3c328f5` next. `08dae4b`, `9b669f5`, `7c11951`, `ae4f57b`, `f0208e1`, `e7a2c6c` | The six: have them. `427b10a` (a VP9 or AV1 film that changes its size): not supported here. `b78c914`: ours too takes a random Bluetooth address as set before the chip has accepted it; 94 of 94 were accepted here, so not taken. `5ec106b`: not compared |
+| zhangxucheng018/UniXNU-iceland (`38dd211`) | `ae02a6b`; ordinary programs, not only the desktop, prefer the two large cores, and leave a small core as soon as a large one is free | The ring: "next". The cores: our kernel patch 0008 keeps the two for the desktop; not without a measurement. `vm16k`: not read |
+| UniXNU/Ath12kWifi (`eb9c033` on `feat/sheng-dpu4-latest`; main `73de387`) | Taken. `73de387` changes what a scan reports to the driver | Changes both sides, gains little |
+| UniXNU/NativeMetal (`19d7e70`) | `f1194d1`, `86fd9f7`, `80333c5`: corrections of `100be55` (PR 137); `19d7e70`: Adreno 740 only | Come with PR 137 if it is ever taken. The frozen film they mend is not ours: our `nmhdr` stores nothing between pictures |
+| deanu/NativeMetal-A830 (`21085c2`, 28 commits, no licence file) | `35c46da` small constants in an arena, `8e003cf`, `4f4fb50`, `88f0859` one submission without the heap, `21085c2` compute inline, `7adadd2` tile memory for blended layers | Read by their messages; "next", 6 |
+| UniXNU/UniXNU (`44ed3bf`), UniXNU-fuxi (`ad6af74`, cameras), UniXNU-sheng (`698dc1a`), GopFramebuffer (`082b3c8`), K1ym/UniXNU-wuji-macos (`c251f57`), mccding (`eaee204`), a414339491-source (`af28615`), TongHuaQWQ (`9947ab2`) | Submodules, cameras, their own boards | Nothing needed |
+
+**New here:** `GuangYiDing/OPPO-Pad-Mini-macOS-Release` (`a522146`, SM8845P, BSD-2-Clause-Patent) and `GuangYiDing/NativeMetal` (`13fdbea`, branch `opd2515`), `yzddmr6/TurnipMetal` (`49d06f6`), `wenchen98/Y700-5th-Gen-macOS-NativeMetalV2`,
+`Melo-ops-7/UniXNU-baldur-macos27` (`e62e771`, builds only). Of the OPPO's fixes:
+
+| What it does | Here |
+|---|---|
+| `ba67e4d`: a line buffer too small for upright 10-bit HEVC films | Large enough here: 4,868,608 bytes for one pipe, the firmware asks for 4,396,288. An upright 10-bit film was never tried on the tablet |
+| `4f034b6`: writes to the storage keep the memory's clock up, because bits flipped at the lowest vote | Ours takes no vote away, see "next", 2 |
+| `39927c0` the USB-C controller's session starts again after a timeout; `23a885e` the monitor's data is read again behind HDMI adapters; `abd7d89` the boost with dead sensors | Not compared; ideas |
+| `ecd2cfe` the video core off before a sleep; `48158b0`, `540180b` power | Not needed while the tablet only idles |
+| NativeMetal `opd2515`: `82a6fb1` submitting without the device's lock, `e55cc76` a shader cache inside the sandbox, compiler patches 0013 and 0014 | Read by their messages; for the plug-in |
+
+**Licences that changed. Nothing newer may be taken from these two, and they were not read further:** breezeczz/UniXNU-caihong (`55c808a`) is under "NC-NR-MITNC-1.0" and counhopig/xiaomipad-8pro-macos-linux (`507411a`) under
+PolyForm Noncommercial and MITNC-1.1; both exclude Claude and its maker by name. breezecz's earlier work inside UniXNU and NativeMetal stays under BSD.
+MiaM1ku, minghangfeng-maker, zhangxucheng018, deanu, wenchen98 and Ath12kWifi have no licence file at their top.
+
+Nothing new since the last look: J3n5en, K1ym/UniXNU-wuji, K1ym/uefi-wuji, K1ym/NativeMetal-wuji, Nothing1024, UniXNU's Adreno740, AdrenoMetal, ArmCpu, QcaBluetooth, QcomIris and ShengUfs, Xianbei233, ainexur68,
+chashaochang, ht94911, ixame, joonhoekim, lenzhang, miaoyu114514-coder, ndq2002-source, mzakamin's iceland-gpu-userland. Not fetched, because we have no copy: seilent, 5aaee9, daisukiKaffuChino, miner7222, wzfh001. Seen
+and not fetched: ttals141/Y700-5th-Boost, InternetBugs/OPDTouchKit, Weverses/TurnipMetal-A829, juniorWee/y700-gen5-macos.

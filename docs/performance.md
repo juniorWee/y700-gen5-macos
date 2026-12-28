@@ -1303,8 +1303,18 @@ baldur-lab-collect=100 baldur-more-memory=2 baldur-video-plugin=0"`), a RAM boot
 tablet. The kernel: `macOS has 34048 of 34048 pages at 0x8b0000000 now`, then before the reports `BALDUR MoreMemory: 0x8b0000000: macOS uses 16086 of its
 34048 pages` (47 %, so the round tested something), `tested 133 MiB at 0x8b0000000: ok`; `hw.memsize` 14,079,229,952 against 13,939,900,416 before (+133 MiB);
 no panic, the one CacheDeleteExtension crash file of every boot, the film played (QuickTime's seeking froze, but on the paravirtualized decoder: this image
-leaves the plug-in out and lacks `baldur-video-fix=1`, so that is the image, not the memory; it is checked again on day109). Step 4 is next: a night of use
-with `=2` in RAM boots (the night queue's rounds with the film and the animations) before the word goes near an everyday image.
+leaves the plug-in out and lacks `baldur-video-fix=1`, so that is the image, not the memory; the same drag on day109 works, seen by the owner at 11:25).
+Step 4 is next: a night of use with `=2` in RAM boots (the night queue's rounds with the film and the animations) before the word goes near an everyday
+image.
+
+**Rounds 157 to 159 (28 December, 11:37 to 12:28, the fourteenth night queue): the first hour of the night of use, clean.** `memvideo4-lab`
+(`local/scripts/memvideo-lab.sh memvideo4 2`: the film round's words and plug-in, `=2` in place of `=1`) twice around `mem123b-lab` once, 900 s each,
+nobody at the tablet. All three gave macOS the run: `macOS has 34048 of 34048 pages at 0x8b0000000 now`, `hw.memsize` 14,079,229,952, `read after 60 s:
+34048 of 34048 pages looked at, 0 differ` (115 and 165 ms), and at the collection `macOS uses 7476`, `17857` and `12536 of its 34048 pages` (22, 52 and
+37 %). No panic (the only match is the boot argument), no crash file at all in the film rounds, the one CacheDeleteExtension file of every boot in the quiet
+round, the film 1,628 pictures and none dropped in both. With round 155 that is four rounds of `=2`, an hour of use. The night goes on after the
+sessions' rounds with `mem2anim-lab` (`local/scripts/mem2anim-lab.sh`: day109-anim's words, so the animations' tests run under the everyday words, with
+`=2` and the loader's table line; `baldur-dp-audio=1` out for room, 1008 characters) and `memvideo4-lab` in turns (`tests/night16.sh`).
 
 ## The 45 % pass, draw by draw
 
@@ -1805,3 +1815,105 @@ Dp: display: 300 pictures: made in 4723 us on average (the copy itself 4207), th
 priority; the dp-direct session builds the direct scan-out (kernel 127). The USB 2 lines were seen at the bottom connector and later at the side with the
 owner's hub (`05e3:0610`, a keyboard, a receiver, a network adapter). **Round 154, `day109-look`, 600 s:** no panic, six lifts (docs/baldur-keyboard.md), one
 CacheDeleteExtension crash file at boot as in every round, 32 pictures, reports as round 149's plus `keyboard.txt`.
+
+## A window that is resized, and the first Apps window (28 December; built, not run yet)
+
+The owner's two reports on day109: the first opening of the Apps window (macOS 26's place of Launchpad) drops frames and later ones do not; and a Safari window on the panel,
+above all while it is resized, feels as if it did. No monitor in either; the monitor's part is the dp-direct session's. Nobody had measured a resize by a finger.
+
+### The round: `baldur-lab=890`
+
+A round of its own (`lab.sh`, `frame_drops`; `work/drivers/resize-lab`), so that the round of 900 seconds, which is full, stays as it was and comparable. Images by
+`local/scripts/frames-lab.sh`, the words of `day109-anim` with 890 for 900: `frames`, and `frames-top` for the GPU clock alone (below).
+Built 28 December, 12:08, with package 126i and **kernel 131, not day109's 126**: the sources as they stood. What the other tasks added since: the direct scan-out for a monitor
+is off without its word; the order of USB plugs and AirDrop's search for peers are on; none of it draws. The first run of that kernel with these words is this round's.
+
+The kernel's pretended finger takes the window's lower right corner and goes to and fro four times, 0.7 s each way, by 360 x 220 points; every round counts the pictures of 4 s at
+the display driver. "the first time" is the take that finds the corner, the coldest of all; "resized 0" is told apart as well; neither is in the total. "its first way" is the 0.7 s
+before the 4 s, after a rest of 1.2 s (0.7 s the first time): whatever the clocks need to rise is in there. The pictures are the whole display's; in these tests nothing else
+moves. A round is not counted when the window did not follow or pictures were lost, and says so.
+
+| Report | What it holds |
+|---|---|
+| `apps-first.txt` | the Apps window opened and closed three times; the first is the first since the start. Pictures, gaps, whose windows came, the processors' share by program |
+| `apps-plug-in.txt` | the shaders the plug-in compiled or took from its cache, and commit times, of those minutes |
+| `apps-anew.txt`, `apps-anew-clocks.txt` | the program that owns the Apps window started anew, then twice; the same with the highest clocks |
+| `apps-anew-samples.txt.gz` | who does what in such an opening: that program, WindowServer, the icon service |
+| `resize-safari.txt`, `move-safari.txt` | Safari at 1240 x 780 points with a page made for this: a blurred header that stays, two columns of text, 72 cards with pictures; resized, and dragged |
+| `resize-safari-boost.txt`, `-clocks.txt`, `-again.txt` | the same with the boost, with the highest clocks held, and as it is once more |
+| `resize-safari-empty.txt` | the same without the page's content |
+| `resize-safari-sixty.txt`, `-every.txt` | Safari started anew twice in the same way, with WebKit's rule of about 60 drawings a second and without it |
+| `resize-own.txt`, `-text.txt`, `-glass.txt`, `-text-clocks.txt` | windows of `baldur-smooth` of the same size: empty and opaque, full of text, frosted glass; text with the highest clocks |
+| `resize-safari-samples.txt.gz` | WindowServer, Safari and the page's process for 3 s inside a round |
+| `gpu-clock-<name>.txt` | the governor's lines beside each: clock, busy, cap, temperatures, and the average since the line before. One line every 30 s: a level, not a trace |
+
+In Safari's reports the last lines are the page's own: how often it may draw at rest, what one layout costs (40 forced ones at rest: a small test, not the resize), and how
+many new sizes a second it was told, from the first to the last of a movement; that it also showed each of them is not known. That number and the pictures a second are two
+things: the frame of the window can move at 165 while the page in it follows at 55. Every round gives the time by the kernel's clock and by the one on the wall, to find the
+same moment in the kernel's and the system's log.
+
+### What is known before it runs
+
+- **WebKit should draw a page 55 times a second here, by a rule.** "Prefer Page Rendering Updates near 60fps" is on by default: the whole fraction of the screen's rate that is
+  nearest to 60, 165 / 3. Read in WebKit 625.2.7 on the Mac, not measured on the tablet. Scrolling and dragging do not depend on it; a resize should.
+- **A window that changes its size seems to be bound by the processors, not by the GPU.** Round 151, a small window of text that macOS animates, pictures a second and the share later
+  than 1/120 s:
+
+  | | as it is | boost | highest clocks |
+  |---|---|---|---|
+  | grows | 120.6, 35.9 % | 144.2, 14.7 % | 137.1, 19.1 % |
+  | shrinks | 154.2, 8.7 % | 163.4, 1.9 % | 163.7, 2.8 % |
+
+  One round. Round 72 saw no gain from the boost on the same animation, with an older plug-in at a lower rate, so this has to be seen again. The other animations of round 151
+  do not change with it.
+- **The first growth of a window in a new program is bad every time**, 26 of 28 pictures late and 400 s later in another process 24 of 30. That is cold in the program, not in the
+  shader cache.
+- **A shader that WindowServer has to compile takes about 170 ms** by the plug-in's own clock; whether a picture waits for it is not known. Right after a new build of the plug-in the cache is empty (round 120: 67 in 11 s); with the same build
+  later starts compile almost nothing. So the first Apps window after such a change is a special case, and `apps-plug-in.txt` tells it apart.
+
+### Reading it
+
+One start, one block of each kind, always in the same order: the round says where to look, and what to test in pairs next. It proves no cause by itself.
+
+1. **The Apps window.** Compare its times in the system's log (`apps-plug-in.txt`): a shader compiled inside a gap of the first opening points to the cache. None, and
+   `apps-anew.txt`'s first opening as bad as the first of all: something cold in the program that draws it, and the samples (of that later opening) name suspects. None, and
+   that opening good: something that stays warm when the program is started anew. Better in `apps-anew-clocks.txt`: the processors' clock.
+   "the tap alone" says how many of the pictures the finger's tap makes.
+2. **The resize**, from the bottom up. `resize-own` late: the common path of every window, from the finger through the program to the plug-in. Only `-text`: the drawing of
+   text. Only `-glass`: composition. All three good and `resize-safari-empty` late: Safari and WebKit without content. Only the full page: its layout, its painting, its
+   pictures; the samples say which. "growing" and "shrinking" are counted apart, because growing takes new memory.
+3. **The clocks.** `-boost` and `-clocks` against `resize-safari` and `-again`, which also show how much time and heat alone make. A small difference is a
+   reason for a round in pairs, not for a change.
+4. **The GPU's ramp.** Only "the first time" and "its first way" can show it; the 4 s begin after it. `frames-top` holds 1200 MHz as long as pictures come
+   (`iceland-gpu-floor=1200` in place of `iceland-gpu-burst-busy=20`); the heat caps still go before it, and `gpu-clock-*.txt` shows them at one moment in 30 s. No better there: this
+   clock policy brings nothing, and the clock is unlikely to be the reason. Better: a trace of the clock comes next, because the image changes more than the ramp.
+   `iceland-gpu-dcvs-min=18` must not be used for this: the heat caps never go below that minimum, so they would do nothing.
+
+### Candidates, one at a time
+
+| Candidate | How | Taken if |
+|---|---|---|
+| Safari draws at the panel's rate | `work/drivers/safari-rate`, one default in `tune.sh`; or by hand in Safari's Feature Flags, without any image | `resize-safari-sixty` says "at rest" below 70 (or the comparison is void) and `-every` above 100, at least 80 sizes a second, and the window's late pictures no more; then the patch's own round, and the battery's power on a page that animates |
+| The processors' boost while something moves | the word `baldur-cpu-boost=1`; 1003 characters leave room for it in the lab image | `resize-safari-boost` at least 5 percentage points fewer late than both runs without it; again in a round of pairs; then heat and the battery's power over half an hour |
+| The GPU's clock at the start of a movement | `iceland-gpu-floor`, `iceland-gpu-burst-busy`, one at a time | "its first way" at least 5 percentage points fewer late in `frames-top`, with the cap at 1200 MHz in both; then a trace |
+| Shaders ready before they are needed | a warm-up after a new build of the plug-in | a compile lies inside a gap of the first opening, on two starts with the cache emptied |
+| The Apps window made ready after the login | to be written, for the one operation the samples name | `apps-anew`'s first opening is as bad as the first of all and its second good; then the first opening of three starts with and three without |
+
+### What to accept
+
+Proposed before the first round, from what the drags reach (round 150); the first round may show that a number is out of reach, and then it is changed here with the reason.
+
+| | Accept |
+|---|---|
+| Resize, Safari with the page, by a finger | at least 150 pictures a second over the whole 4 s (600 of 660), pauses included, so no "no picture for"; at most 5 % later than 1/120 s and 1 % later than 1/60 s; longest gap 25 ms |
+| "its first way" and "the first time" there | at most 10 % later than 1/120 s; longest gap 33 ms, no "no picture for" |
+| The page in it, as WebKit is set today | at least 50 sizes a second (55 expected, if the rule holds for a resize), longest gap 40 ms, in one report of at least 5.3 s for each movement: a report cut in two is a stall of over half a second |
+| The page in it, without the 60-a-second rule | at least 80 sizes a second, longest gap 40 ms, in one report as above |
+| Resize, the empty window of our own | at least 160 pictures a second over the whole 4 s, at most 2 % later than 1/120 s: the floor of what macOS and the plug-in take |
+| Dragging the same Safari window | at most 1 % later than 1/120 s (6 of 659; the finger turns five times in the 4 s), none later than 1/60 s (round 150: 1 of 1,300, none) |
+| The first Apps window | the first picture within 100 ms of the call, and more than "the tap alone" has; at most 2 pictures later than 1/60 s; longest gap 33 ms, no "no picture for" while it opens; its share later than 1/120 s at most 10 percentage points above the third opening's |
+
+GPT-6.3 Astra reviewed the method, these numbers and the candidates on 28 December; what that changed stands in `work/drivers/resize-lab/README.md`.
+
+Not covered: a real hand, which does not move at one speed; pages of the network; two windows at once; and a trace of the GPU's clock within one movement, which needs a
+kernel that writes it down.

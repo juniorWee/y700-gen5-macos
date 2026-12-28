@@ -94,6 +94,15 @@ second start hung too, so a restart alone is no cure. Not known: whether Android
 
 **One owner:** a second driver that attaches to the SOCCP's GLINK edge (UCSI, USB-PD) would break both. It has to go through this one.
 
+**The connectors through UCSI (`baldur-typec=1`, kernel 128, `work/drivers/usb-plug`).** The first and only thing that goes to UCSI (owner 32779): from the
+link thread, 3 s after the channel is up, the UCSI block is read, what the boot loader left unacknowledged is acknowledged, `GET_CONNECTOR_STATUS` is asked for
+both connectors, `SET_NOTIFICATION_ENABLE` for connect and partner changes, and on each notice the changed connector's status; every command gets its
+`ACK_CC_CI`. No reset, no role, no contract. What each connector holds (a plug, a monitor in an alternate mode, a charger) goes to the USB driver's rule for
+its data lines (`docs/baldur-usb.md` "The rule for the lines") and to the log: `BALDUR Platform: typec: connector 2 (side): a plug, a device, powered by the
+tablet`. Three failures in a row and it gives up for the boot (`given up after …`). Off without the word: then nothing goes to UCSI, as before.
+`package/BaldurPlatform/BaldurTypec.h`; the host test `tests/typec_look.cpp` runs a model of the firmware's block through the start, plugs, a silent and a
+refusing firmware.
+
 ## Buttons
 
 Power and volume down come from the PMIC's power-on block (read through the arbiter's observer channel, never written), volume up from TLMM gpio101.

@@ -27,7 +27,8 @@ BSD-2-Clause-Patent, the TrustZone client MIT, and **`VideoGeometry.h` is GPL-2.
 | `baldur-video-idle-ms=1500` | sleep this long after the last picture |
 | `baldur-video-enc=1` | offers the encoders too (untested here) |
 | `baldur-video-plugin=0` | leaves out the plug-in for programs in a sandbox (kernel 121; shown when absent) |
-| `baldur-video-fix=1` | the corrections of 26 and 27 December from yzddmr6's tree (kernel 124, not run yet; absent: as before): last section |
+| `baldur-video-fix=1` | the corrections of 26 and 27 December from yzddmr6's tree (kernel 124; in the everyday image): last section |
+| `baldur-video-fix=2`, `=3` | 2: and the players' surfaces are large enough to be written directly. 3: and a jump in a film keeps its session (kernels 127, 130 and 131, not run yet; kernels up to 126 read both as 1): last section |
 | `baldur-lab-video=1` | with `baldur-lab=900`: the test round for all of this, `video_round` in `lab.sh` |
 | `baldur-video-delay=<s>`, `-cycles`, `-hold-ms`, `-resumes`, `-stop`, `-mmcx-floor`, `-cc`, `-smmu`, `-carveout`, `-repeat`, `-samples` | upstream's; also as `sm8750-video-...` |
 
@@ -204,3 +205,12 @@ What stays: a program that empties its queue for none of that time hangs itself,
 `tests/vt_dec_host_session.cpp` has a case for each.
 
 The round: `performance.md`, "The community's fixes of 27 December".
+
+### Two more levels, 28 December: `baldur-video-fix=2` and `=3`
+
+Status 2026-12-28: **tested on the Mac (20 of 20 tests), never run on the tablet.** Both are in kernel 127 as rebuilt on 28 December at 12:12, and in 130 and 131. Kernels 128 and 129, and the first 127 (11:51), have level 3 without its correction (`video-jump/0002`: the count of surfaces, which could stop a film after a damaged picture): do not judge 3 with those. Each level contains the ones below it. Patches and proofs: `work/drivers/video-room/`, `work/drivers/video-jump/`.
+
+| Level | What went wrong | What it does | Proof in the log |
+|---|---|---|---|
+| 2 (olivezane `96eca05`) | For some sizes CoreVideo gives a surface a little smaller than the decoder's picture, and a processor copies the whole film. Seen here with H.264 at 640x480 (logs 125, 140, 148): 0.24 ms a picture | Asks for the surface with the size the decoder needs | `vt: copy stats ... zc-refused 0 last-refusal none`, no `copy-fallback partial-last-frame`; the `osk-lift-lab` image plays that film by itself |
+| 3 (yzddmr6 `32a9fa3`) | After a jump in an HEVC film with open groups of pictures the firmware reports damaged data; the session ended and the film stood still until macOS had a new one | The first picture after the jump starts a new sequence; a damaged one costs one picture | 20 jumps, one `vt: dsta native session` line. Needs a camera's film: none of our six test films has open groups |

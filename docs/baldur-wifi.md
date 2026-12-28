@@ -20,6 +20,7 @@ in the package. mac80211, cfg80211, MHI and QRTR are GPL-2.0: a kernel with this
 | `en0=0` | no en0 at all, neither ours nor the plain one |
 | `baldur-awdl` | 0/absent: no awdl0, the radio core never hears of AWDL. 1: awdl0 for AirDrop (needs `baldur-wifi=2`). Other values: as 0 |
 | `baldur-awdl-xfer` | 0/absent: as it is. 1 or 2: a faster AirDrop transfer at the station's cost (`core/0003`): while a peer connection is active, 48 or 32 ms at home between visits instead of 96, visits of at least 48 or 64 ms instead of 36, 6 or 8 frames in flight instead of 3. Written on 2026-12-24 after the owner found receiving slow; not measured yet (day97 carries `=2`) |
+| `baldur-awdl-find` | absent or 1: while AirDrop looks for peers (sharingd advertises AirDrop, or wifip2pd registered traffic or an advertiser) the radio visits the AWDL channels 96 ms apart, as during a transfer, whatever the joined network does (`core/0006`, kernel 130). 0: the joined network's cadence as before, one visit a second with traffic, and the peers come and go |
 
 Order for a first test: 1, 3, 4, 2. The start function returns at once; a line `next: ...` is flushed to storage before each step that can hang.
 | `baldur-wifi-mhz` | For tests: joins only access points on this frequency, for example 5240 |
@@ -104,6 +105,10 @@ a time. The core does nothing for it until macOS switches AWDL on.
 
 - **Joined network first** (`core/0001`): while AWDL only looks around, visits are at least 0.96 s apart when en0 has traffic, 8 s during a download.
   During a transfer (six seconds after the last packet of a connection) 96 ms. Expect a slower network during a transfer, not otherwise.
+- **Looking for peers** (`core/0005`, `core/0006`, kernel 130, `work/drivers/airdrop-presence`): a peer heard once stays known 30 s, and while AirDrop looks
+  for peers (sharingd advertises AirDrop, or wifip2pd registered traffic or an advertiser: requests 120, 164, 229) the visits are 96 ms apart as during a
+  transfer, 36 ms each while en0 is busy, so that the peers are heard and hear the tablet. `baldur-awdl-find=0` keeps the old cadence. Nothing looking:
+  the joined network's throughput as before. A peer that left stays known up to 30 s; a phone advertising AirDrop nearby keeps the cadence on.
 - **Aggregated frames** (`ath12k/0004`, `0011`): with AWDL on, the chip's monitor filter hands over frames that the core puts back into the normal path.
   Each subframe now keeps the addresses and the "more follow" mark of its frame. Without AWDL none of this code runs.
 - **User space**: `vmm-hide=bluetoothd,BlueTool,wifip2pd,sharingd,rapportd`, because sharingd calls AirDrop "not ready" on a virtual machine.
@@ -115,7 +120,15 @@ a time. The core does nothing for it until macOS switches AWDL on.
   after a while. The kernel log has AWDL on and peers at -55 dBm, but they flap: `a peer is reachable` 28 times and `a peer is gone` 27 times in ten minutes,
   `following, peers 1..3` alternating with `leading, peers 0`, `announcements out 902 in 301`, and `Failed to delete host route to fe80::… for interface
   awdl0 with error: 65` at every loss. sharingd advertised its endpoint and Bluetooth saw the devices all the time. The tablet hears a third of what it sends
-  and loses the peers between visits; the airdrop-presence session works on the peer timeout and on visiting at the transfer cadence while a discovery is on.
+  and loses the peers between visits.
+- **Why, and the rule (kernel 130):** a peer left the core's table 5 s after its last frame, and with the joined network busy the station visited the AWDL
+  channels once every 0.96 s for 36 ms (`core/0001`), while the peers' schedule is 16 slots of 64 ms, 1.024 s: the visit drifts through their windows and
+  hears each peer every few seconds only, so the timer fired, macOS was told of an absence (and a route it never had: the error 65 is XNU's
+  `nd6_alt_node_absent` with nothing to delete, only the line) and the election fell back to the tablet. Meanwhile sharingd advertised its `_airdrop._tcp`
+  records (request 120, seven at once, again every 40 s) and wifip2pd posted a peer (415) only twice in ten minutes; no data frame came in. The rule: a peer
+  heard once stays known 30 s, and while AirDrop looks for peers the visits are 96 ms apart (above). The status line ends in `gone N visits N` (the core's
+  expirations and channel visits); a round proves the rule when `a peer is gone` appears at most once in five minutes with the phone in range, `in` is of
+  the order of `out` rather than a third, and a transfer completes each way.
 
 | log line | meaning |
 |---|---|
@@ -124,6 +137,8 @@ a time. The core does nothing for it until macOS switches AWDL on.
 | `wifip2pd opened awdl0's request channel` | macOS found it. Missing: wifip2pd does not run or does not see AWDL in the card's abilities |
 | `AWDL on` | AirDrop asked for it. Missing with the AirDrop window open: `vmm-hide`, or Bluetooth off |
 | `on, following, peers 1; announcements out .. in ..` | in stays 0: the chip delivers no AWDL frames (receive filter); out stays 0: remain-on-channel refused |
+| `AirDrop is looking for peers` | sharingd advertises or wifip2pd registered something: visits 96 ms apart until `is not looking` |
+| `...; gone N visits N` | the core dropped N peers after 30 s without a frame, and visited the AWDL channels N times; `gone` climbing with the phone in range: the peers are not heard |
 | `a peer is reachable, .. dBm -> 0` | macOS may connect. Another number: awdl0 has no route to it |
 | `packets out .. in ..` | in stays 0 with a reachable peer: data frames are lost; look at `lost` |
 
@@ -141,6 +156,13 @@ What is known about this chip's firmware, and what is not:
 
 The driver logs why, drops the SMMU entry and WLAN_EN and ends or parks its thread; en0 stays, without a link. The power domain, clocks and rails stay on until the
 next restart. If the core stops on one of macOS's threads (not expected), that thread never returns and airportd hangs; the desktop goes on.
+
+**The one stop seen here, 28 December:** `bug at Ath12kWifi/shim/src/lx_rt.c:249`, then `stopped: the core found a state it cannot go on from`, in 19 logs from 23 to 28 December, 10 of
+them among the 54 lab runs 100 to 155 that shut down. Always at a shutdown, about 85 ms after the network was left: a job of the core waits, the wait runs the job that closes the
+interface, and that one cancels the first. Nobody noticed, because the tablet was going down. By the code the job that closes it is the one that runs when the network's daemon goes away (its socket closes), so a crash
+of that daemon would stop the radio until the next restart; the switch in the menu closes the interface from the thread's top level and cannot. `core/0004` (UniXNU/Ath12kWifi `eb9c033`
+with two differences, no word, kernels 127 (12:12), 130 and 131; 128 and 129 have upstream's form) turns the stop into a line, `workqueue: cancel_work_sync on running work func.. caller..`, and takes out what waits in the queue, as Linux does. Tested on the
+Mac only. Proof: shutdowns with that line, or without it, but none with `lx_rt.c:249` (`work/drivers/wifi-cancel/README.md`).
 
 ## Shared WCN786x power sequencer (for Bluetooth, USB, video)
 

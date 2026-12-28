@@ -63,6 +63,7 @@ Package `package/BaldurDp`, archive `libBaldurDp.a`, build `scripts/build-baldur
 | `baldur-dp-pretend=<s>` | after so many seconds a pretended 4K monitor without a cable (macOS's side only: modes, hot plug, `baldur-screens --list/--try`) |
 | `baldur-dp-pretend-cycle=<s>` | the pretended monitor pulled and plugged again every so many seconds (unplug/replug on macOS's side; build 87) |
 | `baldur-dp-wait=2` | the thread that copies the pictures sleeps while it waits for the GPU and for the refresh; absent or 1: it asks (kernel 120, not run yet; `performance.md`, "The monitor's waiting and the GPU's floor") |
+| `baldur-dp-direct=1` | the display controller reads WindowServer's surface itself where a picture is the whole screen; no copy ("Direct scan-out" below; kernel 127, not run yet). `=2`: and the processor's cache is cleaned of the surface first, should stale pixels show. `debug.baldur_dp_direct` changes it while running; 0 copies again from the next picture |
 
 `baldur-battery=2` is needed: the battery driver owns the channel on which the connector reports.
 
@@ -97,6 +98,10 @@ Three failures with the same monitor end the attempts until it is pulled. Everyt
 |---|---|---|---|
 | C, E (plain adapters) | 4 | 25.9 Gbit/s | yes, HBR2 is enough |
 | D, F (docks with USB 3) | 2 | 12.96 Gbit/s | no (14.3 needed); 4K60 with short blanking (533 MHz, 12.8) fits |
+
+**2560x1440 at 120 Hz and more, a fault found by reading (28 December):** two mixers are taken by width only, and one mixer cannot give more than about 479 million pixels a second.
+MiaM1ku's port shows a red screen there on the same tablet (`73aedc2`). The change with its test is `work/drivers/dp-mixers/`, taken by dp-direct, in kernel 127 (as rebuilt on 28 December at 12:12).
+Two mixers end at 1,064 MHz: 3840x2160 at 120 Hz with short blanking (about 1,076) would fit four lanes of HBR3 and is refused by `0002`, because it would be the same red screen.
 
 At most 5120 wide. No DSC, no 10 bits, no MST: a dock with two outputs shows one. Sound: `baldur-dp-audio.md`, not tried yet.
 
@@ -138,3 +143,77 @@ The panel path's register dump (`choose(tell)`, build 97) is written at the engi
 (the kernel's cap), about 13 minutes of macOS: by the end of a lab round it is gone. From round 76 the lab saves the buffer at 150 s
 (`dmesg.txt.gz`), with the monitor's attach and the dump still in it, when the monitor is attached before the test starts.
 
+## Direct scan-out (`baldur-dp-direct`, kernel 127)
+
+Written 28 December 2026 as `work/drivers/dp-direct/` (three patches, README with the tests); item 8b of `plan-performance.md`. Not run on the tablet yet.
+
+**Why there was a copy.** The DMA pipes' address registers hold 32 bits, and the memory macOS owns begins at physical 0x8c0000000. So every picture went
+through one of two 32 MiB frames in low DDR (0xbe000000, 0xc0000000), 4 ms of a processor each at 4K60 (log 153: `made in 4723 us on average (the copy
+itself 4207)`).
+
+**What the pipes read now.** The display controller's memory accesses carry stream 0x800 in the apps SMMU (the panel's pipes too). The boot loader routes
+that stream to context bank 2, stage 1, with translation off (control word 0xe0; the panel driver prints it at its start). `BaldurDpSmmu.h` gives that bank a
+table of ours and switches translation on, once, before the first mode's path starts; the stream matches, routes and bank attributes are only read, and
+the bank is refused unless exactly one match covers the stream, it is routed to a stage-1 bank nobody else uses, translation is off and no fault is pending
+(the method of UniXNU-iceland's P123-88B on the same chip, the checks of our USB driver). The match's mask (0x80020800: 0x800 and 0x802) covers a second
+stream of the controller as well, which then translates through the same table; nothing of macOS uses it. Translation stays on until the next boot; a second
+plug does not set it up again.
+
+**The table** (`BaldurDpDirect.h`; VMSAv8-64, 4 KiB granule, 32-bit input, so a level-1 walk with four entries; 131 pages in one allocation, cleaned to
+memory after every change because the SMMU walks memory, not our cache):
+
+| input | what |
+|---|---|
+| 0 to 1 GiB, and 1.25 to 2 GiB | nothing: a fault, reported and ended (the bank does not stall), later accesses go on |
+| 0x40000000, four windows of 64 MiB | one surface each, its pages in level-3 entries; every empty entry points at one black page, so a wrong row shows black, never a fault |
+| 2 to 4 GiB | one to one, two 1 GiB blocks: the panel's buffer (0xfc800000), its spare frames and our two frames read as before |
+
+Attribute 0 is Normal, not cached (what the controller's reads are today). Entries are not global and tagged with an ASID no other bank uses; after a
+window changes, that ASID's entries are invalidated and the SMMU asked to finish (`TLBIASID`, `TLBSYNC`, `TLBSTATUS`).
+
+**A picture.** The copy thread takes a swap as before, waits for the GPU's fences as before (the surface may still be drawn into when macOS hands it over),
+and then, with the word on: if the picture is the whole screen (source and target the mode's size, 8 bits a channel, stride at most 65535 bytes and a
+multiple of 64, rows within the surface and within 64 MiB), the surface's memory descriptor is retained and prepared, its physical pages (16 KiB each under
+macOS, four entries each) written into a window, and both pipes' address and stride registers point into that window (the right half of a two-mixer
+picture at half the width, as before); then the flush. Four windows, the surface's descriptor pointer the key: WindowServer's three or four surfaces of a
+display stay mapped, a picture of a known surface costs two register writes and a flush. The thread then waits (asleep with `baldur-dp-wait=2`) until the
+controller has **taken the picture up**: the frame counter moved, the flush bits are clear, and the pipe's own status word (+0x64) names the new address
+(a pipe that has never named one is believed after two frames, unless it names the picture before); only then is the swap completed, so WindowServer never draws into a surface the pipes
+still read; and only then is the window of the picture before free again. A copied picture in between (not whole, half float, scaled) frees the window the
+same way, once its own flush is taken up. A surface's stride that is not the frame's is written back by the copy path. After a mode restarts in place
+(`inPlace`), the last direct picture is shown again where it still fits, so the monitor does not keep the frame of an old copy.
+
+**What the log shows.** At start `direct scan-out (baldur-dp-direct=1): table at …, 4 windows of 64 MiB from 0x40000000`; at the first mode `SMMU: the
+display's stream translates: entry 2 80020800 -> bank 2, control 00001127, table …, ASID …`; the first picture `first picture from macOS, 3840x2160 of
+3840x2160, scanned directly, pointed to in N us`; every 300 pictures the known `N pictures: made in … (the copy itself 0)` line, the copy figure 0 being the
+proof, followed by `scanned directly: N pictures, taken up … us after the flush on average, … at most, N later than one and a half refreshes; copied: … not
+whole, … half float, … stride, … too large, … no window, … pages, … off, … gone, … late; N surfaces mapped, N SMMU faults`. The `showing for … s` line's
+`looks with underruns` must stay at 0 as in log 153. A refused access prints `the SMMU refused the display's access to … (fault …, syndrome …)`. Giving up
+prints `direct scan-out is given up for this plug: …` with the pipe's error words.
+
+**What can go wrong, and the way back.**
+- *Underruns.* The pipes now fetch from pages anywhere in DDR through the SMMU's TLB (one entry a 4 KiB page) instead of a contiguous frame: more
+  misses, each a table walk. Three underruns after the first direct picture give direct up for the plug; `baldur-dp-direct=0` (or the word absent) keeps the
+  copy entirely. The frame's stride and the surface's are the same at 3840 wide (15360), so the fetch pattern differs only in the pages.
+- *A picture shown before it is finished.* Two guards: the GPU's fences are waited for before the flush (as the copy did), and the swap is completed only
+  after the latch. What is not guarded: a surface WindowServer draws into with the processor after the swap (software drawing) would show stale pixels
+  from memory, since the pipes read memory and the processor's cache may hold newer lines; `baldur-dp-direct=2` cleans the cache of the surface for every
+  picture (by physical segments, about the copy's cost in bus traffic but no processor time per pixel). Try 2 only if 1 shows torn or old pixels.
+- *A latch that never comes.* After a refresh and a half without the pipe naming the new address, the picture is copied and shown the old way, and direct is
+  given up for the plug (windows stay mapped and their surfaces retained until the unplug, at most four).
+- *An SMMU fault.* The engine thread reads the bank's fault word every second; any fault ends direct for the plug. The panel's accesses go through the same
+  table (one to one), so a fault there would show as a hole on the panel too: it has not been seen in the model, and `tests/direct.cpp` walks the identity
+  part, but the first run decides.
+- *The panel.* Translation is switched on while the panel scans; its addresses translate to themselves. If the panel went black at the first plug of a monitor,
+  the bank's table or attributes are wrong: boot without the word.
+- *Memory.* A direct picture pins the surface (prepare) while it is in a window: up to four surfaces, 33 MiB each at 4K. A window is emptied (black, the TLB
+  rid of it, the SMMU asked to confirm) before its surface is let go of, so the controller cannot reach freed pages; a window on the screen is never written to.
+- *Reviewed.* GPT-6.3 Astra read patches 0001 and 0003 (public text only) and named nine points; seven changed the code (a busy window could be remapped, pages
+  were unpinned before the TLB invalidation, the latch believed a pipe that named the old picture, the lock order at a restart, segment lengths, a stale
+  re-show after a copied picture, a cache clean that failed went on); the masked match (above) and the unplug order were judged and kept.
+- *The GPU still drawing* is the fence wait, unchanged; the new danger is only the one above, drawing after the swap, which the retire-after-latch rule
+  removes for the next swap's surface.
+
+**To compare with log 153** (4K60, the copy): `made in 4723 us on average (the copy itself 4207), the longest 13912 us`, `a processor busy for 3634 us each`,
+`0 looks with underruns`. With direct the same line should read `made in` well under 100 us with `the copy itself 0`, `a processor busy for` a few hundred
+us (the fence and the latch waits), and `scanned directly: 300 pictures` with copied counts at or near 0 while nothing but the desktop is drawn.
