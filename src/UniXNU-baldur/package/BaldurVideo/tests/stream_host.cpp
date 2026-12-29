@@ -523,17 +523,69 @@ static void capacityTests() {
   CHECK(f.tx.ledger.inputsEmpty());f.peer.hw.clock+=5000001;CHECK(f.tx.pump()==kErrHfiTimeout);
   CHECK(f.peer.dma.arena==f.peer.arena.data());CHECK(f.tx.shutdown()==0);
 }
-// A film that waits for a picture for five seconds ends alone when the firmware still answers its STOP and CLOSE; when it does not, the core is lost.
-static void stalledTests(bool firmwareAnswers) {
+// A film that waits for a picture for five seconds ends alone when the firmware still answers its STOP and CLOSE; when either stays without an answer, the core
+// is lost.
+static void stalledTests(bool answersStop,bool answersClose) {
   baldurvideo::gFix=true;
   Fixture f;f.start(1);f.pump();const uint8_t au[]={0,0,0,1,0x41,0x9a,0x22};
   CHECK(f.tx.streamSubmit(au,sizeof au,2)==0);f.pump();
   f.peer.hw.clock+=5000001;CHECK(f.tx.pump()==kErrStalled&&f.tx.r.error==kErrStalled);
   CHECK(!f.tx.coreFatal&&f.tx.sessionRecoverable());
-  f.peer.dropStop=!firmwareAnswers;f.tx.ledger.cancel();
+  f.peer.dropStop=!answersStop;f.peer.dropClose=!answersClose;f.tx.ledger.cancel();
   const int rc=f.tx.shutdown(true,true);
-  if(firmwareAnswers)CHECK(!rc&&f.tx.r.closed&&!f.tx.coreFatal&&f.peer.stops==2&&f.peer.closes==1);
-  else CHECK(rc==kErrHfiTimeout&&!f.tx.r.closed&&f.tx.coreFatal&&f.peer.stops==1&&!f.peer.closes);
+  if(answersStop&&answersClose)CHECK(!rc&&f.tx.r.closed&&!f.tx.coreFatal&&f.peer.stops==2&&f.peer.closes==1);
+  else CHECK(rc==kErrHfiTimeout&&!f.tx.r.closed&&f.tx.coreFatal&&f.peer.stops==(answersStop?2u:1u)&&f.peer.closes==(answersStop?1u:0u));
+  baldurvideo::gFix=false;
+}
+// One decoder with two films, as in the driver: one pair of queues, one router. Each film has a scripted firmware of its own behind them.
+struct SharedCore {
+  Hardware hw;Registers ops;vsmmu::Plan plan;hfi::Mem mem;hfi::Ids ids;
+  uint32_t tx[hfi::kBufferWords]={},rx[hfi::kBufferWords]={};
+  hfi::Router router;
+  struct {uint32_t fsr=0;} rep;
+  unsigned watchdogSamples=0,watchdogSeen=0,rxEvents=0;
+  std::vector<uint32_t> uc;
+  std::array<Peer *,2> films={};
+  SharedCore():uc(kUcBytes/4) {mem.uc=uc.data();hfi::initQueues(mem);plan.bank=3;plan.pages=128;}
+  void packetTrace(const char *,unsigned,const uint32_t *,unsigned) {}
+  void drainDebug() {}
+  int send(unsigned bytes,const char *what) {
+    const uint32_t sid=tx[9]==Open?tx[16]:tx[1];
+    for(auto *film:films)if(film&&film->sid==sid) {std::copy(tx,tx+bytes/4,film->tx);return film->send(bytes,what);}
+    CHECK(!"a command for a film nobody opened");return -1;
+  }
+};
+struct SharedFilm {
+  Peer peer;Layout layout;SelfTest<SharedCore> tx;
+  SharedFilm(SharedCore &core,unsigned slot,uint32_t sid):tx(core,layout) {
+    peer.mem=core.mem;peer.sid=sid;core.films[slot]=&peer;
+    CHECK(layout.init());layout.cpu=peer.arena.data();tx.streaming=true;tx.checkGolden=false;
+    tx.expectedPoc=0;tx.expectedProfile=2;tx.expectedLevel=4;tx.psc.poc=0;tx.psc.profile=2;tx.psc.level=4;
+    CHECK(tx.nativeInput(sid,kAccessUnit,sizeof kAccessUnit,1));CHECK(tx.transaction()==0);CHECK(tx.r.psc==1&&peer.opens==1);
+  }
+  bool shows(uint64_t token) {
+    SelfTest<SharedCore>::OutputFrame out;
+    return tx.pump()==0&&tx.popOutput(out)&&out.token==token&&tx.releaseOutput(out.index,out.token)==0;
+  }
+};
+// The film beside the one that hangs plays on, also when its picture arrives while the other one is being closed.
+static void stalledNeighbourTests() {
+  baldurvideo::gFix=true;
+  const uint8_t au[]={0,0,0,1,0x41,0x9a,0x22};
+  SharedCore core;SharedFilm hangs(core,0,0x56361234),plays(core,1,0x56361235);
+  plays.peer.output(1);CHECK(plays.shows(1));CHECK(plays.tx.pump()==0);
+  CHECK(hangs.tx.streamSubmit(au,sizeof au,2)==0&&hangs.tx.pump()==0);
+  core.hw.clock+=5000001;
+  CHECK(plays.tx.streamSubmit(au,sizeof au,2)==0);
+  CHECK(hangs.tx.pump()==kErrStalled&&hangs.tx.sessionRecoverable());
+  CHECK(plays.tx.pump()==0&&!plays.tx.r.error);
+  plays.peer.output(2);   // on its way when the other film is closed
+  hangs.tx.ledger.cancel();
+  CHECK(hangs.tx.shutdown(true,true)==0&&hangs.tx.r.closed&&!hangs.tx.coreFatal&&hangs.peer.stops==2&&hangs.peer.closes==1);
+  CHECK(plays.shows(2));
+  CHECK(plays.tx.streamSubmit(au,sizeof au,3)==0);plays.peer.output(3);CHECK(plays.shows(3));
+  CHECK(!plays.tx.r.error&&!plays.tx.coreFatal&&!core.router.fatal&&!plays.peer.stops&&!plays.peer.closes);
+  CHECK(plays.tx.shutdown()==0&&plays.tx.r.closed&&plays.peer.stops==2&&plays.peer.closes==1);
   baldurvideo::gFix=false;
 }
 static void negativeTests(unsigned kind) {
@@ -700,6 +752,6 @@ int main() { preparedInputTests();productionWorkTests();nativeCleanupFailureTest
   profileAbiTests();
   ledgerTests();guestTests();ownerTests();persistentTests();firstPscTests();omittedPscTests();delayedGuestTests();drainPictureTests();noOutputTests();corruptPictureTests();capacityTests();
   for(unsigned i=0;i<16;++i)negativeTests(i);
-  staleRetiredTests();timeoutTests(true);timeoutTests(false);cancelTests();idleTests();stalledTests(true);stalledTests(false);
+  staleRetiredTests();timeoutTests(true);timeoutTests(false);cancelTests();idleTests();stalledTests(true,true);stalledTests(false,true);stalledTests(true,false);stalledNeighbourTests();
   std::printf("V6 persistent host: %s (real HFI parser/ledger; scripted peer, never hardware evidence)\n",failures?"FAIL":"PASS");return failures?1:0;
 }
