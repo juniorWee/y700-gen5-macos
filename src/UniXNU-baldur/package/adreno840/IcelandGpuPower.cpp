@@ -1341,8 +1341,8 @@ static bool gpuDcvsVoteRaw(uint32_t level, uint32_t bw) {
     // baldur: no HFI message while a restart runs or while the GMU is stopped: there is nobody to answer, and
     // the exchange would poll until its own timeout for nothing.
     if (__atomic_load_n(&gPowerQuiesced, __ATOMIC_ACQUIRE) || gPower.phase == BGP_PHASE_DOWN) return false;
-    __atomic_store_n(&gPowerInHfi, 1u, __ATOMIC_RELEASE);
-    if (__atomic_load_n(&gPowerQuiesced, __ATOMIC_ACQUIRE)) {
+    __atomic_store_n(&gPowerInHfi, 1u, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&gPowerQuiesced, __ATOMIC_SEQ_CST)) {
         __atomic_store_n(&gPowerInHfi, 0u, __ATOMIC_RELEASE);
         return false;
     }
@@ -1412,8 +1412,8 @@ static void powerTickOnce(uint64_t t, uint64_t ns, uint64_t busyNs, uint32_t lev
     gPowerLastSubmitted = submitted;
     if (gPower.phase != BGP_PHASE_DOWN)
         (void)grd(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_PWR_CLK_STATUS), &sample.pwr_clk);
-    __atomic_store_n(&gPowerInHfi, 1u, __ATOMIC_RELEASE);
-    if (__atomic_load_n(&gPowerQuiesced, __ATOMIC_ACQUIRE)) {
+    __atomic_store_n(&gPowerInHfi, 1u, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&gPowerQuiesced, __ATOMIC_SEQ_CST)) {
         __atomic_store_n(&gPowerInHfi, 0u, __ATOMIC_RELEASE);
         return;
     }
@@ -1868,9 +1868,9 @@ static int recoverQuiesce(void *, int on) {
         return 0;
     }
     if (on) {
-        __atomic_store_n(&gPowerQuiesced, 1u, __ATOMIC_RELEASE);
-        for (unsigned w = 0; w < 100u && __atomic_load_n(&gPowerInHfi, __ATOMIC_ACQUIRE); ++w) IODelay(100);
-        if (__atomic_load_n(&gPowerInHfi, __ATOMIC_ACQUIRE)) return 1;   // the clock thread is stuck in the GMU
+        __atomic_store_n(&gPowerQuiesced, 1u, __ATOMIC_SEQ_CST);
+        for (unsigned w = 0; w < 100u && __atomic_load_n(&gPowerInHfi, __ATOMIC_SEQ_CST); ++w) IODelay(100);
+        if (__atomic_load_n(&gPowerInHfi, __ATOMIC_SEQ_CST)) return 1;   // the clock thread is stuck in the GMU
         gRecoverMaskSaved = gIrqMaskActive;
         gIrqMaskActive = 0;
         gwr(nullptr, IGM_WIN_GPU, A840_RBBM_INT_0_MASK * 4, 0);
