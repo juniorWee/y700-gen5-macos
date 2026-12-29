@@ -57,6 +57,11 @@ plug at the other connector while the lines are busy; the plugs are seen through
 
 If a step fails, everything is undone and the controller stays off. Role switching at run time does not exist: host until restart.
 
+**How soon a mouse is heard (kernel 148, 29 December).** The controller's second interrupter, on which a mouse's reports come, has no line of its own here; a timer looks at it. It used to look every 4 ms (4.5 in practice). Now it is every
+1 ms while transfers keep coming and for 100 ms after the last one. `sysctl debug.baldur_usb_look_ms` sets it from 1 to 4 while macOS runs. Kernel 149 also counts how far apart transfers come and how late the timer is
+(`debug.baldur_usb_look_seen`): in four drags of 18 s it was late by more than 0.25 ms in 4 looks of 64,000. The jerky drag on a monitor was only a little better for it; see "Dragging a window with a mouse on the monitor" in
+`docs/baldur-dp.md`.
+
 ## The rule for the lines (`baldur-usb-port=2`, kernel 128)
 
 The names first, because they are easy to swap. GPIO 30 low is the **bottom** connector in this driver, the Linux port and the kernel log: the one that also

@@ -324,3 +324,30 @@ error words.
 **To compare with log 153** (4K60, the copy): `made in 4723 us on average (the copy itself 4207), the longest 13912 us`, `a processor busy for 3634 us each`,
 `0 looks with underruns`. With direct the same line should read `made in` well under 100 us with `the copy itself 0`, `a processor busy for` a few hundred
 us (the fence and the latch waits), and `scanned directly: 300 pictures` with copied counts at or near 0 while nothing but the desktop is drawn.
+
+## Dragging a window with a mouse on the monitor (29 December, rounds 208 to 213): not solved
+
+**The complaint.** With a USB mouse a window on the 4K60 monitor moves in small jerks. By a finger, across both screens, the owner finds the same drag much smoother, though still behind a Mac on the same monitor. (The Mac was used with
+its trackpad, so a mouse on it has not been compared.)
+
+**Measured over SSH** with a small program that notes when the pointer, the window and the display's refresh move, and nothing else:
+
+| | Tablet, mouse of 125 reports a second | Mac, trackpad |
+|---|---|---|
+| The monitor's refresh | even, 16.7 ms | even, 16.7 ms |
+| Time between two moves of the pointer, middle / 90 % / 99 % | 8.2 / 11 to 13 / 17 to 20 ms; 8 ms expected | not comparable, macOS moves it once a refresh there |
+| A step of the pointer against the steps beside it, middle 90 % (1 = even) | 0 to 2.4 | 0.5 to 1.4 |
+
+A long gap is followed by a short one (neighbours correlate at -0.25 to -0.43). So reports look **handled late, not lost**. WindowServer's own log has the same spread while the measuring program is not running.
+
+**Tried, one at a time, and not the cause:**
+
+| Change | Result |
+|---|---|
+| macOS is told of a refresh by the display's own line counter (`BaldurDpClock.h`, `debug.baldur_dp_clock` 0/1) | the owner sees no difference |
+| The USB timer looks every 1 ms and no longer every 4.5 (`debug.baldur_usb_look_ms`) | "a little better, not clearly" |
+| The tablet's panel at 165, 120 and 60 Hz | all three the same |
+| The processors' clocks as with a finger on the glass (`debug.baldur_cpu_as_touched`, every 15 s on and off) | gaps over 12 ms: 5.0 % with, 5.4 % without (the first stretch, when the drag had just begun, left out). The owner feels nothing |
+
+**Where it stands.** The USB timer was never late (under 0.25 ms), but its record mixes the mouse with the network adapter on the same hub, so that the reports arrive evenly is likely and not proven. Next is a test without
+hands: a mouse the kernel pretends, 125 even reports a second, on the pretended monitor. If that drag is as uneven, USB is cleared; if it is even, the hub or USB is the cause.

@@ -219,6 +219,8 @@ covered pixels a pixel of the target", in `rust/metal-plan/src/batch_builder.rs`
       with neither gives the same packets as round 144's series, in tiles and in system memory.
     - *Not checked.* Anything on the tablet: times and pictures on the older base first of all, then a recovery, sleep, a second display, a day's signatures.
     - *For nmday itself.* 0156 also cleans before a compute or blit barrier into a colour target behind a draw. The plug-in in daily use does not; that is a change for every picture and wants its own round.
+  - **29 December: the jobs of 50 to 98 ms at the first full screens with the monitor (round 210) are most likely not this rule's doing**, and the logs cannot say what they are: WebKit has them too, without the rule.
+    No first-time rule was built; `nm-fbf-gmem=5` (`patches/nmslow` 0015) is the rule and a record of what a long job is made of. Evidence, pass conditions and the terms of a first-time rule: [slow-gpu-jobs.md](slow-gpu-jobs.md).
 
 ## 5. macOS told to draw less
 

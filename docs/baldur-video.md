@@ -234,7 +234,7 @@ checks in work/drivers/video-pr/README.md). Both merged as their commits, in ker
 - [Pull request 5](https://github.com/juniorWee/y700-gen5-macos/pull/5), tests only: `vt_dec_host_session` waits for the right signal, 147 s before, 8 s here now.
 
 Round 198 (kernel 140, 900 s) had no panic, no crash file and no decoder failure. No film stalled in it, so request 3's new path has run in the host model only.
-Safari dropped 1 of 1628 pictures, the first in the film rounds on record; the decoder gave back all 1898 it was given, so the loss came after it. The round is repeated.
+Safari dropped 1 of 1628 pictures, the first in the film rounds on record; the decoder gave back all 1898 it was given, so the loss came after it. The same image once more (round 202, 900 s): 1628 pictures, none dropped; the one of round 198 stays unexplained.
 
 The contributor also found, in the host model, that `baldur-video-fix=3` covers the film with one missing picture better than their own change would have
 (12 of 12 pictures against 11 of 12 with `=1`), so that one was not sent.

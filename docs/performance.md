@@ -1867,6 +1867,9 @@ a night of use. The same morning the monitor's zero-copy ran for the first time 
 worked (round 196, docs/baldur-usb.md). With the copy gone, the owner still sees frames lost while a window grows to full screen on the monitor, less while it
 shrinks, and neither clearly on the panel: what is left is composition or the hand-over, and kernel 141's split log is made to say which.
 
+**Kernel 141 without a monitor** (rounds 201 and 203, `day110dp-check`, day110's words, direct scan-out on by default): both ran 648 s and restarted by
+themselves, no panic, the panel with its three buffers, the only crash file `CacheDeleteExtension` as before. The round with the monitor is still to come.
+
 ## A window that is resized, and the first Apps window (28 December; rounds 160, 161, 165, 167, 173, 174 and 176 to 181)
 
 The owner's two reports on day109: the first opening of the Apps window (macOS 26's place of Launchpad) drops frames and later ones do not; and a Safari window on the panel,
@@ -2657,7 +2660,9 @@ Not keeping, but **what a new import costs.** Looked for after the rounds, so it
 - Arithmetic, each instant for one picture: without all of that work (not the standing) 23 of 30 and 137 of 217 late pictures would be in time; with half of it, 15 and 74; with three quarters of it, 6 and 41. No forecast: saved time can shift other work.
 - So the question is what in our driver takes time for each page: fixing the pages, walking their list, writing the GPU's tables, the caches. That is our own code and would be the same for the pictures if it were only quicker.
 
-### Next: which part of an import takes the time?
+### Closed: which part of an import takes the time?
+
+**Counted in rounds 199 and 200: no single part is worth changing, the import stays as it is** ("What the parts say" below). What follows up to there was written before the image was built.
 
 **A count only,** image `frames-steps`, kernel 139, read by `work/drivers/resize-lab/tools/read_steps.py`; GPT-6.3 Astra reviewed conditions, patch and reader before the build. The driver reads the clock between the parts of an import and of the map that follows it; the order, the locks and the work stay as they are, and without its boot word (`baldur-gpu-calls=2`, where 1 is the record used so far) it reads nothing. Rule and conditions are written before any of it was built or seen.
 
@@ -2699,10 +2704,31 @@ A part of ours is **worth it** if it meets 1 and 3. Two things are not known, so
 
 **Told beside it, deciding nothing:** the parts in Safari's drawing program; microseconds a MB; how many runs of pages a surface has and how often the descriptor was asked for them; how long the thread was off the processor in each part; whose calls it stood behind at the lock. Doing imports ahead of time or on another thread is another question and not judged here.
 
+#### What the parts say (rounds 199 and 200, 29 December)
+
+`frames-steps` twice, nobody at the tablet. Both starts count: every report of the judged resizes is whole, the calls are the same one by one in this record, in the lock's and in the record of all calls (checked a second time with separate code: no difference in any of the 16 movements), 0.4 % of the calls failed (2 are allowed).
+
+| | 199 | 200 |
+|---|---|---|
+| late pictures | 273 | 86 |
+| the main thread's work in imports and maps, waits for the lock taken out | 3375 ms in 8,952 calls | 2337 ms in 7,772 calls |
+| macOS's own: make / pin | 1.6 / 20.9 % | 2.6 / 21.6 % |
+| ours: walk / look / checks / cache | 3.4 / 0.0 / 16.3 / 0.0 % | 3.8 / 0.1 / 15.9 / 0.0 % |
+| **ours: tables** | **46.5 %** | **44.5 %** |
+| ours: books | 4.2 % | 3.9 % |
+| rest | 7.0 % | 7.7 % |
+| in time with half of "tables" gone (a quarter was asked) | 39 to 46 of 273 (69) | 13 to 15 of 86 (22) |
+| in time with 3/4 of "checks" gone | 22 to 29 | 6 |
+
+- **Condition 2 is met in both starts**, the work is mostly ours. **"Tables" meets condition 1 and misses condition 3 in both**, and no other part comes near 1. By the rule that is a **no**.
+- **What the no says.** It is about one part at a time, with the shares fixed beforehand. It does not say that nothing could be gained by several changes together. That would be another question, with its own conditions written before anybody looks, and it is not proposed here.
+- **One start's number of late pictures says little.** The same kind of round had 75, 199, 30, 217, 273 and 86 of them (191 to 194, 199, 200): a factor of three between two starts of one image is usual. What agrees is the shape: "tables" 46.5 and 44.5 % of the work, 14 to 17 and 15 to 17 % of the late pictures mended. So a change can be judged only with "off" and "on" in turns inside one start (as `frame_pairs` does), or by shares; never by comparing the late pictures of two starts.
+- **Beside it.** The usual large surface lies in about 2,180 separate runs of pages, each asked for by itself. "Cache" is nothing because the GPU sees the processors' caches in all these maps. In Safari's drawing program more than half of an import is macOS's "pin" (3608 of 6717 and 3173 of 5266 ms). The failed calls are pairs of maps that are refused twice (23 and 22 pairs); why was not looked at.
+
 ### Seen beside it: pictures in a page that are black
 
-In both rounds, from the first screenshot of Safari on and before anything moved, the pictures in the test page are black from the top down to a ragged edge, some wholly, each at another height. On the Mac the page is right. The page paints them on
-a canvas and reads them back (`toDataURL`): it looks as if they were read before the GPU had finished them, which is not proved. It has nothing to do with the resize and is a task of its own.
+From the first screenshot of Safari on and before anything moves, the pictures in the test page are black from the top down to a ragged edge, some wholly, each at another height, in the first rounds with this page (160, 161) as in the last (199); the rounds between were not looked at one by one. On the Mac the page is right.
+The page paints them on a canvas and reads them back (`toDataURL`): they are read before the GPU has finished them, because on this port `IOSurfaceLock` does not wait for the GPU. It has nothing to do with the resize. Cause, change, test and conditions: `docs/readback.md`.
 
 ### Candidates, one at a time
 
@@ -2720,7 +2746,7 @@ a canvas and reads them back (`toDataURL`): it looks as if they were read before
 | *Closed:* WindowServer waits for the lock of its connection to the driver while the GPU works | `frames-lock2`, two starts: no late picture of 103 and of 251 has such a wait of 4 ms or more. **The lock stays** (`frames-lock` had told nothing, by a mistake of ours) | "What the count of the lock says" |
 | *A new question, a count first:* freeing memory keeps WindowServer's main thread waiting for the driver's own lock | the driver notes who waits for its lock and who holds it; no change. Image `frames-free`, rounds 191 and 192: **no**, it is there but not twice as often as by chance | "What the record of the driver's own lock says" |
 | *Closed:* using GPU memory again while a window is resized | `frames-keep`, two starts: 98 of 100 surfaces are new; the rule would have mended none of 30 and none of 217 late pictures. **Nothing is kept longer** | "What the count says (rounds 193 and 194, 29 December)" |
-| *A lead, a count first:* what importing a new surface costs WindowServer's main thread | `frames-steps`: the driver notes how long pinning the pages, walking them, the tables and the caches take; no change | "Next: which part of an import takes the time?"; the image is built, not yet run |
+| *Closed:* what importing a new surface costs WindowServer's main thread | `frames-steps`, two starts: writing the GPU's tables is 46.5 and 44.5 % of the work, but half of it gone would mend 14 to 17 % of the late pictures, a quarter was asked. **The import stays as it is** | "What the parts say" |
 
 ### What to accept
 
@@ -2741,3 +2767,14 @@ GPT-6.3 Astra reviewed the method, these numbers and the candidates on 28 Decemb
 
 Not covered: a real hand, which does not move at one speed; pages of the network; two windows at once; and a trace of the GPU's clock within one movement, which needs a
 kernel that writes it down.
+
+## Who is ahead of the desktop on the GPU (29 December)
+
+With the monitor, Safari's first start and full screen stutter. The desktop's job does not wait behind other programs where that can be checked: the longest waits (89 to 254 ms, at the first Apps window) go with
+WindowServer's own drawing. **Since round 210 it is known for Safari with the monitor as well:** the late pictures of the first full screens
+waited behind WindowServer's own jobs only, single ones of 50 to 98 ms at full clock (`docs/desktop-queue.md`). What is in them is not known; a record that names it is built (`docs/slow-gpu-jobs.md`).
+
+## A mouse on the monitor (29 December)
+
+A window dragged with a USB mouse on the 4K monitor jerks. The monitor's refresh is even; the pointer is not: its reports look handled late, by up to about 10 ms, and not lost. Four causes have been ruled out, none is found: `docs/baldur-dp.md`,
+"Dragging a window with a mouse on the monitor".

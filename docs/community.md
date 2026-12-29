@@ -391,3 +391,79 @@ sequence read, GPT-6.3 Astra's review, 21 host tests, lab round 184) and merged 
 the checks in work/drivers/video-pr/README.md. The owner's rule for contributions: a reasonable change is merged as the contributor's commit, a change
 with a real problem gets the problem written on the request; nothing of theirs is re-committed as ours. The lab's `src/` carries the same diffs so that
 the export matches the merged tree.
+
+## What is new, 2026-12-29
+
+Since the look of 28 December. Every repository of which we have a copy fetched again, eleven copied for the first time; sources only. Figures are the authors' own unless it says "here". Facts only were taken from
+repositories without a licence and from GPL files. Ranked by the owner's order: desktop composition, the monitor's zero copy, the panel's turn, big software, daily reliability.
+
+**Our base stays on 44ed3bf.** UniXNU `45d3308` and the ten commits before it are the Touch ID add-on, newer submodules and small build changes; nothing here needs them.
+
+### Taken: a plug-in, no new kernel
+
+`work/drivers/community` (sources, authors, licences, host tests, what the round must show). GPT-6.3 Astra read the four patches of the plug-in and found no defect. Built as `work/nmcomm`; **not yet run on the tablet**. Image `day110comm-work`, day110's words, kernel 141.
+
+| What | From | For us | Risk |
+|---|---|---|---|
+| Nine corrections of the shader compiler | TurnipMetal's Mesa patches, yzddmr6 (7), wuyi-levard (2), MIT | Of 4044 functions of Apple's own libraries three come out differently here: the two box filter scans of MPSImage and a scan of mlx, whose threads could wait for ever. The rest protects programs with shaders of their own | Low; every shader is compiled anew once |
+| Scratch memory at the first dispatch | UniXNU/NativeMetal `03486a2`, rpone | Here: a compute pipeline costs 0.2 instead of 24.2 MiB until it runs; up to 192 MiB for each size and process | Low |
+| Each shader library parsed once | NativeMetal `ea36095`, `48c5549`, rpone (branch `night/gpu-turnip`, not merged there) | Here: a look into the shader cache 1.4 to 0.015 ms for Apple's MPSCore, 5.8 to 0.013 ms for mlx. First starts of large programs; small libraries gain little | Low |
+| Vertex attributes beyond 4095 bytes | The idea from TurnipMetal `3d8da0e`, `20f5184`, wuyi-levard and yzddmr6; our code | Such draws were left out whole (skinned figures of RealityKit) | Low: other draws are the same to the word |
+| Commands never across two 4 GiB ranges | NativeMetal `aaafc75`, rpone | A precaution for programs with 4 GiB of GPU memory, while `baldur-gpu-turn` preempts | Low |
+
+### Worth taking next, in this order
+
+| What | From | Here | Size, risk |
+|---|---|---|---|
+| **1. The panel's own interrupt for a new picture** instead of a timer that guesses (INTF1 bit 27, interrupt SPI 83; off by itself after 64 stray ones) | minghangfeng-maker `0cd7dea`, `7d90dea` (facts only); UniXNU-iceland `ae02a6b` (BSD-2-Clause-Patent, code may be taken) | `PanelScan.cpp` reads the line counter by a timer. Serves composition and the panel's turn | Medium; a kernel round with the panel watched |
+| 2. Memory for tiles kept 15 s instead of 2 | chenyuhao0628 `802ed5eb`: first picture after a pause 43.2 to 5.4 ms, SM8750 | Our pools let go after 1.5 s. To be measured first: only a pass that keeps tile memory in main memory gains | Small; costs memory |
+| 3. The GPU's caches emptied at a change of program only | UniXNU-iceland, `emitPrologue` | Ours at every submission (`NativeAdrenoRing.cpp`) | Small, behind a word; a wrong picture if some path relies on it |
+| 4. The GPU's start registers as in the maker's configuration | PiPiGaui `f25f3737`, `1e6e12ea` | Ours have the older values (`IcelandA840HwInit.h:131`) | Small, behind a word; no effect named by the author |
+| **5. 4K at 120 Hz on the monitor** | PiPiGaui: a higher clock of the display; yzddmr6 `a54ec2d0`: compression (large) | `BaldurDpModes.h` refuses the mode by a clock of 532 MHz, while `PanelScan.cpp` already goes up to 600. A lead for the monitor's session | Small to try, needs the monitor |
+| 6. A picture layer and the pointer by the display on the monitor | UniXNU-iceland (four layers), PiPiGaui `734a818c`, `3d969072` | The monitor's direct scan-out has one. Not for the turned panel, whose layers are all in use | Medium |
+| **7. Matrix arithmetic in shaders** (`simdgroup_matrix`), the part of our benchmark's `lanes` that is still wrong | NativeMetal `0f69533` (18 December, rpone), BSD-2-Clause-Patent. Not new, but never compared: our base is older | Shaders that use it do not compile here. Used by programs with their own networks, mlx among them; whether Photoshop or Resolve need it is not known. About 300 lines by themselves, on the 32 lanes our plug-in already pretends | Medium; `lanes` is the test |
+| 8. 634 MiB of memory below 4 GiB | MiaM1ku `7035055`, `d33823b` | Left out by our `0135`. The cleanest piece is 314 MiB at `0xDFE00000` | High: a wrong page is a panic at any time |
+| 9. macOS does not wait 30 s for a program that ended while the tablet falls asleep | PiPiGaui `e7fe0162` (30.0 to 1.1 s), XNU patch | The fault is Apple's, so ours, too; the daily images do not sleep (no `baldur-sleep`). To be taken with the sleep | Small |
+| 10. Drivers that share a vote for a supply overwrite each other's | GuangYiDing `4b1440d` | Not compared; worth an hour of reading | - |
+| 11. The Wi-Fi's real width told to macOS | GuangYiDing `6ad2c18` | Ours always says 20 MHz (`BaldurWifiNet.cpp:698`); a display only | Tiny |
+
+### Read and already here
+
+| What they changed | Ours |
+|---|---|
+| UniXNU `2521bdf`; ArmCpu `eac4e92`, more slots for interrupts between cores (`armcpu-spi-ipi`) | Off here by our patch `0006`; its own trial |
+| Ath12kWifi `247804b`, `73de387` | `wifi-cancel` and `wifi-scanlist` |
+| NativeMetal `86fd9f7` (windows that flash black) | Comes with PR 137, as written on 28 December; not taken by itself |
+| GuangYiDing `e46e92d`, `6c5af86`, `0c1f86f`, `c3467856`, `4c3cec8`, `f0248f4`, `2e9f51f`; QcomIris `3769fa5` (films in half pictures go to the processor) | `baldur-video-fix=1`, `fwQuiesced`, simonpham's two requests, the charge limit; our decoder refuses such films, too |
+| joonhoekim `178a071`, power of the Wi-Fi by interface | The same correction |
+| PiPiGaui `a776d643`, a single picture does not raise the clocks | `iceland-gpu-burst-busy=20` does it another way |
+| PiPiGaui R60, slower loading of shaders on purpose taken out | Never was in our plug-in |
+| Adreno 840: six groups, 4096 threads each for scratch memory (TurnipMetal) | The same numbers here, checked |
+
+### Not taken
+
+| What | Why |
+|---|---|
+| TurnipMetal's Mesa patch 0027 (loads in an argument buffer done once, -6.3 % waits by its author) | Compiled here: not one of Apple's functions changes, because our plug-in reads argument buffers another way |
+| Its 0018 (a thread's lane number from the hardware) | Lanes on the Adreno 840 have their own history here; the benchmark is right in this without it |
+| NativeMetal's some thirty commits for the Adreno 740 (branch `night/gpu-turnip`) | For another chip or behind its number |
+| **Raised heat limits, processor steps above the sustained ones (UniXNU-iceland); whatever of ttals141 goes beyond the maker's table** | Not here. Only the fact is written down |
+| UniXNU-iceland `cce9804`, K1ym `d53b843`, UniXNU-sheng (`e734d66`, `7c485ee`, `68001ad`, `e342411`, `0a97659`, `4b528fd`) | A keyboard cover we do not have; OpenGL here has its own way; a display controller of generation 9 and four speakers. Ideas only |
+| UniXNU-iceland's 16 KiB pages | Large, high risk |
+| QcomIris' new encoder (`656db11` 10 bit, `27de26b` colours, `d450de6` quality) and `4fb6f54` (a film that changes its size on the way) | Our own driver; facts for the day the encoder is switched on. `d6faedd` of GuangYiDing is a warning for `baldur-video-fix=3`: jumps in one session run out of buffers |
+| MiaM1ku, wenchen98, PiPiGaui: installers, start pages, `boot_b`; add-ons for the lock screen, for copy protection and for forged proofs of the device | The rules of this project |
+
+**One thing to keep an eye on:** UniXNU-iceland says never to write the register `CB_TLBIALL` (0x618) of the GPU's address unit; ours does (`VideoSmmu.h:343`, `IcelandGpuPower.cpp:794`). No fault known here.
+
+yzddmr6's correction for a second interface (`c2646ec6`): in none of our 103 logs with `awdl0` did it get an address of the wrong kind, so the fault is not here.
+
+### New here
+
+PiPiGaui/UniXNU-baldur (this tablet; parts BSD-2-Clause-Patent, parts MIT, nothing at the top), TongHuaQWQ/UniXNU-uke-macOS, Allenwdk/UniXNU-uke, liang1228/UniXNU-violin (all three BSD-2-Clause-Patent), limingerf/UniXNU-tb710fu
+(no licence), InternetBugs/OPDTouchKit (BSD-2-Clause-Patent), wanwei1028/UniXNU-infiniti and UniXNU-sm8850-common (**our chip**: compressed pictures shown directly and the display's share of the system cache; a good reference for the
+monitor), ttals141 (no licence). Nothing to take from the others now. juniorWee/y700-gen5-macos is this project's own repository.
+
+**Not read, by their licence:** breezeczz/UniXNU-caihong, counhopig/xiaomipad-8pro-macos-linux and, new, zus12873/unixnu-huanmeng ("no Claude"). Only the fact that they exist or moved is written down.
+
+Not reached: Melo-ops-7. Nothing for us in: a414339491, UniXNU-babylon, UniXNU-fuxi, deanu, chashaochang, zhangxucheng018, fxxx23333, mzakamin's iceland-gpu-userland (one commit), AppleKeyStoreState, GopFramebuffer (`799f355`, `9c23b50`:
+ours is held at `53f49cd`), Adreno740 (`561839f`).
