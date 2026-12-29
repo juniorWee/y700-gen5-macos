@@ -419,8 +419,11 @@ void jumps()
       g.decodeHevc(frame, film.slice(p.type, p.type < 16 ? 1 : 2, 0, 0, 1, p.poc), p.marked);
       if (p.sent) {
         std::vector<uint8_t> unit;
-        g.wait([&] { std::lock_guard<std::mutex> l(firmware.lock); return firmware.units.size() == sent + 1; });
-        { std::lock_guard<std::mutex> l(firmware.lock); unit = firmware.units[sent++]; }
+        {
+          std::unique_lock<std::mutex> l(firmware.lock);       // submit's own signal: the guest hears nothing of it
+          assert(firmware.event.wait_for(l, std::chrono::seconds(5), [&] { return firmware.units.size() == sent + 1; }));
+          unit = firmware.units[sent++];
+        }
         const auto original = film.slice(p.type, p.type < 16 ? 1 : 2, 0, 0, 1, p.poc);
         assert(unit.size() >= original.size() + 4 && (sent == 1 || unit.size() == original.size() + 4));
         const uint8_t *nal = unit.data() + unit.size() - original.size();
@@ -556,6 +559,7 @@ int baldur_video_native_submit(uint32_t, const uint8_t *bytes, uint32_t size, ui
   std::lock_guard<std::mutex> l(firmware.lock);
   firmware.units.emplace_back(bytes, bytes + size);
   firmware.submitted.push_back(token);
+  firmware.event.notify_all();
   return 0;
 }
 int baldur_video_native_poll(uint32_t, sm8750video::native::Frame *frame)
