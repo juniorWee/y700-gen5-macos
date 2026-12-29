@@ -305,7 +305,7 @@ public:
       r.errorPort = port;
       r.errorId = id;
       r.errorHeader = header;
-      if(code==kErrHfiTimeout && streaming && !cleanup && timeoutObserver)
+      if((code==kErrHfiTimeout || code==kErrStalled) && streaming && !cleanup && timeoutObserver)
         timeoutObserver(observerContext,*this);
       o.hw.note("V4 first-error %d stage %u session %08x header %u type %08x flags %08x port %u packet %u", code, r.stage, sessionId,
                 header, type, flags, port, id);
@@ -902,8 +902,10 @@ public:
       ledger.ack = r.drainAck; ledger.last = r.last;
       if (!ledger.pending && !ledger.draining && ledger.inputsEmpty()) deadline = UINT64_MAX;
     }
+    // A film without its next picture says nothing about the firmware: it may lack a buffer and wait as we do. Whether the firmware lives shows when this film is
+    // closed: no answer to that within a second, and the core goes. Once every film went with the one that waited (28 December, eight at once).
     if (o.hw.nowUs() >= deadline && !cleanup)
-      rc = fail(kErrHfiTimeout);
+      rc = fail(streaming && baldurvideo::gFix ? kErrStalled : kErrHfiTimeout);
     return rc;
   }
   template <class Done> int wait(Done done, unsigned ms = 1000)
