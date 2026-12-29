@@ -2561,9 +2561,9 @@ GPU's translation cache told, only then freed.
 taking a picture that another program made into WindowServer's part of the GPU's memory.
 Less all of that time, the gap of 54 of 75 and 139 of 199 late pictures is at most 1/60 s. That is arithmetic and no forecast, and it was looked for after the rounds.
 
-### Next, for the owner to decide: using GPU memory again while a window is resized
+### Closed: using GPU memory again while a window is resized
 
-**Nothing is built. This changes how the plug-in behaves, so only the conditions are written here, before any round.**
+**The count (rounds 193 and 194, 29 December) says no: 98 of 100 surfaces are new, and the rule would not have brought a single late picture in time. Step 2 is not built and not put to the owner.** The verdict stands at the end of this section; the rule and the conditions below are as they were before the rounds.
 
 **What is there already.** The lead was "use the memory of a picture again in place of new memory". Looked at more closely, most of that exists:
 - WindowServer's own textures come from a pool (128 MB, 30 s). Enlarged to 512 MB it brought nothing and WindowServer took 817 in place of 427 MB (see the animations above).
@@ -2575,11 +2575,26 @@ How much is which, nobody knows yet.
 **Step 1, a count.** The plug-in notes, in both programs, every import, map and free of a surface with its size, and why a surface was not kept. Recording only: nothing is kept longer, and without its boot word nothing is noted. Afterwards **one rule for keeping,** written down before the rounds, is played through on that record: which imports would it have saved, and how much memory would it have held?
 - A surface counts as the same only if that is certain: the same surface object by an identity that is never given out twice, not only the same number and address; the same memory, format and access; and somebody else used it the whole time, our own hold on it not counted. Where this cannot be told, it does not count. What the plug-in refuses today for safety stays refused.
 - What is saved is only what the rule would really spare: the import, the map where none is needed on a hit, and the free that would not happen. A free that only happens later is not saved.
-- "Time saved" is, on WindowServer's main thread, its own spared calls and its standing behind spared calls of the other program; each instant once.
+- "Time saved" is, on WindowServer's main thread, its own spared calls and its standing behind spared calls of any other thread, of the other program or of WindowServer itself (the first text named only the other program; WindowServer gives most of its surfaces back on other threads). Each instant counts once **and for one picture only,** because the times of two late pictures in a row overlap by 12.1 ms: from the first late picture to the last each takes the earliest that is left in its time, if that is enough for it, or nothing. That is stricter than in the rounds before.
+
+**The one rule for keeping, fixed on 29 December before any record was seen.** When today's plug-in begins to give an import back, it is kept instead,
+- if at that moment everything holds that today's plug-in asks before it keeps one, except its limits of time and size: somebody else has the surface, its memory may not be thrown away (not volatile), nothing else that is imported lies over it, the kind of memory can be kept, and no fault, shortage of memory or conflict with a new request is the reason;
+- for 5 s at most, and at most 32 MB in each of the two programs on top of what today's plug-in keeps. The oldest goes first; a surface of more than 32 MB is not kept;
+- until nobody else has it, or a request for the same number or overlapping memory comes that it does not fit, or today's plug-in empties what it keeps.
+
+The 5 s begin when today's plug-in begins to give it back, not when it was let go. It is found again by the test of today: the same surface, address and size, memory not volatile, and for writing also the same format, width, height and row length. From then on the plug-in's hold is on the surface object with which it was asked for. 32 and 32 MB because condition 2 allows 64 together and nothing is known yet that speaks for another share; condition 2 is then met by the rule's own limits, and the reader only checks it. After the rounds nothing in the rule is changed to make it fit. Told beside it, and not judged: the same without any limit of time and size, which no rule of this kind can beat.
+
+**How it is known.** *The same surface:* the kernel gives each surface a number that only counts up (`IOSurfaceGetTraceID`; on the Mac 200,000 surfaces made one after the other had 200,000 of them, while the usual number, `IOSurfaceGetID`, was the same each time). It is the same in every program. So an import with a number that was given back before is that surface, and it has lived on without our hold, that is, somebody else had it. *Somebody else has it, seen from inside:* as long as the program's own surface object is still there after the plug-in has let it go, somebody else in the program holds it. The record says when it is gone. After that another program may still use the surface; today's test asks a use count then, which nobody can read afterwards. **What is not known is counted both ways,** and a condition is met or missed only if it is so both ways:
+- "least": a surface whose object is gone is not found again, but takes its room until its time is over; an import that needed a second try is not saved; one that can only be read is not used where a new one could be written today; what else was given back inside a saved import is only put off, not saved;
+- "most": it is found again and takes no room; what was in the way of a new request is kept, too; and where nobody is seen to hold the lock (the kernel does not write down holds under 20 us), it is saved time while a spared call runs.
+
+*Whose lock it was:* the kernel's record of the driver's lock now names thread and program of every holder, and the plug-in's record the thread of every import and free. The 64 MB of condition 2 are what the rule keeps by its own count; memory that is already on its way out is not in it.
 
 **Step 2 is worth proposing only if,** in each of two starts by itself, same eleven resizes, all reports whole, 30 late pictures:
 1. for at least a quarter of the late pictures the gap less the time saved in their time is at most 1/60 s. Step 2 asks for a quarter fewer, so less than that is not worth a trial. It is a sieve, not a proof: saved time can also shift other work;
 2. the rule would hold at most 64 MB more than today, both programs together, at any moment.
+
+A start counts only if the plug-in's record is whole in both programs from 6 s before each counted resize to 5 s after it (its lines are numbered; none missing, nothing lost for want of room, nothing given back of which the import is not known), its own check of the two sources above went well in both programs, and in the first movement, which does not count, both programs recorded imports and frees. Both conditions met in both starts: step 2 is put to the owner. One missed in either: the matter ends. Anything else: no verdict.
 
 "Twice chance" is not asked here. For importing and mapping as a whole it could not be met, because chance alone gives 52 of 75 and 136 of 199; for the part that could be saved nobody knows. Whether it is the cause, only the comparison in step 2 can show.
 
@@ -2602,7 +2617,40 @@ One missed in either start: it is taken out again. **After the two starts,** and
 
 **The risks.** A picture with old contents, or another program's: that is why the strict test and condition 6 stand first. More memory held. And that it brings nothing: if step 1 says that the rule would save too little, the matter ends there. What is left is then what Safari and macOS do for each new size.
 
-**The question for the owner:** step 1 (a count, one image, two rounds of 30 minutes, nothing behaves differently), or leave the resize as it is. Proposed: step 1, because it can close the matter without any risk to the pictures. Step 2 would be asked for again.
+The image was `frames-keep` (the plug-in of every day with one patch more, `patches/nmkeep`; kernel 138), read by `work/drivers/resize-lab/tools/read_keep.py`. GPT-6.3 Astra reviewed rule, conditions, patches and reader before the build.
+
+#### What the count says (rounds 193 and 194, 29 December)
+
+`frames-keep` twice, nobody at the tablet, 22.9 and 30.9 °C at the start. Both starts are whole: every line of the record there, nothing lost, the plug-in's own check passed in all programs, it never had to write while much was going on, and 2932 of 2964 and 2326 of 2363 holds of the driver's lock by these two programs lie in calls that they wrote down themselves.
+
+| Eleven counted resizes of 4 s | 193 | 194 |
+|---|---|---|
+| Late pictures | 30 | 217 |
+| Surfaces imported, WindowServer and Safari's drawing program | 10,028 | 8,775 |
+| of them never seen before in that program | 9,859 (98.3 %) | 8,631 (98.4 %) |
+| Imports the rule would have spared | 0 | 4 |
+| Saved on WindowServer's main thread | 0.0 ms | 0.1 ms |
+| **1. Late pictures in time without that (a quarter needed)** | **0 of 30 (8 needed): missed** | **0 of 217 (55 needed): missed** |
+| 2. Kept on top of today, at most (64 MB allowed) | 32 MB: met | 32 MB: met |
+| Beside: the rule without limits of time and size | 0 | 3 |
+| Beside: every surface that came back, also those refused today | 0 | 4 |
+
+**Verdict: no, in both starts. The matter ends here.** "Least" and "most" are the same number each time, so nothing hangs on what is not known. The last line is the strongest: even a plug-in that found again every surface it ever had would have mended 0 and 4 late pictures.
+
+- **Why.** Safari makes new surfaces for each new size, and both programs import each of them once. What came back, 1.7 of 100, came in Safari's drawing program (half of it within 0.16 to 0.44 s) and had been pushed out by newer ones; the rule's 32 MB would have been full just as fast. In WindowServer 57 and 27 came back, and all had been refused because its own surface object had no other holder.
+- **Counted a second way,** by a program that shares nothing with the reader: the same numbers of new and returned surfaces. In Safari's drawing program every one of the new ones has a higher number than all it had before, so they are newly made and not only unknown to the record.
+- **193's cold start does not matter for the verdict.** A cool tablet has fewer late pictures (30 against 217; 191 and 192 had 75 and 199), but the share of new surfaces is the same, and 194 alone misses condition 1. 193 has just the 30 late pictures that a start needs; with one fewer it would not have counted, and there would have been no formal verdict in spite of the same finding.
+- **What the recording costs is not to be seen in the pictures.** Next to the start of like temperature without it (191 with 193, 192 with 194): 129.2 and 134.4 pictures a second, 113.5 and 113.7; an import takes WindowServer 423 and 426 µs, 487 and 472. Two starts of the same image differ by more than that, so a cost of a few hundredths cannot be ruled out.
+- **More than four in ten of the drawing program's imports are no surfaces** (the kernel counts 10,402 and 8,994, the plug-in 5,989 and 5,166). They are outside this question.
+
+#### Where the resize goes next, if it goes on
+
+Not keeping, but **what a new import costs.** Looked for after the rounds, so it is a lead and no finding:
+- WindowServer's main thread imports and maps about 330 to 370 new surfaces in 4 s, 0.30 and 0.35 s of it. A third (1.1 of 3.3 s and 1.1 of 3.8 s in the eleven resizes) is standing at the driver's lock. The rest is work, and it grows with the size: 0.10 ms a MB on the cool tablet, 0.13 on the warm one. The larger half are surfaces of 7 to 10 MB, 0.7 to 1.3 ms each, and a picture has 6.1 ms.
+- Arithmetic, each instant for one picture: without all of that work (not the standing) 23 of 30 and 137 of 217 late pictures would be in time; with half of it, 15 and 74; with three quarters of it, 6 and 41. No forecast: saved time can shift other work.
+- So the question is what in our driver takes time for each page: fixing the pages, walking their list, writing the GPU's tables, the caches. That is our own code and would be the same for the pictures if it were only quicker.
+
+Proposed: **one more count** of these parts, conditions first, nothing changed. If one part takes most of it, a quicker way for that part is a change of the driver, to be reviewed and allowed on its own. If it is spread evenly, or lies in macOS's own fixing of the pages, the resize stays as it is.
 
 ### Seen beside it: pictures in a page that are black
 
@@ -2624,7 +2672,8 @@ a canvas and reads them back (`toDataURL`): it looks as if they were read before
 | *Closed:* the first Apps window made ready after the login | `baldur-lab=690`, `apps-look`, two starts: 211 and 167 ms of gaps that can be seen, no one cause, and the difference to the second opening missed in one start. **No change** | "What the first Apps window waited for" |
 | *Closed:* WindowServer waits for the lock of its connection to the driver while the GPU works | `frames-lock2`, two starts: no late picture of 103 and of 251 has such a wait of 4 ms or more. **The lock stays** (`frames-lock` had told nothing, by a mistake of ours) | "What the count of the lock says" |
 | *A new question, a count first:* freeing memory keeps WindowServer's main thread waiting for the driver's own lock | the driver notes who waits for its lock and who holds it; no change. Image `frames-free`, rounds 191 and 192: **no**, it is there but not twice as often as by chance | "What the record of the driver's own lock says" |
-| *For the owner:* using GPU memory again while a window is resized | nothing built; a count first, then perhaps the plug-in keeps surfaces longer | "Next, for the owner to decide: using GPU memory again while a window is resized"; the conditions are written |
+| *Closed:* using GPU memory again while a window is resized | `frames-keep`, two starts: 98 of 100 surfaces are new; the rule would have mended none of 30 and none of 217 late pictures. **Nothing is kept longer** | "What the count says (rounds 193 and 194, 29 December)" |
+| *A lead, a count first:* what importing a new surface costs WindowServer's main thread | the driver notes how long fixing the pages, walking them, writing the tables and the caches take; no change. Not built | "Where the resize goes next, if it goes on" |
 
 ### What to accept
 
