@@ -523,6 +523,19 @@ static void capacityTests() {
   CHECK(f.tx.ledger.inputsEmpty());f.peer.hw.clock+=5000001;CHECK(f.tx.pump()==kErrHfiTimeout);
   CHECK(f.peer.dma.arena==f.peer.arena.data());CHECK(f.tx.shutdown()==0);
 }
+// A film that waits for a picture for five seconds ends alone when the firmware still answers its STOP and CLOSE; when it does not, the core is lost.
+static void stalledTests(bool firmwareAnswers) {
+  baldurvideo::gFix=true;
+  Fixture f;f.start(1);f.pump();const uint8_t au[]={0,0,0,1,0x41,0x9a,0x22};
+  CHECK(f.tx.streamSubmit(au,sizeof au,2)==0);f.pump();
+  f.peer.hw.clock+=5000001;CHECK(f.tx.pump()==kErrStalled&&f.tx.r.error==kErrStalled);
+  CHECK(!f.tx.coreFatal&&f.tx.sessionRecoverable());
+  f.peer.dropStop=!firmwareAnswers;f.tx.ledger.cancel();
+  const int rc=f.tx.shutdown(true,true);
+  if(firmwareAnswers)CHECK(!rc&&f.tx.r.closed&&!f.tx.coreFatal&&f.peer.stops==2&&f.peer.closes==1);
+  else CHECK(rc==kErrHfiTimeout&&!f.tx.r.closed&&f.tx.coreFatal&&f.peer.stops==1&&!f.peer.closes);
+  baldurvideo::gFix=false;
+}
 static void negativeTests(unsigned kind) {
   Fixture f;f.start(0x123456789ull);f.pump();
   switch(kind){
@@ -687,6 +700,6 @@ int main() { preparedInputTests();productionWorkTests();nativeCleanupFailureTest
   profileAbiTests();
   ledgerTests();guestTests();ownerTests();persistentTests();firstPscTests();omittedPscTests();delayedGuestTests();drainPictureTests();noOutputTests();corruptPictureTests();capacityTests();
   for(unsigned i=0;i<16;++i)negativeTests(i);
-  staleRetiredTests();timeoutTests(true);timeoutTests(false);cancelTests();idleTests();
+  staleRetiredTests();timeoutTests(true);timeoutTests(false);cancelTests();idleTests();stalledTests(true);stalledTests(false);
   std::printf("V6 persistent host: %s (real HFI parser/ledger; scripted peer, never hardware evidence)\n",failures?"FAIL":"PASS");return failures?1:0;
 }
