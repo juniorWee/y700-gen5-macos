@@ -63,7 +63,7 @@ Package `package/BaldurDp`, archive `libBaldurDp.a`, build `scripts/build-baldur
 | `baldur-dp-pretend=<s>` | after so many seconds a pretended 4K monitor without a cable (macOS's side only: modes, hot plug, `baldur-screens --list/--try`) |
 | `baldur-dp-pretend-cycle=<s>` | the pretended monitor pulled and plugged again every so many seconds (unplug/replug on macOS's side; build 87) |
 | `baldur-dp-wait=2` | the thread that copies the pictures sleeps while it waits for the GPU and for the refresh; absent or 1: it asks (kernel 120, not run yet; `performance.md`, "The monitor's waiting and the GPU's floor") |
-| `baldur-dp-direct=1` | the display controller reads WindowServer's surface itself where a picture is the whole screen; no copy ("Direct scan-out" below; kernel 127, not run yet). `=2`: and the processor's cache is cleaned of the surface first, should stale pixels show. `debug.baldur_dp_direct` changes it while running; 0 copies again from the next picture |
+| `baldur-dp-direct=0` | the way back to copying every picture. Since kernel 141 the display controller reads WindowServer's surface itself where a picture is the whole screen, no copy, unless this word says 0 ("Direct scan-out" below; proven on the 4K monitor in log 195). `=2`: and the processor's cache is cleaned of the surface first, should stale pixels show. `debug.baldur_dp_direct` changes it while running; 0 copies again from the next picture |
 
 `baldur-battery=2` is needed: the battery driver owns the channel on which the connector reports.
 
@@ -143,7 +143,7 @@ The panel path's register dump (`choose(tell)`, build 97) is written at the engi
 (the kernel's cap), about 13 minutes of macOS: by the end of a lab round it is gone. From round 76 the lab saves the buffer at 150 s
 (`dmesg.txt.gz`), with the monitor's attach and the dump still in it, when the monitor is attached before the test starts.
 
-## Direct scan-out (`baldur-dp-direct`, kernel 127)
+## Direct scan-out (`baldur-dp-direct`, kernel 127; on by default since kernel 141)
 
 Written 28 December 2026 as `work/drivers/dp-direct/` (three patches, README with the tests); item 8b of `plan-performance.md`.
 
@@ -161,7 +161,62 @@ written. Bit 12 (ASIDPNE) is not kept by this SMMU; the USB driver's bank reads 
 fault word is the read-only FORMAT bit (bank 2 shows it too in the panel's line). So the second version's own verification, added after the review, was
 the refusal; the rollback left bank 77 off and the route unmoved, the panel and the touch went on, and the round measured the copy path again. Third
 version: the control word is still written as Linux writes it, but only M, TRE, AFE and CFRE are required back (the log prints what it reads: `control
-00000127`), and the model keeps bit 12 out and the FORMAT bit in, as the tablet does. Not run yet.
+00000127`), and the model keeps bit 12 out and the FORMAT bit in, as the tablet does.
+
+**Run, log 195 (29 December, 10:17 to 10:24, the owner and the 4K monitor, `images/baldur-m3-dpdirect3-lab.img`): engaged, and the picture is
+zero-copy.** The table was ready at 70 s (`table at 0x8ea0cb000, 4 windows of 64 MiB from 0x40000000`), the panel started at 75 s on bank 2 as before.
+The monitor came at 199 s: `next: translation for the display's stream`, `SMMU: entry 0 shares the display's bank 2: the stream gets bank 77 of its
+own`, `SMMU: the display's stream translates: entry 2 80020800 -> bank 77 (its own; bank 2 is shared with others and stays as found), control
+00000127, table 0x8ea0cb000, ASID 78`, the first frames 31 in 508 ms with no underrun, then `first picture from macOS, 2560x1440 of 2560x1440, scanned
+directly, pointed to in 2599 us`. The owner's unplug at 202 s and the 4-lane replug at 204 s went through with the translation on: `first picture from
+macOS, 3840x2160 of 3840x2160, scanned directly, pointed to in 706 us`. Every look at 4K until the unplug at 403 s (5688 pictures in 199 s): `300
+pictures: made in 142 to 3268 us on average (the copy itself 0)`, `a processor busy for 279 to 491 us each` (log 153's copy path: 4723 us made, 3611 of
+them the copy), `scanned directly: 300 pictures, taken up 9115 to 12919 us after the flush on average, 15967 to 17213 at most, 0 later than one and a
+half refreshes; copied: 0 not whole, 0 half float, 0 stride, 0 too large, 0 no window, 0 pages, 0 not translated, 0 gone, 0 late; 6 surfaces mapped, 0
+SMMU faults`, the last `showing for 133 s: … 0 looks with underruns (+0), 0 AUX retries`. The panel and the touch went on. The owner's feel: dragging
+fine; enlarging a window to full screen with the green button still drops frames clearly, leaving full screen less so (below). The monitor was unplugged
+at 403.1 s (`connector: empty`, `the monitor has left`, `everything is given back`), a cable came back reversed at 406.9 s without DisplayPort (`no
+DisplayPort, mux 1, pins -, reversed`), and at about 412 s macOS began an orderly restart (`restart or power off begins` at 414.6 s, PSCI reset at
+420.1 s), before the 500 s collection; nothing from the display path after 403.2 s, no fault, no give-up, no panic. The cause of the restart is not in
+the display's lines.
+
+*The take-up delay.* `taken up N us after the flush` runs from the flush to the first refresh at which the pipe names the new address; the copy thread
+sleeps until just after the next refresh (`forRefresh`), so the figure is the wait for that refresh plus the wake-up margin. The controller takes a new
+address only at a frame start, so the most is a refresh (16667 us) and the margin, as seen (17213 at most), and an average of 9 to 13 ms rather than the
+8.3 ms of evenly spread flushes says WindowServer hands its pictures over 4 to 7 ms after a refresh on average, each then waiting out the rest of the
+period. That is the one frame of latency of refresh-aligned flipping, the hardware's and WindowServer's, not the driver's, whose own part is the 0.3 ms of
+processor; nothing to tighten. The line could count refreshes (0, 1, 2 or more) instead of microseconds, since below a refresh the figure is only phase.
+The first look at 2560x1440 averaged 16157 us: those 144 flushes all came right after a refresh.
+
+*What the line lumps together now.* With the copy at 0, `made in` is the wait for the GPU to finish the picture (macOS hands it over before it is) plus
+the mapping of a surface the windows do not hold yet (its pages walked, the window's table filled, cleaned and invalidated; a known surface costs two
+register writes). The three long pictures, 79977, 51630 and 44273 us in the looks at 210, 226 and 232 s, fell where the three 4K surfaces were first
+mapped and also where the owner enlarged windows; the line cannot tell the two apart. The first thing to add to the log is that split (the GPU's wait and
+the mapping each with their average, most and the count over a refresh) and a count of hand-over gaps of two refreshes or more, which is WindowServer
+skipping a picture itself.
+
+**For the everyday image.** (1) The word, done in kernel 141: the everyday words are at the first line's limit of 1000 bytes (`local/scripts/d108.sh`),
+with no room for `baldur-dp-direct=1`, so the default in `BaldurDp.cpp` is 1 since kernel 141, with `=0` the way back and `=2` the cache-cleaning
+variant as before. (2) The panel's check at its start, done in kernel 141: `BaldurGopDisplay/PanelScan.cpp`'s `untranslated()` refused a stream routed
+to a bank that translates and fell back to one buffer for the whole session. Log 162 shows the monitor can come up before the panel's start (123.7 s
+against 126.1 s), and a tablet booted with the monitor attached would have the stream translating at about 71 s, before the panel's 75 s. Now
+`oneToOneBelow4G()` accepts a translating bank when it is the display driver's: CBAR type stage 1 with stage 2 bypassed, 64-bit registers, T0SZ 32, a
+4 KiB granule, TTBR0 in use and aligned, and the two level-1 words for 0x80000000 and 0xc0000000 one-gigabyte blocks mapping themselves with the access
+flag and reads for all; the words are read as the SMMU reads them, from memory, which the display driver cleans for the SMMU's sake and writes once,
+before the route ever moves. `tests/panel_scan.cpp` has the SMMU as the boot loader leaves it (three buffers), the monitor's stream translating at the
+start with the real table built by `BaldurDpDirect.h` (three buffers) and a translating bank with another table or a wrong configuration (one buffer,
+twelve wrong forms). (3) Sleep: the everyday words leave `baldur-sleep` out, so macOS does not sleep and whether the SMMU keeps bank
+77 across a sleep does not arise yet; when sleep comes, the bank's control, table and route must be re-read at every mode and the setup done again if
+lost (today `on` is believed for good). (4) Then the everyday acceptance: the day check (600 s), the drag round (480 s) and the 900 s round of
+animations with the monitor attached, watching `no window` (a full-screen app brings surfaces of its own; four windows of 64 MiB hold four 4K surfaces)
+and `surfaces mapped`, then the owner's order: the lift, the hub, the monitor, and a night of use with the monitor.
+
+*The frame drops when enlarging to full screen.* The display path's part is gone: a picture costs 0.3 ms of processor and is on the monitor at the next
+refresh. What drops is composition: the zoom animation redraws a 3840x2160 layer with filtering every refresh, more pixels than the panel's and on top of
+the panel's own composition, at the GPU's level of the moment (`iceland-gpu-perf=14` in the words). To measure, in the resize lab's round with the
+monitor: the GPU's wait per picture split from the mapping as above, with its count over one and over two refreshes during the animation; the hand-over
+gaps (WindowServer's own skipped pictures); the GPU's clock and busy time through the animation (the `gpu-clock-*.txt` the drag round collects); and the
+same animation on the panel alone for the ratio. If the GPU's wait carries the drops, it is the boost rule's territory; if the gaps do, WindowServer's.
 
 **Why there was a copy.** The DMA pipes' address registers hold 32 bits, and the memory macOS owns begins at physical 0x8c0000000. So every picture went
 through one of two 32 MiB frames in low DDR (0xbe000000, 0xc0000000), 4 ms of a processor each at 4K60 (log 153: `made in 4723 us on average (the copy
@@ -210,8 +265,12 @@ same way, once its own flush is taken up. A surface's stride that is not the fra
 shares the display's bank 2: the stream gets bank 77 of its own` and `SMMU: the display's stream translates: entry 2 80020800 -> bank 77 (its own; bank 2 is
 shared with others and stays as found), control 00000127, table …, ASID …`; the first picture `first picture from macOS, 3840x2160 of 3840x2160, scanned
 directly, pointed to in N us`; every 300 pictures the known `N pictures: made in … (the copy itself 0)` line, the copy figure 0 being the proof, followed by
-`scanned directly: N pictures, taken up … us after the flush on average, … at most, N later than one and a half refreshes; copied: … not whole, … half float,
-… stride, … too large, … no window, … pages, … not translated, … gone, … late; N surfaces mapped, N SMMU faults`. When the SMMU refused, the mode's line
+`scanned directly: N pictures, taken up within a refresh and a quarter N, within two and a quarter N, later N (… us after the flush on average, … at most);
+copied: … not whole, … half float, … stride, … too large, … no window, … pages, … not translated, … gone, … late; N surfaces mapped, N SMMU faults` (until
+kernel 141 the take-up was `… us after the flush on average, … at most, N later than one and a half refreshes`), then, since kernel 141, `scanned directly:
+waited for the GPU … us a picture on average, … at most, N pictures over a refresh; mapped and flushed in … us on average, … at most, N over a refresh (the
+pictures scanned directly only)` and, after every `made in` line, `handed over: N gaps of two refreshes or more within a second, N pauses of a second or more`
+(how far apart macOS's pictures come, stamped when the work loop takes them: in an animation a gap is a picture macOS did not hand over in time). When the SMMU refused, the mode's line
 reads `the display's stream does not translate (REASON): every picture is copied`, preceded by the SMMU line with the numbers, and every `scanned directly`
 line ends with `; the stream does not translate: REASON`. The reasons: `no table within 40 bits`, the layout ones (`the stream is not routed to a bank`,
 `more than one entry covers the stream`, `the stream's entry covers other streams too`, `the stream's bank is not stage 1 with translation off and no

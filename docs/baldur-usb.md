@@ -147,6 +147,48 @@ something, the reader asks both connectors' status and logs one line with the ra
 whose status failed says `no answer`): in log 164 the plugs never showed in a connector change, and the next round shows whether they show in the
 status at all (bit 19, `0x00080000`, of a connector's first word is its connect status).
 
+**Seen on the tablet (log 196, 29 December, the `usbplug0d` image: the fourth build without UCSI, the owner plugging).** The owner tried the monitor
+at the bottom then the hub at the side, then the hub alone at the side, then the hub alone at the bottom, and reports that all three worked and that
+the keyboard and mouse came quickly. The kernel log agrees with the rule and with the model test's expectations at every step it kept (kernel
+seconds; the lab's clock is 44 s behind):
+- At 62.6 s the host came up with the lines at the side; with both connectors unknown the rule looked at both in turn without logging (nothing
+  connected). At 70.5 s the DisplayPort driver's first report, the Mac's fastboot cable at the bottom (`no DisplayPort, mux 1`; the battery had said
+  `charger attached` since 58 s): `the bottom connector: a plug (the DisplayPort driver)`, the lines were there already, and 3.0 s later `back to the
+  side connector: nothing answered in 3 s`. A host at the other end is a silent plug, as a charger is: tried once, then left alone.
+- 80.6 to 92.9 s are missing: the lab's early dmesg capture ends at 80.6 s and the kept kernel ring (1 MB) begins at 92.9 s. The owner's first order
+  (the monitor, then the hub) fell into that hole, so the `a look there` lines are not in this log.
+- From 92.9 s the owner's hub (`05e3:0610`, keyboard `046a:01cf`, mouse `046d:c534`, then the Ethernet adapter `0bda:8153`) was on the lines at the side
+  while the monitor was up at the bottom (the DisplayPort driver re-trained it at 93.2 to 94.7 s: `the monitor has left` after 135 pictures, then
+  `monitor there`, hot plug told; its own matter). The monitor's hub never appears in a `devices` line: the lines were not on it. Whether the hub or
+  the monitor came first is not in the kept log; the outcome is the right one either way.
+- 99.9 s the monitor pulled (`the bottom connector: nothing`): no move, the lines were at the side. 101.8 s the hub pulled (`root port 1 (USB 2):
+  empty`), 103.2 s `devices none; lines to the side connector`: the bottom reported empty and the side unknown, the lines stay at the side and
+  nothing looks around, as the table says.
+- 104.7 s the hub plugged at the side alone: `root port 1 (USB 2): connected` at once (the lines were parked there), enabled 0.15 s later, the hub
+  alone in the first `devices` line and all four devices by 107.2 s.
+- 110.2 s pulled. 113.9 s the hub plugged at the bottom alone: `the bottom connector: a plug (the DisplayPort driver)`, 0.71 s later `lines to the
+  bottom connector: a plug there` (the 0.7 s settle), `connected` 51 ms after the move, enabled at 0.15 s, hub, keyboard and mouse in a `devices`
+  line 0.75 s after the move: about 1.5 s from the plug to a typing keyboard.
+- 125.0 s pulled: the root port saw it empty 0.1 s before the firmware did; on the firmware's `nothing` the lines went back in the same 50 ms tick
+  (`lines to the side connector: the plug at the bottom went`).
+- 130.1 s a charger at the bottom (`mux 1`; the battery: `charger attached`): `a plug there` after the settle, and `back to the side connector:
+  nothing answered in 3 s` 3.0 s after the move, with the side empty. Nothing else was plugged for the rest of the 600 s (the controller's
+  interrupt count stays at 29 a minute); at the reboot the DisplayPort channel went and `the bottom connector: not known any more`.
+No `SMMU refused`, no `stopping`, no stray interrupt, no move the rule did not have a reason for. Not exercised in this log: the look lines themselves
+(the hole), case 3 with a keyboard present at the side (the charger's trial and return ran twice, both with the side empty, so the 3 s bound is
+seen but the keyboard's reconnection after it is not timed), a storage device on the lines, a monitor's hub with something in use on it, and the
+UCSI twin (`usbplugd` has not run). Reading the ring: a `BALDUR Usb:` line without a `[time]` of its own was appended to another kernel line and
+carries that line's earlier time; its own time lies between its neighbours' (so `a plug there` at 130 s reads as 0.12 s after the report and was
+0.7 s after it).
+
+**Verdict for the everyday image.** `baldur-usb-port=2` without `baldur-typec` is ready: on the tablet it did what the model says in every step
+the log kept, and it needs nothing beyond the word (day110's words carry it) and a kernel built from the sources with the series in them
+(`src/UniXNU-baldur` has it; kernel 128's lineage). `baldur-dp=2` (in the everyday words already) is what reports the bottom connector; without it the
+rule still works by looking around, as before kernel 128. `baldur-typec=1` must not go in until the `usbplugd` image has run with the owner. The
+cost that comes with the word: from a recognised monitor's hub that carries nothing macOS drives, the lines take a 0.8 s look at an empty other
+connector about every 10.8 s for as long as nobody reports on it; with something in use on that hub there are no looks, and a hub plugged in at
+the other connector is then not found until the monitor's hub is left alone.
+
 ## Board differences
 
 Source: UniXNU-iceland (same SoC). Lines: `hwinfo/live.dts`.
@@ -189,7 +231,7 @@ Lines begin with `BALDUR Usb:`. Before each risky step there is a `next: …` li
 | `back to the side connector: the plug at the bottom is a monitor` | the monitor's DisplayPort report came after the lines had moved to it |
 | `a plug at the bottom connector waits: a storage device is on the side one` | no move while a storage device hangs on the lines, whatever the reports say about its connector |
 | `lines to the side connector: a look there, nobody reports on it` / `back to the bottom connector: nothing at the side one` | a look at an unknown connector from a monitor's hub |
-| `nothing answers on the side connector, the bottom one is next` | both connectors unknown: looking at both in turn, as before kernel 128 |
+| `nothing answers on the side connector, the bottom one is next` | both connectors unknown and something connected: looking at both in turn, as before kernel 128 (with nothing connected the turns are not logged) |
 | `stopping: the step above failed` | undone, the controller is off |
 
 More from Apple's side: `AppleUSBHostPort-debug=0x110 AppleUSBXHCI-debug=0x10 AppleUSBHostController-debug=0x10` in the main boot arguments.
@@ -206,9 +248,10 @@ BSD-2-Clause-Patent. UniXNU-iceland (zhangxucheng018 and mzakamin-hub) and tb322
 
 ## Not verified
 
-- On the tablet: level 3, restart and shut-down with a running host, and the fourth build of kernel 128's rule (the `usbplugd` images: the looks from
-  a monitor's hub, the UCSI rounds and the trust rule, now per connector, and what counts as an answer: a device on the USB 2 lines, found through
-  the devices' speed property, which this kernel has not shown yet). **The UCSI reader failed its first round (log 164, `usbplugb`, 28 December 13:35, the owner
+- On the tablet: level 3, restart and shut-down with a running host, and of the fourth build of kernel 128's rule the parts log 196 did not reach
+  (above: the look lines, the storage hold, a charger beside a keyboard, a monitor's hub with something in use on it) and the whole UCSI side (the
+  `usbplugd` image: the rounds and the trust rule, now per connector). What counts as an answer, a device on the USB 2 lines found through the
+  devices' speed property, is not distinguishable in log 196 either (no SuperSpeed hub was plugged). **The UCSI reader failed its first round (log 164, `usbplugb`, 28 December 13:35, the owner
   plugging):** at 61.7 s it found UCSI 2.1 and reported both connectors `nothing`, and then nothing more for the whole round, no notice and no
   connector change, while the owner's hub sat at the side; the rule took the `nothing` as a report and never looked at the side, so the monitor-first
   case failed, the hub alone at the side failed, and only the bottom worked until a charger's trial at 223 s moved the lines and the hub was found
@@ -219,7 +262,9 @@ BSD-2-Clause-Patent. UniXNU-iceland (zhangxucheng018 and mzakamin-hub) and tb322
   of the monitor's hub, nor its USB 3 hub), the storage hold is an invariant of every move, the looks are held by anything macOS drives on the hub, a
   look whose monitor went does not return to the empty connector, a source that saw a plug go and come counts it as new even while the slower source
   still says "a plug", the reader trusts each connector on its own evidence and bounds the rounds a notice or a shown change can start. Seen working
-  in log 164: the DisplayPort driver's reports, the trial and its return after 3 s, the move to a monitor's hub.
+  in log 164: the DisplayPort driver's reports, the trial and its return after 3 s, the move to a monitor's hub. **Seen working in log 196 (the
+  fourth build without UCSI, 29 December): the owner's three orders**, the settle, the trial and its return, the departure move, the lines parked at
+  the side with the bottom reported empty ("The rule for the lines", the paragraph on log 196).
 - Keeping ports at full power without a kernel patch is our own way. If devices are found and then go silent, try
   a kernel patch in the form that works on the same SoC. It is not applied: `experiments/kernel/iokit-usb-ports-stay-on.patch`.
 - macOS may ask before it accepts a new USB accessory; whether it does so here is not known.

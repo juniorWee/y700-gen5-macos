@@ -290,6 +290,28 @@ What works: H.264, HEVC, VP9 and AV1 in 8 and 10 bits to 4K in hardware, 296 pic
   route move that was not confirmed, re-reads the entry right before the write, and pins the non-global leaves with a static assertion; two reviews taken
   into it (`work/drivers/dp-direct/README.md`). Kernel 127 of 15:57, `images/baldur-m3-dpdirect3-lab.img` (15:58, sha256 2a6631ad841d…), host tests and the
   compile check pass. The next monitor round waits for the owner.
+
+  **Status 29 December, 10:30: engaged; zero-copy proven on the 4K monitor (log 195).** The third image ran with the owner: the stream translates on
+  bank 77 (`control 00000127, ASID 78`), every picture at 2560x1440 and 3840x2160 was pointed to and none copied, through an unplug and a replug: `made in
+  142 to 3268 us on average (the copy itself 0)`, `a processor busy for 279 to 491 us each` against the copy path's 4723 us made and 3611 copied (log
+  153); `taken up 9 to 13 ms after the flush on average, 17.2 ms at most, 0 later than one and a half refreshes`, the wait for the next refresh, which is
+  the hardware's and WindowServer's, nothing to tighten; `6 surfaces mapped, 0 SMMU faults`, `0 looks with underruns` over 5688 pictures at 4K. The round
+  ended at 412 s with an orderly restart macOS asked for, 9 s after the owner's unplug and a reversed replug without DisplayPort; the display's lines show
+  nothing wrong before it, the cause is open. Dragging on the monitor feels fine to the owner; enlarging to full screen still drops frames, which is
+  composition (the GPU's zoom of a 4K layer), to be measured in the resize lab's round with the monitor (`docs/baldur-dp.md`, "The frame drops when
+  enlarging"). For the everyday image: the default turned on in the code (the words have no room), the panel's start check taught the display's bank or
+  the translation made to wait for the panel's start, the bank re-read at every mode when sleep comes, then the three everyday rounds with the monitor
+  and a night (`docs/baldur-dp.md`, "For the everyday image").
+
+  **Status 29 December, 11:10: fourth version built for the everyday image, not run.** On by default (`baldur-dp-direct=0` the way back; the everyday
+  words have no room for a word), the panel's start check accepting the display's own bank (a monitor attached at boot keeps the panel's three buffers;
+  three host cases, one with the real table), the picture lines split (the GPU's wait apart from the mapping, hand-over gaps, the take-up in refreshes);
+  `work/drivers/dp-direct/patches/0004`, reviewed, both drivers' host tests pass. Kernel 141 (`kernel.macho` dc1b243b63e8…); images on day110's words:
+  `images/baldur-m3-day110dp-check-lab.img` (the day check, 600 s, unattended tonight) and `images/baldur-m3-day110dp-anim-lab.img` (the 900 s round of
+  animations, the owner with the monitor). To watch: the day check as day110's, with `direct scan-out (baldur-dp-direct=1): table at` at 70 s and the
+  panel's `three buffers`; the monitor round with `scanned directly` every look and the copy itself 0, the panel's `translates, the two gigabytes below
+  4 GiB one to one` if the monitor is attached at boot, and the new lines saying where the enlarge-to-full-screen drops are (`waited for the GPU … over a
+  refresh`, or `handed over: … gaps`). Then the bank re-read when `baldur-sleep` comes, the drag round, a night.
 - **Expected.** 3 ms of processor a picture and 2 GB/s at 4K60 gone, and with them some of the heat the owner feels with the monitor attached.
 - **Risk.** Medium, for the monitor only: underruns, a picture shown before it is finished.
 

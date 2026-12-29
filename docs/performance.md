@@ -1860,6 +1860,13 @@ monitor in the proven order (docs/baldur-usb.md), then a night. A fault on day11
 round 175 and `usbplugd` (the USB series ran there on the old base) before it is laid at the base's door. After day110, day111 = day110 with
 `baldur-more-memory=2` and the loader's table line (the "More memory" steps, all four met today).
 
+**The owner's checks, 29 December (round 197, `day110-look`, 645 s, restarted by itself, no panic, the only crash file `CacheDeleteExtension`):** Storage
+shows the volumes (408 GB free, 11.57 GB used), the `/.vol` command gives the same number twice, the Photos widget's icon is whole, the keyboard's lift works,
+and so do the hub and the monitor. The two oddities of round 175 are not explained; the icon's did not come back. Still open before day110 replaces day109:
+a night of use. The same morning the monitor's zero-copy ran for the first time on the 4K monitor (round 195, docs/baldur-dp.md) and the three plug orders
+worked (round 196, docs/baldur-usb.md). With the copy gone, the owner still sees frames lost while a window grows to full screen on the monitor, less while it
+shrinks, and neither clearly on the panel: what is left is composition or the hand-over, and kernel 141's split log is made to say which.
+
 ## A window that is resized, and the first Apps window (28 December; rounds 160, 161, 165, 167, 173, 174 and 176 to 181)
 
 The owner's two reports on day109: the first opening of the Apps window (macOS 26's place of Launchpad) drops frames and later ones do not; and a Safari window on the panel,
@@ -2650,7 +2657,47 @@ Not keeping, but **what a new import costs.** Looked for after the rounds, so it
 - Arithmetic, each instant for one picture: without all of that work (not the standing) 23 of 30 and 137 of 217 late pictures would be in time; with half of it, 15 and 74; with three quarters of it, 6 and 41. No forecast: saved time can shift other work.
 - So the question is what in our driver takes time for each page: fixing the pages, walking their list, writing the GPU's tables, the caches. That is our own code and would be the same for the pictures if it were only quicker.
 
-Proposed: **one more count** of these parts, conditions first, nothing changed. If one part takes most of it, a quicker way for that part is a change of the driver, to be reviewed and allowed on its own. If it is spread evenly, or lies in macOS's own fixing of the pages, the resize stays as it is.
+### Next: which part of an import takes the time?
+
+**A count only,** image `frames-steps`, kernel 139, read by `work/drivers/resize-lab/tools/read_steps.py`; GPT-6.3 Astra reviewed conditions, patch and reader before the build. The driver reads the clock between the parts of an import and of the map that follows it; the order, the locks and the work stay as they are, and without its boot word (`baldur-gpu-calls=2`, where 1 is the record used so far) it reads nothing. Rule and conditions are written before any of it was built or seen.
+
+**What is timed.** The calls "import" and "map" of WindowServer's main thread, each from entering the driver to leaving it. Every part has a beginning and an end, so what is left over is known as well. Maps of WindowServer's own memory, which no import went before, are left out.
+
+| Part | What it is | Whose | What a change could plausibly take back |
+|---|---|---|---|
+| make | a memory descriptor and, if it is needed, a memory entry for the program's range | macOS | nothing |
+| pin | `prepare()`: the pages are found and held | macOS | nothing |
+| walk | asking the descriptor for one run of pages after the other, and the list of them | ours | 3/4: many runs can be asked for at once |
+| look | reading the pages' cache attributes | ours | 3/4: page by page now, as long as they are uncached |
+| checks | before the map: does a page belong to our own memory, does another map of it conflict, are the routes ours | ours | 3/4: page by page now, runs would do |
+| cache | writing the processor's caches back, where the GPU does not see them; a map that has nothing to write back has none | ours | 1/2: both programs do the whole surface; once it has to be done |
+| tables | writing the GPU's page table, with a look at every entry before and after | ours | 1/2: the looks are there for safety and stay in some form |
+| books | the client's lists of imports, the lists of maps, finding a place for the map | ours | 1/2 |
+| rest | everything between these, and calls that failed or have no parts | not known | see below |
+
+Waiting for the driver's lock is taken out of every part by the lock's own record, and told apart. The shares in the last column are guesses from reading the code, on the generous side, not measured; they are fixed now so that the result cannot choose them. A yes therefore says "worth a proposal", not "will be this much faster". A surface that may only be read is tried a second time with a new descriptor; such calls are counted, and all of the second try is in "pin".
+
+**Judged** are the same eleven resizes as before, each start by itself, the instants of a picture as before, each instant for one picture only. "The work" is all time of these calls without the waits.
+
+1. **A part of ours stands out:** it is at least 40 % of the work.
+2. **It is not macOS's own:** make and pin together are less than half of the work.
+3. **It would be worth it:** with the share of that part from the table gone, evenly over its time, at least a quarter of the late pictures would be in time. The same quarter as for keeping surfaces.
+
+A part of ours is **worth it** if it meets 1 and 3. Two things are not known, so there is a least and a most. "Rest" may belong to none of the part judged or to all of it; that goes for all three. And a part's time holds moments in which the thread was off the processor. Conditions 1 and 2 ask where the time goes, so they count such moments like any other. Condition 3 asks what a change would save, and a shorter part may or may not save them: its least counts only the time on the processor, its most all of it. A condition is met, or missed, only if both the least and the most say so.
+
+- **Yes: 2 is met in both starts, and the same part is worth it in both.** A proposal for that part goes to the main session, with its risks and its tests. Nothing of it is built before.
+- **No: the import stays as it is**, if 2 is missed in either start, or if every part of ours is not worth it in one start or the other. The no is about changes of a single part, by the shares above.
+- **Else no verdict.**
+
+**A start counts** only if the five reports of the judged resizes are whole, with the lock's record as before, and
+
+- it has at least 30 late pictures;
+- not more than 2 in 100 of these calls failed or have no parts;
+- the main thread's calls are the same, one by one, in this record and in the record of the connection's lock (which has those of 0.1 ms and more);
+- each call's own sum of its waits for the lock is what the lock's record says, to 0.05 ms;
+- all calls of WindowServer inside a movement are, one by one, also in the older record of all calls; at its edges the two may differ by two.
+
+**Told beside it, deciding nothing:** the parts in Safari's drawing program; microseconds a MB; how many runs of pages a surface has and how often the descriptor was asked for them; how long the thread was off the processor in each part; whose calls it stood behind at the lock. Doing imports ahead of time or on another thread is another question and not judged here.
 
 ### Seen beside it: pictures in a page that are black
 
@@ -2673,7 +2720,7 @@ a canvas and reads them back (`toDataURL`): it looks as if they were read before
 | *Closed:* WindowServer waits for the lock of its connection to the driver while the GPU works | `frames-lock2`, two starts: no late picture of 103 and of 251 has such a wait of 4 ms or more. **The lock stays** (`frames-lock` had told nothing, by a mistake of ours) | "What the count of the lock says" |
 | *A new question, a count first:* freeing memory keeps WindowServer's main thread waiting for the driver's own lock | the driver notes who waits for its lock and who holds it; no change. Image `frames-free`, rounds 191 and 192: **no**, it is there but not twice as often as by chance | "What the record of the driver's own lock says" |
 | *Closed:* using GPU memory again while a window is resized | `frames-keep`, two starts: 98 of 100 surfaces are new; the rule would have mended none of 30 and none of 217 late pictures. **Nothing is kept longer** | "What the count says (rounds 193 and 194, 29 December)" |
-| *A lead, a count first:* what importing a new surface costs WindowServer's main thread | the driver notes how long fixing the pages, walking them, writing the tables and the caches take; no change. Not built | "Where the resize goes next, if it goes on" |
+| *A lead, a count first:* what importing a new surface costs WindowServer's main thread | `frames-steps`: the driver notes how long pinning the pages, walking them, the tables and the caches take; no change | "Next: which part of an import takes the time?"; the image is built, not yet run |
 
 ### What to accept
 
