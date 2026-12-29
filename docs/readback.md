@@ -120,3 +120,28 @@ A scheduled *handler* and then a lock stays wrong with the switch on, 6 of 6 in 
 
 **For the everyday image:** the handler is wrong with the switch and without it alike, so it is no fault that the change brings. Whether `nm-read=1` becomes everyday is still decided by two starts that count and by the limits
 above, not by this. If a program shows black or old pixels with `nm-read=1`, a handler is one of the first things to look for; the full way in the kernel driver would cover it.
+
+## Rounds 221 to 223 (29 December, kernel 153): one start counts, and why the others do not
+
+| Round | Counts | What it says |
+|---|---|---|
+| 221 | yes | off: 216 of 216 wrong after "scheduled", Safari 126 of 128 canvases; on: 0 of 324, 0 of 128. Resized 31.1 times a second off, 30.4 on; late 2.2 and 2.1 %; the large canvas 164.4 times a second in both |
+| 222, 223 | no | the same up to part 3; in part 4 Safari could not open the page ("Cannot open file"), and nothing after it was told |
+
+**The test's own fault.** Safari opens the last start's tab again. That was `page-4.html`, which this start had not written yet; the tab failed, and Safari then refused the same name when it was there. The picture at 262 s shows both tabs. The round before 221
+had left no such tab. The pages now lie in a folder named after the start (`patches/0003`), nothing else is changed. Two new starts follow, 224 and 225, and only they are judged together.
+
+## Rounds 224 and 225 (29 December, kernel 153): yes, for everyday use
+
+Both starts count, and all three conditions hold in both.
+
+| | Off | On |
+|---|---|---|
+| Read after "scheduled", both starts | 432 of 432 wrong | 0 of 648 |
+| Safari's canvases | 256 of 256 wrong | 0 of 256 |
+| Sizes a second while the window is resized, 224 / 225 | 28.3 / 29.1 | 29.0 / 28.1 |
+| Pictures later than 1/60 s | 2.3 / 2.5 % | 1.8 / 2.5 % |
+| The large canvas, times a second | 164.7 / 164.5 | 164.6 / 164.3 |
+
+No wait ran into its two seconds; the longest in Safari was 15.6 ms. No hang, no panic. `nm-read=1` goes into the next everyday candidate. That line has no room left for the word, so the plug-in has to have it on by itself there, with `nm-read=0`
+as the way back. The scheduled handler stays as it was, wrong with and without.
