@@ -350,4 +350,5 @@ A long gap is followed by a short one (neighbours correlate at -0.25 to -0.43). 
 | The processors' clocks as with a finger on the glass (`debug.baldur_cpu_as_touched`, every 15 s on and off) | gaps over 12 ms: 5.0 % with, 5.4 % without (the first stretch, when the drag had just begun, left out). The owner feels nothing |
 
 **Where it stands.** The USB timer was never late (under 0.25 ms), but its record mixes the mouse with the network adapter on the same hub, so that the reports arrive evenly is likely and not proven. Next is a test without
-hands: a mouse the kernel pretends, 125 even reports a second, on the pretended monitor. If that drag is as uneven, USB is cleared; if it is even, the hub or USB is the cause.
+hands: a mouse the kernel pretends, 125 even reports a second, on the pretended monitor. If that drag is as uneven, USB is cleared; if it is even, the hub or USB is the cause. **Built on 29 December as kernel 152** (`docs/baldur-mouse.md`: the mouse, the program that measures, the round `baldur-lab=610`, the image
+`baldur-m3-mousedrag-lab.img`, and what each outcome would mean, written before the round).

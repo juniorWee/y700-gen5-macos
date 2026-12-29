@@ -33,7 +33,7 @@ writing a surface waits longer; Metal allows a late return. Left as they are: Wi
 ends after two seconds, and then the program may still read too early; such waits are counted. While macOS runs, `notifyutil -s org.baldur.readwait 2 -p org.baldur.readwait` is off and 1 is on, as long as some program
 holds that name; off, nothing is looked up either.
 
-**What it does not mend:** a scheduled *handler* followed by a lock (the handler may run on the thread that the end of the work needs); a lock taken by another program, or by one that waited for another queue; a drawable
+**What it does not mend** (for the handler see "Who reads that early?" at the end): a scheduled *handler* followed by a lock (the handler may run on the thread that the end of the work needs); a lock taken by another program, or by one that waited for another queue; a drawable
 that is read back after "scheduled"; a lock without waiting taken by a program that never waited for "scheduled". The full way is Apple's: fasten the work to the surface, in the kernel driver or with a transaction of the
 surface. It reaches every lock, WindowServer's and the plug-in's own as well, and so can stall the desktop. It is worth its risk only if programs turn out to need it.
 
@@ -71,3 +71,52 @@ plug-in waited.
 
 **What a yes does not say.** Two starts have, with the switch on, 48 small and 16 large canvases for each way of Safari's. If none of them is wrong, up to one in 16 of the small and one in 6 of the large ones could still
 be, with 95 % certainty. It shows that the change mends the pictures, not that Safari takes exactly the way described above, and nothing about programs that were not run.
+
+## Rounds 205 and 214 (29 December): no verdict yet, by a fault of the round
+
+Both ended cleanly, and by the conditions above **neither counts**. Two things were wrong, one in the reader and one in the round.
+
+**The reader asked for the wrong number of movements. Its rule was changed after the rounds, with their numbers known.** "Two movements each" are four on the tablet: `baldur-smooth --resize 2` first
+finds the place to hold the window, then moves it once to warm up ("resized 0", which it leaves out of its own sums), then twice for measuring. The page tells the sizes of all four. The reader wanted exactly two lines
+"resized", as in the examples that its test had made up, and so would have refused every start. Now it wants the three lines and the page's four words with the numbers they must have, and measures by the last two of each: the
+border is the tool's own. The limits of condition 3 are as they were. The same revision made the reader stricter, for the change and against it alike: it refuses a movement that the tool calls not counted, a number of canvases other than
+asked for, a lock refused with the switch off, two reports of one name, and one round given twice. **From here on the reader stays as it is for the two new starts.**
+
+| Condition 3 | Round 205 | Round 214 | Limit |
+|---|---|---|---|
+| sizes a second, off / on | 32.0 / 30.9 (97 %) | 29.9 / 30.5 (102 %) | at least 95 % |
+| later than 1/60 s, off / on | 1.8 % / 1.9 % | 2.0 % / 1.8 % | at most 3 points more |
+| the large canvas a second, off / on | 164.7 / 164.5 | 164.6 / 164.3 | at least 95 % |
+
+Counted over everything the reports tell, as the old lines would have summed it, the sizes were 32.1 / 31.6 and 31.5 / 31.8, the late pictures 1.6 / 1.9 % and 1.7 / 1.5 %. Either way both rounds are within the limits.
+
+**The round cut its first report short.** The kernel's early log is told 30 s after the lab begins, and whoever opens the lab's device ends the report that is being written. So the report of part 1 (off) stops
+in the middle of the smallest render size: the two larger ones and CoreGraphics are missing, in both starts. Nothing in the reader can bring that back. Condition 1 asks for both parts without the switch, and that stays.
+The round now measures into a file, waits until the early log has been told, and only then tells it; a measurement that the clock ended says so. Its rehearsal on the Mac fails with the old order. **Two new starts are needed.**
+
+What the two starts do show, without being a verdict:
+
+| | Switch off | Switch on |
+|---|---|---|
+| after "scheduled", then a lock (three ways, every size and kind that was told) | 342 of 342 wrong | 0 of 432 |
+| Safari's canvases | 252 of 256 wrong | 0 of 256 |
+| CoreGraphics (part 4 only when off) | 42 of 72 wrong | 0 of 144 |
+| the controls (`waitUntilCompleted`, completed handler, shared event, copy, `getBytes`) | 0 wrong | 0 wrong |
+| pixels still wrong once the GPU is done | none | none |
+| waits that ran into the two seconds | | none |
+
+## Who reads that early?
+
+A scheduled *handler* and then a lock stays wrong with the switch on, 6 of 6 in every size. **No program was found that does this and needs the lock to wait.** The search was small, and that none exists is not shown.
+
+| | What | How it is known |
+|---|---|---|
+| shown | In the calls that were traced, CoreImage waits for its work by handlers and not by Metal's `waitUntilScheduled` or, when it draws into a surface, `waitUntilCompleted`. But `render:toCVPixelBuffer:` and `render:toIOSurface:` wait for the *completed* work: they come back when the GPU is done | `work/drivers/readback/mac/coreimage.m` on macOS 27.2 with an M3, 4 runs each; the debugger shows `CI::RenderTask::waitUntilCompleted` |
+| shown | `createCGImage:fromRect:`, read afterwards, calls `waitUntilCompleted` | the same |
+| shown | CoreImage's `startTaskToRender:` comes back 3.5 to 5.3 ms before the GPU is done. A program that then only locks would read too early here. On the Mac the lock waited in 6 of 8 runs and not in 2, so it is not safe there either; Apple's header tells the program to wait for the task before the processor reads | the same; `CIRenderDestination.h` |
+| shown | CoreGraphics' three ways and Safari's four ways of reading a canvas came out right with the switch on, 400 of 400. Whether a handler plays a part in them was not looked at | rounds 205 and 214 |
+| points to it | Of the Mac's 4113 own libraries, 31 paths (some twice, for iPad apps) add a scheduled handler. The names of the functions suggest showing a picture for some (`presentDrawable:`, CoreAnimation, SkyLight, the wallpaper) and passing the handler on to the caller for others (CoreRE, Jet). A picture that is shown is read by the GPU or the display, not by a lock. What the handlers do was read for CoreImage only: two of three write trace marks | `mac/who_waits.m`, code read, not run |
+| **not known** | What SceneKit, VFX, Portrait, HDRProcessing, ANGLE and WebGPU do in their handlers; what other makers' programs do: Chrome, Electron and Qt contain the call. Photoshop and DaVinci Resolve were not looked at | |
+
+**For the everyday image:** the handler is wrong with the switch and without it alike, so it is no fault that the change brings. Whether `nm-read=1` becomes everyday is still decided by two starts that count and by the limits
+above, not by this. If a program shows black or old pixels with `nm-read=1`, a handler is one of the first things to look for; the full way in the kernel driver would cover it.

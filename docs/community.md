@@ -467,3 +467,11 @@ monitor), ttals141 (no licence). Nothing to take from the others now. juniorWee/
 
 Not reached: Melo-ops-7. Nothing for us in: a414339491, UniXNU-babylon, UniXNU-fuxi, deanu, chashaochang, zhangxucheng018, fxxx23333, mzakamin's iceland-gpu-userland (one commit), AppleKeyStoreState, GopFramebuffer (`799f355`, `9c23b50`:
 ours is held at `53f49cd`), Adreno740 (`561839f`).
+
+## Requests to this repository, 29 December, afternoon
+
+carlosqwqqwq sent two, both merged as their own commits (kernel 153): **8**, following the sensor could miss a turn at the moment it is switched on (`PanelTurn.cpp`), and **10**, a restart of the GPU could begin while the clock thread talks to the GMU
+(`IcelandGpuPower.cpp`). In both, a store and the load after it had release and acquire, which do not order the two; they have `__ATOMIC_SEQ_CST` now. Checked in the kernel's own object code, by an experiment with two threads (both sides missed the other in
+27 of 5,000,000 cases before, in none after), by the host tests, and by two starts: a GPU hang made on purpose was recovered in 21 ms, and 15 minutes of GPU load ran without a hang and without a loss of speed.
+
+The 13 corrections of the community round are **not** taken as they are: with them, computing on the GPU was slower (three of the benchmark's tests by a third). Which one it is, is open.

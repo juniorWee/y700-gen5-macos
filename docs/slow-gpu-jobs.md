@@ -67,3 +67,24 @@ that, tiles from 4 times the target in covered pixels on. It may stay if:
 - On the Mac: 48 modes of the emitter's test give the same command streams with and without the patch when the word is off; the record's slots, copies, sums and first-time marks; the plug-in's own suite; the reader against made-up logs for every verdict (`work/drivers/slow-jobs/tests/run.sh`).
 - **Not:** the few lines that arm the record and read it back in the real plug-in run on no host test; they are compiled only. The first start shows whether they work: without the line "every submit is timed" the round says nothing.
 - **Not:** what the mark `new-target` misses: memory that a copy or a compute job wrote first, and textures that are read for the first time.
+
+## Rounds 217 and 218 (29 December): single draws of a few shaders
+
+Two unattended starts of `slow`, both whole: the line "every submit is timed" is there, no hang, no recovery. The reader's verdict is `MIXED`: by its categories no one cause has half of the time (`FIRST PASS` 342 ms in 6 jobs, `SPREAD` 317 in 4,
+`OTHER PASS` 203 in 3, `KNOWN PASS` 62 in 2, in round 218). **So by what was fixed before, no cure follows, and the first-time rule is not built.**
+
+Counted afterwards, not asked before: nearly all of the time of the draws that the record names lies in **three shader addresses**.
+
+| Address | Draws | Together | Slowest |
+|---|---|---|---|
+| `011c2000` | 18 | 373 ms | 62.6 ms, 3040 x 1904 |
+| `00549000` | 18 | 300 ms | 41.3 ms, 3040 x 1904 |
+| `098b1000` | 7 | 58 ms | 12.4 ms, 1709 x 1175 |
+| all others | 14 | about 10 ms | 7.9 ms |
+
+- The same address over the same area takes 0.17 ms or 62.6 ms, once within one pass. An address can be used again for another shader, so this is not yet proof that it is the same one.
+- It is not the first use: one such draw took 33.8 ms and in the next submit 33.9 ms, there in tiles.
+- It goes with the clock, as computing does and copying would not: WebKit's passes of 804 x 268 pixels take 19.4 ms at level 13 and 13.9 ms at level 18.
+- No copy in any of these jobs (`copies 0.0`): the guess above, copies made word by word, is wrong for them.
+
+Next: which functions these are, and what their translated code does in 6 to 22 ns a pixel.

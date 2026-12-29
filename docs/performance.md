@@ -2772,9 +2772,11 @@ kernel that writes it down.
 
 With the monitor, Safari's first start and full screen stutter. The desktop's job does not wait behind other programs where that can be checked: the longest waits (89 to 254 ms, at the first Apps window) go with
 WindowServer's own drawing. **Since round 210 it is known for Safari with the monitor as well:** the late pictures of the first full screens
-waited behind WindowServer's own jobs only, single ones of 50 to 98 ms at full clock (`docs/desktop-queue.md`). What is in them is not known; a record that names it is built (`docs/slow-gpu-jobs.md`).
+waited behind WindowServer's own jobs only, single ones of 50 to 98 ms at full clock (`docs/desktop-queue.md`). What is in them: single draws of up to 62 ms, in WebKit's jobs as well (`docs/slow-gpu-jobs.md`, rounds 217 and 218).
+**Both cures, a second ring with preemption and holding other programs back, are on hold.**
 
 ## A mouse on the monitor (29 December)
 
 A window dragged with a USB mouse on the 4K monitor jerks. The monitor's refresh is even; the pointer is not: its reports look handled late, by up to about 10 ms, and not lost. Four causes have been ruled out, none is found: `docs/baldur-dp.md`,
-"Dragging a window with a mouse on the monitor".
+"Dragging a window with a mouse on the monitor". The test without hands and without USB is built (`docs/baldur-mouse.md`, kernel 152, `baldur-lab=610`): a mouse the kernel pretends drags a window on the pretended
+monitor and on the panel, and the pretended finger the same window; not run yet.

@@ -1,8 +1,9 @@
 # Who is ahead of the desktop on the GPU
 
 29 December 2026. Work folder: `work/drivers/queue/`. The complaint: when Safari opens for the first time and goes to full screen, panel and monitor stutter; later enlargements are better. The first reading
-was that the desktop's own job (about 1 ms) queues behind other programs' jobs. **Where it can be checked, that is not so**; for Safari's own first start it is not known. So no cure is built yet. Kernel 147
-has a recording instead, and what it must show for which cure is fixed below, before the first round.
+was that the desktop's own job (about 1 ms) queues behind other programs' jobs. **Where it can be checked, that is not so**; for Safari's own first start it is not known. So no cure was built, and kernel 147
+got a recording instead; what it must show for which cure was fixed below, before the first round. **After five rounds both cures are on hold** ("Both cures on hold" at the end): the jobs in front are single
+slow draws, in WindowServer itself as in WebKit, and the draws are what is looked into now (`docs/slow-gpu-jobs.md`).
 
 ## What is known
 
@@ -73,6 +74,32 @@ programs 0 %, for the panel's turns (at most 147.8 ms) and for WindowServer (at 
 Later full screens were better, as the owner had said.
 
 **Round 211**, the unattended one without a monitor, gives **no verdict**: records were lost in Safari's first phase. What it does show: when Safari is started again, the desktop waits behind single jobs of WebKit
-of 110 to 225 ms (97 to 99 % of the waiting). The second unattended start is still to come.
+of 110 to 225 ms (97 to 99 % of the waiting).
 
 So with the monitor neither cure above helps. What is in such a job is the next question: `docs/slow-gpu-jobs.md`.
+
+## Round 215 (29 December), and both unattended starts together: no verdict
+
+`read_queue.py 211 215`. Both ended cleanly, no hang, no recovery.
+
+| Phase | Round 211 | Round 215 |
+|---|---|---|
+| first Apps window | lines lost (15); the turn at most 201.7 ms, all behind the desktop's own jobs | lines lost (19); at most 139.4 ms, all behind its own |
+| Safari's first start and full screen, **the one that decides** | **lines lost (10)**; at most 137.1 ms, others 77 %, own 23 % | **whole:** 3 late turns, at most 138.9 ms, others 89 % (WindowServer's jobs: 99 %), single jobs of WebKit of up to 136 ms |
+| Safari's second and third start | 2 late turns each, others 99 % | 3 and 2, others 99 % |
+
+By the conditions a start with lost lines does not count, so there is **no verdict**. Round 215 alone would point to cure (a).
+
+**What was lost** are not jobs. Each time the kernel says "0 rows": the record had every job, but one look, every half second, prints at most a fixed number of lines, and behind one job of 140 ms more
+jobs than that are late at once. So a larger table or reading more often would not help. If the recording is needed again, that limit (`kLinesAtOnce` in `GpuQueue.cpp`) has to go up; it was left as it is, because nothing waits for it.
+
+## Both cures on hold (29 December)
+
+Rounds 217 and 218 show what is in the long jobs, in both programs: **single draws**, nearly all their time in three shader addresses, up to 62.6 ms for one draw (`docs/slow-gpu-jobs.md`). That speaks against both cures, whichever program is in front:
+
+- **with the monitor**, the owner's case, the job in front is WindowServer's own, and neither cure touches that;
+- **(b)** can only hold back whole jobs or split them between passes. A single draw of 62 ms is neither;
+- **(a)** would have to interrupt in the middle of a draw. Whether that works on this GPU is not verified, and it would leave the slow draw slow;
+- a draw that takes 0.17 ms one time and 62.6 ms another, over the same area, is a fault of its own. If it goes, the waiting most likely goes with it.
+
+They are taken up again only if the draws are mended and the desktop still waits behind other programs, by the table above and with a new recording.
