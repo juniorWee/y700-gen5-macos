@@ -325,7 +325,7 @@ error words.
 `0 looks with underruns`. With direct the same line should read `made in` well under 100 us with `the copy itself 0`, `a processor busy for` a few hundred
 us (the fence and the latch waits), and `scanned directly: 300 pictures` with copied counts at or near 0 while nothing but the desktop is drawn.
 
-## Dragging a window with a mouse on the monitor (29 December, rounds 208 to 213): not solved
+## Dragging a window with a mouse on the monitor (29 December, rounds 208 to 213)
 
 **The complaint.** With a USB mouse a window on the 4K60 monitor moves in small jerks. By a finger, across both screens, the owner finds the same drag much smoother, though still behind a Mac on the same monitor. (The Mac was used with
 its trackpad, so a mouse on it has not been compared.)
@@ -349,6 +349,6 @@ A long gap is followed by a short one (neighbours correlate at -0.25 to -0.43). 
 | The tablet's panel at 165, 120 and 60 Hz | all three the same |
 | The processors' clocks as with a finger on the glass (`debug.baldur_cpu_as_touched`, every 15 s on and off) | gaps over 12 ms: 5.0 % with, 5.4 % without (the first stretch, when the drag had just begun, left out). The owner feels nothing |
 
-**Where it stands.** The USB timer was never late (under 0.25 ms), but its record mixes the mouse with the network adapter on the same hub, so that the reports arrive evenly is likely and not proven. Next is a test without
-hands: a mouse the kernel pretends, 125 even reports a second, on the pretended monitor. If that drag is as uneven, USB is cleared; if it is even, the hub or USB is the cause. **Built on 29 December as kernel 152** (`docs/baldur-mouse.md`: the mouse, the program that measures, the round `baldur-lab=610`, the image
-`baldur-m3-mousedrag-lab.img`, and what each outcome would mean, written before the round).
+**The cause and the remedy** (`docs/baldur-mouse.md`). A mouse the kernel pretends, with even reports and no USB, moves the pointer evenly: the unevenness comes from the mouse, its receiver, the hub or USB.
+125 reports a second are two or three a picture anyway, and with a wireless mouse's gaps one to four. Kernel 155 plays the movement out evenly; on the pretended monitor uneven steps of the pointer fell from 22 to 39 % to
+7 to 9 %. Not tried yet with the owner's mouse.

@@ -475,3 +475,6 @@ carlosqwqqwq sent two, both merged as their own commits (kernel 153): **8**, fol
 27 of 5,000,000 cases before, in none after), by the host tests, and by two starts: a GPU hang made on purpose was recovered in 21 ms, and 15 minutes of GPU load ran without a hang and without a loss of speed.
 
 The 13 corrections of the community round are **not** taken as they are: with them, computing on the GPU was slower (three of the benchmark's tests by a third). Which one it is, is open.
+
+**11** (simonpham, evening, merged as their own commit): the two test cases request 3's review had asked for, a CLOSE nobody answers and a second film that plays on while the
+first one hangs. Only `stream_host.cpp` changes, so no round on the tablet. Three faults put into the driver on purpose: the new tests catch all three, the old ones only one.

@@ -2780,3 +2780,6 @@ waited behind WindowServer's own jobs only, single ones of 50 to 98 ms at full c
 A window dragged with a USB mouse on the 4K monitor jerks. The monitor's refresh is even; the pointer is not: its reports look handled late, by up to about 10 ms, and not lost. Four causes have been ruled out, none is found: `docs/baldur-dp.md`,
 "Dragging a window with a mouse on the monitor". The test without hands and without USB is built (`docs/baldur-mouse.md`, kernel 152, `baldur-lab=610`): a mouse the kernel pretends drags a window on the pretended
 monitor and on the panel, and the pretended finger the same window; not run yet.
+
+**Since then** (rounds 229 to 233): it is the mouse's reports, and kernel 155 plays them out evenly (`docs/baldur-mouse.md`). On the pretended monitor the spread of a window's steps fell from 39 to 51 % to 25 to 30 %, the level of a mouse of
+1000 reports a second. The owner's own mouse has not been tried yet.

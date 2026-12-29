@@ -1,6 +1,6 @@
-# The pretended mouse: a drag nobody makes (`baldur-mouse=1`, kernel 152)
+# The pretended mouse: a drag nobody makes (`baldur-mouse=1`, kernel 154)
 
-29 December 2026. Work folder: `work/drivers/mouse-drag/` (patch 0001, README). For the complaint and what has been ruled out so far see `docs/baldur-dp.md`,
+29 December 2026 (built as kernel 154). Work folder: `work/drivers/mouse-drag/` (patch 0001, README). For the complaint and what has been ruled out so far see `docs/baldur-dp.md`,
 "Dragging a window with a mouse on the monitor": a window dragged with a USB mouse on the 4K60 monitor jerks, by a finger it does not; the monitor's refresh
 is even, the pointer's updates are not (middle 8.2 ms, 90 % at 11 to 13, 99 % at 17 to 20 for a mouse of 125 reports a second; a long gap followed by a short
 one). The USB timer was never late, but its record mixes the mouse with the network adapter, so that the reports arrive evenly is likely, not proven.
@@ -16,7 +16,7 @@ This is the test without hands and without USB.
 | The button | the same | always ends up: a drag's last report releases, a stop releases first, a close of the device during a play (the program gone) stops it the same way, and a release that is not taken is tried three times |
 | The program | `package/BaldurDesktop/mouse/baldur-mousedrag.m`, `MouseStats.h` | `/private/var/ngpu/bin/baldur-mousedrag`: a window of its own on the screen asked for, the pointer brought near its top middle by moves whose effect is measured (acceleration makes a count more than a point), the window put under the pointer with the pointer 14 points below its top edge, then `drag`; or the same window dragged by the pretended finger (`/dev/baldurpace`, the touch driver's `baldur_touch_test`) on the panel. Meanwhile it records the events (NSEvent monitors, `CGEventGetTimestamp` as the event's own time), the pointer's place every quarter millisecond, the window's frame at every `NSWindowDidMove`, and both at every `CVDisplayLink` tick of that screen. Prints numbers only; `--raw FILE` keeps every record |
 | The round | `package/BaldurDesktop/lab.sh`, `baldur-lab=610` | ten minutes, nobody there: three apps behind, the pretended monitor (`baldur-dp-pretend=60`), then twice (the first pass warms up): the monitor at 125 reports a second (2 counts a report, turning 175 counts away: 0.7 s each way, as the finger goes), the monitor at 1000 with the same movement (a quarter count a report, three reports in four empty), the monitor at 1000 twice as fast (half a count), the panel at 125, the panel by the finger. Each account with its raw records gzipped, then the kernel's lines and `dmesg` |
-| The image | `local/scripts/mouse-lab.sh` | `images/baldur-m3-mousedrag-lab.img`, build tag `md`: pace-day's words without the owner's extras (`baldur-ring=2`, `baldur-osk-lift=1`, `baldur-awdl-xfer=2`, `baldur-usb-port=2`, `baldur-lab=999`), `baldur-shots=0` kept (no pictures during the drags), with `baldur-mouse=1 baldur-dp-pretend=60 baldur-pace=1 baldur-lab=610 baldur-lab-apps=0 baldur-lab-collect=100`; second line 1018 characters |
+| The image | `local/scripts/mouse-lab.sh` | `images/baldur-m3-mousedrag-lab.img`, build tag `md`: pace-day's words without the owner's extras (`baldur-ring=2`, `baldur-osk-lift=1`, `baldur-awdl-xfer=2`, `baldur-usb-port=2`, `baldur-lab=999`), `baldur-shots=0` kept (no pictures during the drags), with `baldur-mouse=1 baldur-dp-pretend=60 baldur-pace=1 baldur-lab=610 baldur-lab-collect=100`; `baldur-lab-apps=0` must not be there: the kernel then tells the script to do nothing (rounds 226 and 227 measured nothing for it) |
 
 The panel stands upright in the everyday words (`baldur-portrait=1`): 800 points wide at 2x, so the window is 740 points wide there and 900 on the monitor;
 the sway of 175 counts goes partly off the panel's edge, which a dragged window may.
@@ -55,3 +55,53 @@ The finger's pass has no kernel record: its press and release are taken from the
 `tests/mouse_stats.c` (the account from a made-up drag: apart, gain, the latencies to the pointer and the window, the lost event, the steps at the
 refreshes), and the program compiled with the tools' own compiler line. Nothing here moves the Mac's pointer or sends it input: the program only runs on
 the tablet.
+
+## What the rounds said (29 December, rounds 226 to 233)
+
+226 to 228 measured nothing: the image told the script to do nothing, then the script looked for the mouse before its driver had started.
+
+**229: everything above USB is even.** Of 125 even reports a second 99 % were handed on within 8.04 ms, and the pointer followed at 7.1 / 8.0 / 8.9 ms (10 / 50 / 90 %). So the
+unevenness comes from below: the wireless mouse, its receiver, the hub or USB. Which of them is not proven. The records of the owner's mouse show gaps of 6.4 / 8.2 / 10.8 / 18.6 ms
+(10 / 50 / 90 / 99 %); up to 13 ms the report after a gap carries the usual step, so it was late, not lost. Those gaps are now in `MousePlay.h`, and `drag ... 1` plays them.
+
+**What makes a drag jerk** is then plain arithmetic: 125 reports a second on 60 pictures a second is two or three reports a picture, and with such gaps one to four.
+
+## The movement played out evenly (`baldur-pointer-smooth`, kernel 155)
+
+`package/BaldurTouch/BaldurPointer.cpp` and `PointerSmooth.h`, for USB and Bluetooth mice only:
+
+- Each report gets its place on an even clock that follows the mouse's own mean pace, and between two places the movement runs in a straight line. It is handed on in about four
+  pieces a report, every 2 ms.
+- macOS accelerates by the size of a single movement, cut down to whole counts. Pieces would make the pointer slow (0.25 points a count for 0.62, round 231), so the driver says how
+  many there are with Apple's own property for it, `HIDPointerAccelerationMultiplier`. Pieces are whole counts; below two and a half counts a report they are parts of one.
+- A button is never held back: what is left of the movement goes first, at once, then the button.
+- A mouse of 400 reports a second or more is left alone.
+- The price is about 8 ms of delay in the mean (calculated, not measured).
+
+| Word | |
+|---|---|
+| `baldur-pointer-smooth=N` | how many ms late a report may be: 1 to 12, 3 without the word; 0: nothing of this is there |
+| `debug.baldur_pointer_smooth` | the same while macOS runs, 0 = every report as it comes |
+| `debug.baldur_pointer_seen` | how far apart each mouse's reports came, as the driver got them |
+
+**Measured** in rounds 232 and 233 with the real mouse's gaps, off and on in turns. A picture is uneven when its step is not 0.75 to 1.33 of the mean of the two beside it; the spread is
+the root mean square of that ratio's distance from 1.
+
+| | Off | On |
+|---|---|---|
+| Pretended monitor, 60 Hz: uneven steps of the pointer | 22 to 39 % | 7 to 9 % |
+| The same: spread of the window's steps | 39 to 51 % | 25 to 30 % |
+| The tablet's panel, 165 Hz: refreshes in which the pointer stood still | 29 % | 0.3 % |
+| The same: spread of the window's steps | 65 % | 31 % |
+| Points a count at 10 and at 2 counts a report | 0.619, 0.230 | 0.616, 0.230 |
+
+A mouse of 1000 reports a second gives a window's spread of 22 to 28 %: the rest is WindowServer's own. Not known: whether the 0.407 at three counts a report, the same off and on, is what it was
+without the driver.
+
+**How the window is read.** WindowServer moves no window for about 2 ms of each refresh, while it puts the picture together. The place at that moment is the one shown; at any other moment the
+program's own look at the window (one every 2.4 ms) adds an error as large as the effect.
+
+**Found on the way.** The first version had a lock of its own around a mouse. A report is handled inside the gate of the device's work loop and handing an event on needs that gate, so the
+two waited for each other and the mouse was dead (round 230). The thread now takes that gate and nothing else.
+
+Not tried yet with a real mouse on a real monitor.
