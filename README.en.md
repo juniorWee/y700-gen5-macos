@@ -2,9 +2,8 @@
 
 [简体中文](README.md) | English
 
-![macOS desktop on the tablet, drawn by the Adreno 840](docs/images/desktop.png)
-
-*The tablet's own picture, taken by the display driver on 24 December 2026. The account's name and the serial number are painted over.*
+<p align="center"><img src="docs/images/desktop.png" width="75%" alt="macOS desktop on the tablet, drawn by the Adreno 840"></p>
+<p align="center"><sub>The tablet's own picture, taken by the display driver on 24 December 2026. The account's name and the serial number are painted over.</sub></p>
 
 Bare-metal macOS 27.3 (26C5035r) on the Lenovo Legion Y700 Gen 5 (TB323FU, "baldur", Snapdragon SM8850P, 16 GB), without a virtual machine. Boot chain: UEFI (Mu-Silicium) → [UniXNU](https://github.com/UniXNU/UniXNU) → DarwinBoot → XNU. Android stays on the tablet; macOS starts from RAM and **no boot partition is flashed**.
 
@@ -19,13 +18,12 @@ This is a hobby experiment, still in development. Read [Risks and limits](#risks
 
 As of 29 December 2026, macOS starts, logs in by itself and shows the desktop at the panel's own resolution and 165 Hz, drawn by the GPU. Touch, our own on-screen keyboard (Chinese and English), Wi-Fi, Bluetooth, AirDrop, speakers, microphones, cameras, hardware video decoding, the power and volume keys, battery, clock, brightness, automatic rotation and a 4K monitor work.
 
-![The on-screen keyboard over a text window](docs/images/keyboard.png)
-
-*The on-screen keyboard made for this port. It has nine keys for pinyin too.*
-
-<img src="docs/images/portrait.png" width="420" alt="The desktop held upright, with the keyboard">
-
-*Held upright, the desktop turns with the tablet.*
+<p align="center">
+<img src="docs/images/keyboard-lift.png" width="40%" alt="The whole picture moves up while typing, so the keyboard never covers the insertion point">
+<img src="docs/images/keyboard.png" width="40%" alt="The keyboard floating">
+<img src="docs/images/portrait.png" width="15.7%" alt="The desktop held upright, with the keyboard">
+</p>
+<p align="center"><sub>Our own on-screen keyboard. Left: while you type the whole picture moves up, and the line you write in stays in view. Middle: it can float as a small keyboard. Right: held upright, the desktop turns with the tablet. Click a picture to enlarge it.</sub></p>
 
 ### Status
 
@@ -42,7 +40,7 @@ As of 29 December 2026, macOS starts, logs in by itself and shows the desktop at
 | Adreno 840 graphics (Metal) | Verified | Up to 1200 MHz, lower when it gets warm. When it hangs it is restarted with the desktop and all programs still there: in the everyday image noticed after 1.4 s; the new rule notices after 0.5 s while the GPU is idle and waits up to 30 s while it works (`baldur-gpuhang-long`), so long compute jobs are no longer killed; passed (rounds 112 and 129: 28 jobs of 2.5 to 8 s that the old rule would have killed, none restarted), into the next everyday image |
 | OpenGL | Partly | macOS's own OpenGL 4.1 runs through Metal on the Adreno, in windows too; 11 of 12 checks right, depth was converted twice, corrected, not tried again yet ([docs/baldur-opengl.md](docs/baldur-opengl.md)) |
 | Touch | Verified | Published as a native ten-finger touch screen; reading the controller only when it announces something is written, not run yet ([docs/baldur-touch.md](docs/baldur-touch.md)) |
-| On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English; opens in text fields, stays at the bottom and moves a covered window up; height, floating and size by hand; a short vibration per key; stays away while a USB keyboard is attached. The lock screen trusts only keyboards macOS knows, so there macOS's own Accessibility Keyboard is brought up and ours comes back with the desktop (confirmed on the tablet). New: the keyboard lifts the whole picture instead of moving windows; its test passed whole in round 152: the kernel lifts the desktop by 800 rows (58 pictures in 196 ms), a tap at the same place of the lifted picture lands on the same spot, keys type at the insertion point, the switch to the window making room and back works; seen by the owner on the tablet on 28 December and in the everyday image day109 since; the nine-key layout does not lift yet, the next piece ([docs/baldur-keyboard.md](docs/baldur-keyboard.md)) |
+| On-screen keyboard | Verified | Our own: 26 keys or nine, pinyin with candidates and English; opens in text fields, stays at the bottom and moves the whole picture up in 0.2 s, so that the insertion point stays in view (or only the covered window, if you prefer); height, floating and size by hand; a short vibration per key; stays away while a USB keyboard is attached. The lock screen trusts only keyboards macOS knows, so there macOS's own Accessibility Keyboard is brought up and ours comes back with the desktop (confirmed on the tablet). New: the keyboard lifts the whole picture instead of moving windows; its test passed whole in round 152: the kernel lifts the desktop by 800 rows (58 pictures in 196 ms), a tap at the same place of the lifted picture lands on the same spot, keys type at the insertion point, the switch to the window making room and back works; seen by the owner on the tablet on 28 December and in the everyday image day109 since; the nine-key layout does not lift yet, the next piece ([docs/baldur-keyboard.md](docs/baldur-keyboard.md)) |
 | Speakers | Verified | Both amplifiers; for safety 16 to 20 dB below Android's level. The vendor's measured correction for these speakers, when you give the build your own tablet's file |
 | Sound effect | Partly | Our own, in place of Android's Dolby processing: virtual bass, wider stage, clearer voices, three-band compressor, limiter; off, music or film in the Y700 menu. Nobody has judged its sound yet |
 | Power and volume keys | Verified | The power key turns the screen off and on, held for a second and a quarter it opens macOS's Restart and Shut Down window; the volume keys change the volume |
