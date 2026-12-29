@@ -2522,23 +2522,29 @@ struct Sm8850Model {
       if (l.find(text) != std::string::npos) return true;
     return false;
   }
-  // The bridges between the decoder and the memory's network come out of their reset whole only after all four resets stood together for 400 us (the
-  // manufacturer's driver). Let go earlier they stop the network at the next film: it did so on the tablet, once in some fifty power-ups.
+  // The four resets as the manufacturer's driver does them (msm_vidc_iris4.c): set in the order of aresReg, held together for 400 us, let go in the
+  // opposite order. With 1 us each the tablet stopped at a later film's first access, once in some fifty power-ups; that the bridges to the memory's
+  // network were half reset then is the likely reason, not a proven one.
   uint32_t waysHeldUs = 0;
   unsigned waysReset = 0;
   uint32_t &aresReg(unsigned i)
   {
-    const uint64_t pa[4] = {kGcc + sm8850::kGccVideoAxi0, kGcc + sm8850::kGccVideoAxi1, sm8850::kVideoCc + sm8850::kCcMvs0cFreerun,
+    const uint64_t pa[4] = {kGcc + sm8850::kGccVideoAxi1, kGcc + sm8850::kGccVideoAxi0, sm8850::kVideoCc + sm8850::kCcMvs0cFreerun,
                             sm8850::kVideoCc + sm8850::kCcMvs0Freerun};
     return R(pa[i]);
   }
   unsigned waysInReset() { unsigned n = 0; for (unsigned i = 0; i < 4; ++i) n += (aresReg(i) & kCbcrAres) != 0; return n; }
-  void aresChange(uint32_t from, uint32_t to)       // before the register changes
+  void aresChange(uint32_t from, uint32_t to, uint64_t pa)       // before the register changes
   {
-    if (!(from & kCbcrAres) && (to & kCbcrAres) && !waysInReset()) waysHeldUs = 0;
+    const unsigned held = waysInReset();                         // both ways the register's turn: the first held ones are set, the last one goes first
+    if (!(from & kCbcrAres) && (to & kCbcrAres)) {
+      if (!held) waysHeldUs = 0;
+      if (held == 4 || &aresReg(held) != &R(pa)) violation("a reset is set out of its turn, as number %u", held + 1);
+    }
     if ((from & kCbcrAres) && !(to & kCbcrAres)) {
       if (waysHeldUs < 400) violation("a reset is let go after %u us with all four held", waysHeldUs);
-      if (waysInReset() == 1) ++waysReset;
+      if (&aresReg(held - 1) != &R(pa)) violation("a reset is let go out of its turn, with %u held", held);
+      if (held == 1) ++waysReset;
     }
   }
   void delayUs(uint32_t us)
@@ -2704,7 +2710,7 @@ struct Sm8850Model {
       event(o == sm8850::kGccVideoAxi0 ? "reset axi0" : "reset axi1");
       if (mvs0cOn()) violation("SM8850 GCC ARES while MVS0C GDSC on");
     }
-    if (o == sm8850::kGccVideoAxi0 || o == sm8850::kGccVideoAxi1) aresChange(old, v);
+    if (o == sm8850::kGccVideoAxi0 || o == sm8850::kGccVideoAxi1) aresChange(old, v, kGcc + o);
     R(kGcc + o) = v;
   }
 
@@ -2795,7 +2801,7 @@ struct Sm8850Model {
       event(o == sm8850::kCcMvs0cFreerun ? "reset core" : "reset vcodec0");
       if (mvs0cOn()) violation("SM8850 VIDEO_CC ARES with MVS0C on");
     }
-    if (o == sm8850::kCcMvs0cFreerun || o == sm8850::kCcMvs0Freerun) aresChange(R(sm8850::kVideoCc + o), v);
+    if (o == sm8850::kCcMvs0cFreerun || o == sm8850::kCcMvs0Freerun) aresChange(R(sm8850::kVideoCc + o), v, sm8850::kVideoCc + o);
     const int ri = rcgIndex(o);
     if (ri >= 0 && o == rcgBase(ri) && (v & kRcgUpdate)) rcgs[ri].pending = true;
     const uint32_t prev = R(sm8850::kVideoCc + o);

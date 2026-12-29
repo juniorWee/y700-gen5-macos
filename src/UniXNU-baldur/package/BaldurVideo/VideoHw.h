@@ -355,8 +355,8 @@ constexpr uint32_t kCcSpare9f24 = 0x9f24;
 // Iris VPU 4.0 core register additions (offsets from sm8850::kIris).
 constexpr uint32_t kAonNocResetSync = 0x1f008;       // AON_WRAPPER_MVP_NOC_RESET_SYNCRST
 // The four resets of the power-off are held together for so long, as Qualcomm's own driver for this chip does it (msm_vidc_iris4.c, __power_off_iris4_controller:
-// 400 to 500 us). Linux holds each for 1 us, one after the other. In a quiet chip that left the bridges to the memory's network half reset, and the first access of
-// the next film stopped the network for good.
+// 400 to 500 us). Linux holds each for 1 us, one after the other. With that, in a quiet chip, the first access of the next film could stop the memory's network
+// for good. The likely reason, not proven: the bridges to that network were left half reset.
 constexpr uint32_t kResetHoldUs = 400;
 constexpr uint32_t kApvBridgeSyncReset = 0xa0174;    // CPU_CS_APV_BRIDGE_SYNC_RESET
 constexpr uint32_t kWrapperEfuseMonitor = 0xb0008;   // WRAPPER_EFUSE_MONITOR
