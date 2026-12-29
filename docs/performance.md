@@ -1870,6 +1870,38 @@ shrinks, and neither clearly on the panel: what is left is composition or the ha
 **Kernel 141 without a monitor** (rounds 201 and 203, `day110dp-check`, day110's words, direct scan-out on by default): both ran 648 s and restarted by
 themselves, no panic, the panel with its three buffers, the only crash file `CacheDeleteExtension` as before. The round with the monitor is still to come.
 
+## The candidate day111 (29 and 30 December): day110 with what passed since, kernel 156
+
+`local/scripts/d111.sh`: day110's words with `baldur-more-memory=2` and the loader's table line, `nm-read=1` with its plug-in (docs/readback.md), the ring and its menu
+(`baldur-ring=2`), and kernel 156 for 133: the monitor's direct scan-out and its clock, the USB timer of 1 ms, requests 8 and 10, a mouse's movement played out evenly (docs/baldur-mouse.md).
+`baldur-shots=0` and `baldur-osk-lift=1` left the line, which had grown too long: both are what the kernel does without them. The line has 1006 characters.
+
+| Round | Image | What it says |
+|---|---|---|
+| 236 | `day111-check`, 600 s | restarted by itself, no panic, only crash file `CacheDeleteExtension` as always; macOS uses the 133 MiB, 34,048 pages read again after a minute, none differs |
+| 237 | `day111-drag`, 480 s | the same; a window under a finger 156 pictures a second, 0.2 % later than 1/120 s, none later than 1/60 s |
+| 238 | `day111-anim`, 900 s | the same; **slower than the rounds of 28 December**: about 1.2 ms more from the swap to the panel in everything, glass under a finger 154 for 161, "Safari, a finger" 124 for 150 |
+| 239 | `mem2anim`, the image of 28 December again, kernel 126 | the same 1.2 ms more, glass 149 |
+| 240 | `day110dp-anim`, day110's words, kernel 141 | the same, glass 154, "Safari" 123 |
+| 241 | `day111-anim` again | the same, glass 154, "Safari" 125 |
+
+**So the image is not what got slower; the test's surroundings changed.** The image of 28 December loses as much today as day111 does. Two things in the screenshots:
+
+- **Four glass notifications lie on the desktop from the first minute to the last, where there was one on 28 December.** The three new ones are macOS's "App running in the background", one for each program
+  the lab starts, and they do not go away by themselves. Every one is glass, whose background is blurred anew in every picture. That they are the 1.2 ms is the likely reading, about 0.4 ms each; no round has
+  taken them away and measured again.
+- **"Safari, a finger" was not Safari.** The finger went into the middle of Safari's window, and there lay System Settings in rounds 169, 171 and 239: the two rows have the same pauses of 18 ms at the same places. In 238, 240
+  and 241 Settings stood further right and the finger touched Safari. The two groups cannot be compared, and rounds before 30 December say nothing about Safari in this row.
+
+**The verdict: against the old image on the same night day111 is not slower** in dragging (154 for 149) nor in most animations. Two rows stay a little lower in both of its rounds: a window that grows (112 and 111; 125 and 119 in 239 and 240,
+127 and 119 on 28 December) and one that shrinks (145 and 149; 155 and 153). That is about as much as two starts of the same image differ, so it is noted and not explained; the readback rounds, which switched
+`nm-read` inside one start, found no loss while a window is resized.
+
+**The test is mended** (`pace/Aim.h`, with a host test; in the next image that is built): the finger looks for a way that no other window covers, nearest to the middle, and says so if there is none. **The rule from it:** animation rounds
+are compared only with a control of the same night, and the screenshots are looked at before the numbers are believed.
+
+**Still open before day111 becomes the everyday image:** the owner's own mouse on the monitor, the ring's menu, and a night of use.
+
 ## A window that is resized, and the first Apps window (28 December; rounds 160, 161, 165, 167, 173, 174 and 176 to 181)
 
 The owner's two reports on day109: the first opening of the Apps window (macOS 26's place of Launchpad) drops frames and later ones do not; and a Safari window on the panel,
