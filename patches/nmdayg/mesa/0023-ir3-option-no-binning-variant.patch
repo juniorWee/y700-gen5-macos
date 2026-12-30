@@ -1,0 +1,32 @@
+ir3: option for a driver that uses no binning variant
+
+ir3_shader_get_variant() compiles a second variant of every vertex shader for the binning pass. NativeMetal (e6fc480) never reads
+v->binning. With ir3_compiler_options.no_binning_variant it is not compiled. The other variant is the same to the byte.
+
+Pinned Mesa commit: 1b7dfc3d56f45fedf0c2c76cf12c6804b3c45e49 (mesa/mesa main)
+---
+--- a/src/freedreno/ir3/ir3_compiler.h
++++ b/src/freedreno/ir3/ir3_compiler.h
+@@ -66,6 +66,11 @@
+     * the whole load_shader_consts_via_preamble contract.
+     */
+    bool imm_consts_via_preamble;
++
++   /* The driver never uses a vertex shader's binning variant, so it is not
++    * compiled and v->binning stays NULL.
++    */
++   bool no_binning_variant;
+ };
+ 
+ struct ir3_compiler {
+--- a/src/freedreno/ir3/ir3_shader.c
++++ b/src/freedreno/ir3/ir3_shader.c
+@@ -644,6 +644,8 @@
+ static bool
+ needs_binning_variant(struct ir3_shader_variant *v)
+ {
++   if (v->compiler->options.no_binning_variant)
++      return false;
+    if ((v->type == MESA_SHADER_VERTEX) && ir3_has_binning_vs(&v->key))
+       return true;
+    return false;

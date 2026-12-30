@@ -1,0 +1,370 @@
+waitUntilScheduled waits for the GPU where a program is about to read a surface (nm-read=1)
+
+Pictures that Safari paints on a canvas and reads back are black from the top to a ragged edge: CoreGraphics commits, calls waitUntilScheduled and locks the IOSurface, and on
+Apple's GPUs the lock waits for the GPU. Our kernel driver binds nothing to a surface, so here it does not (docs/readback.md of the lab). With the boot word nm-read=1,
+waitUntilScheduled comes back only when the GPU has finished the last command buffer up to this one, in its queue, that writes a surface. Not in WindowServer, not for the drawables
+of a CAMetalLayer, not from inside handlers, never longer than two seconds. The notification org.baldur.readwait turns it off (2) and on (1) while macOS runs. Without the
+word each commit and each waitUntilScheduled costs the test of one flag. Which writer a command buffer waits for is settled where the queue gives out the places (_submitSeq, under
+_queueCond), so that it never is a later one, whatever the order of the commits.
+
+Tested on the Mac with tests/read_wait_test.mm: the whole plug-in on native-metal-v2-ffi's host-mock with real surfaces and a GPU made slow.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -3142,6 +3142,7 @@
+     }
+     return false;
+ }
++#include "ReadWait.h"
+ __attribute__((constructor)) static void nm_v2_fps2_bridges(void) {
+     if (!nm_v2_nmx_switch_on("NM_A840_COMPOSITOR_VSC", "nm-compositor-vsc=0"))
+         setenv("NM_A840_COMPOSITOR_VSC", "0", 0);
+@@ -11080,6 +11081,7 @@
+     id _counterInfo;
+     NSMutableArray<NMV2ResidencySet *> *_residencySets;
+     NSMutableArray<NMV2TransientBO *> *_queueOqScratchIdle;
++    __weak NMV2CommandBuffer *_lastSurfaceWriter; // ReadWait.h: the last one given a place in the order that writes a surface somebody may read (_queueCond)
+ }
+ - (NMV2TransientBO *)_takeQueueOqScratchBo;
+ - (void)_returnQueueOqScratchBo:(NMV2TransientBO *)bo;
+@@ -11235,6 +11237,8 @@
+     NSMutableArray<NMV2DeferredUboCopy *> *_commitTimeUboCopies; // unaligned UBO slices filled at -commit
+     NSArray<NMV2IoSurfaceShadowRoot *> *_committedShadowWriteRoots; // #510 P1 #6: commit-time pending write roots
+     uint64_t _committedDirectWriteId; // #510 P1 #6: commit-time direct write tracker ID
++    __weak NMV2CommandBuffer *_surfaceWriter; // ReadWait.h: this one or the last before it in the queue that writes a surface somebody may read (the queue's _queueCond)
++    BOOL _writesSurface;                      // ReadWait.h: this one does; set before it is committed
+     uint8_t _commitRegState;          // #510 F7: 0=NotStarted, 1=Registering, 2=Registered (guarded by _waitCond)
+     NSMutableArray *_retainedObjects;
+     uintptr_t _retainedRecent[64];
+@@ -20692,6 +20696,10 @@
+         if (!head->_queuedForSubmit) {
+             head->_queuedForSubmit = YES;
+             head->_submitSeq = ++_issuedSubmitSeq;
++            if (nm_read_wait_asked()) {     // ReadWait.h: here, where the order is made; a later one may wait for something its caller does only after this one is scheduled
++                if (head->_writesSurface) _lastSurfaceWriter = head;
++                head->_surfaceWriter = _lastSurfaceWriter;
++            }
+             [_readyToSubmit addObject:head];
+             _pendingSubmitCount += 1u;
+             if (head->_waitFlagAtCommit) {
+@@ -21756,6 +21764,21 @@
+             }
+         }
+     }
++    if (nm_read_wait_on()) {
++        // ReadWait.h: does it write a surface that somebody may read, and not only a CAMetalLayer's drawable?
++        uint32_t seen = 0u;
++        bool reads = false, drawable = false;
++        auto look = [&](const NMV2PhysRange &r) {
++            if (reads || (r.iosurfaceId == 0u && r.fallbackSurfPtr == 0ULL) || (r.iosurfaceId != 0u && r.iosurfaceId == seen)) return;
++            seen = r.iosurfaceId;
++            if (nm_read_wait_drawable(r.iosurfaceId)) drawable = true;
++            else reads = true;
++        };
++        for (const NMV2PhysRange &r : writeRanges) look(r);
++        for (NMV2IoSurfaceShadowRoot *r in explicitWrites) look(r->_physRange);
++        if (!reads && drawable) g_nmReadWait.drawables.fetch_add(1ULL, std::memory_order_relaxed);
++        _writesSurface = reads;
++    }
+     if (explicitWrites.count > 0 || !writeRanges.empty()) {
+         uint64_t cwId = 0ULL;
+         NSArray<NMV2IoSurfaceShadowRoot *> *registered =
+@@ -23547,6 +23570,47 @@
+         _waitCondWaiters -= 1u;
+     }
+     [_waitCond unlock];
++    if (nm_read_wait_on()) [self _waitForWrittenSurfaces:onPresentQ];
++}
++// ReadWait.h: until the GPU has finished what the queue wrote into a surface up to and with this one, so that a program may lock the surface and read it.
++- (void)_waitForWrittenSurfaces:(BOOL)onPresentQ {
++    NMV2CommandQueue *q = _queue;
++    NMV2CommandBuffer *writer = nil;
++    if (q) {
++        [q->_queueCond lock];
++        writer = _surfaceWriter;
++        [q->_queueCond unlock];
++    }
++    if (!writer) return;
++    uint64_t slept = 0ULL;
++    BOOL late = NO, passed = NO;
++    [writer->_waitCond lock];
++    if (!writer->_gpuFenceRetired && !writer->_completionStatePublished) {
++        // Whoever stands in a handler or in the way of the presents may be the one that the end of the work waits for.
++        passed = onPresentQ || tNMV2ActiveScheduledCB != nullptr || tNMV2ActiveCompletedCB != nullptr || [writer _isOccupyingCallbackQueueLocked];
++        if (!passed) {
++            const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++            NSDate *end = [NSDate dateWithTimeIntervalSinceNow:kNMReadWaitSeconds];
++            while (!late && !writer->_gpuFenceRetired && !writer->_completionStatePublished) {
++                writer->_waitCondWaiters += 1u;
++                late = ![writer->_waitCond waitUntilDate:end];
++                writer->_waitCondWaiters -= 1u;
++            }
++            late = late && !writer->_gpuFenceRetired && !writer->_completionStatePublished;
++            slept = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1000ULL + 1ULL;
++        }
++    }
++    [writer->_waitCond unlock];
++    g_nmReadWait.waits.fetch_add(1ULL, std::memory_order_relaxed);
++    if (passed) g_nmReadWait.passed.fetch_add(1ULL, std::memory_order_relaxed);
++    if (late) g_nmReadWait.late.fetch_add(1ULL, std::memory_order_relaxed);
++    if (slept) {
++        g_nmReadWait.slept.fetch_add(1ULL, std::memory_order_relaxed);
++        g_nmReadWait.us.fetch_add(slept, std::memory_order_relaxed);
++        uint64_t most = g_nmReadWait.longest.load(std::memory_order_relaxed);
++        while (slept > most && !g_nmReadWait.longest.compare_exchange_weak(most, slept, std::memory_order_relaxed)) {}
++    }
++    nm_read_wait_say(true, late);
+ }
+ - (void)waitUntilCompleted {
+     if ([self status] < MTLCommandBufferStatusCommitted) {
+--- a/objc/NativeAdrenoMetalV2/ReadWait.h
++++ b/objc/NativeAdrenoMetalV2/ReadWait.h
+@@ -0,0 +1,59 @@
++// waitUntilScheduled waits for the GPU where a program is about to read (boot word nm-read=1; every program but WindowServer).
++//
++// On Apple's GPUs a program may write an IOSurface on the GPU, call waitUntilScheduled and lock the surface: the kernel's IOSurfaceLock then waits until the GPU is done with
++// it. CoreGraphics does so for every canvas that is read back. Our kernel driver tells IOSurface nothing of the GPU's work, so here the lock returns at once and the program
++// reads a picture that is not finished: black from the top down to where the GPU was (docs/readback.md of the lab). With the word, waitUntilScheduled comes back only when
++// the GPU has finished the last command buffer up to this one, in the same queue, that writes a surface. Metal allows a late return.
++//   Left as they are: WindowServer; command buffers that write no surface but the drawables of a CAMetalLayer, unless an earlier one is still at work on another surface (those are shown, not read, and programs wait for "scheduled"
++//   before they present one); addScheduledHandler, whose caller may be the thread that finishes the work.
++//   Never longer than two seconds. While macOS runs, `notifyutil -s org.baldur.readwait 2 -p org.baldur.readwait` is off, 1 on. Off, nothing is looked up either,
++//   so what was committed while off is not waited for after it is on again.
++// Counted into the unified log, every five seconds at the most and when the switch turns: "nmv2-read-wait".
++#pragma once
++
++static constexpr double kNMReadWaitSeconds = 2.0;
++static struct {
++    std::atomic<uint64_t> waits{0ULL}, slept{0ULL}, us{0ULL}, longest{0ULL}, late{0ULL}, passed{0ULL}, drawables{0ULL}, said{0ULL};
++} g_nmReadWait;
++
++static bool nm_read_wait_asked(void) {
++    static const bool asked = !nm_v2_is_window_server_proc() && nm_v2_boot_word_present("nm-read=1");
++    return asked;
++}
++static void nm_read_wait_say(bool on, bool now) {
++    const uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    uint64_t was = g_nmReadWait.said.load(std::memory_order_relaxed);
++    if (!now && t - was < 5000000000ULL) return;
++    if (!g_nmReadWait.said.compare_exchange_strong(was, t)) return;
++    os_log(nm_v2_os_log(), "nmv2-read-wait on=%d waits=%llu slept=%llu us=%llu longest=%llu late=%llu passed=%llu drawables=%llu", on, g_nmReadWait.waits.load(),
++           g_nmReadWait.slept.load(), g_nmReadWait.us.load(), g_nmReadWait.longest.load(), g_nmReadWait.late.load(), g_nmReadWait.passed.load(), g_nmReadWait.drawables.load());
++}
++static bool nm_read_wait_on(void) {
++    if (!nm_read_wait_asked()) return false;
++    static const int token = [] { int t = NOTIFY_TOKEN_INVALID; return notify_register_check("org.baldur.readwait", &t) == NOTIFY_STATUS_OK ? t : NOTIFY_TOKEN_INVALID; }();
++    static std::atomic<bool> off{false};
++    static os_unfair_lock one = OS_UNFAIR_LOCK_INIT;     // two threads must not store two states in the wrong order; whoever finds it held takes the state of before
++    if (token != NOTIFY_TOKEN_INVALID && os_unfair_lock_trylock(&one)) {
++        static bool ask = false;                         // told of a change whose state could not be read yet
++        int changed = 0;
++        uint64_t wanted = 0ULL;
++        if (notify_check(token, &changed) == NOTIFY_STATUS_OK && changed) ask = true;
++        if (ask && notify_get_state(token, &wanted) == NOTIFY_STATUS_OK) {
++            ask = false;
++            off.store(wanted == 2ULL);
++            nm_read_wait_say(wanted != 2ULL, true);
++        }
++        os_unfair_lock_unlock(&one);
++    }
++    return !off.load();
++}
++// Is it a picture of a CAMetalLayer? Without a look at it: no, and it is waited for.
++static bool nm_read_wait_drawable(uint32_t surface) {
++    IOSurfaceRef found = surface ? IOSurfaceLookup(surface) : nullptr;
++    if (!found) return false;
++    CFTypeRef name = IOSurfaceCopyValue(found, kIOSurfaceName);
++    const bool is = name && CFEqual(name, CFSTR("CAMetalLayer Display Drawable"));
++    if (name) CFRelease(name);
++    CFRelease(found);
++    return is;
++}
+--- a/objc/NativeAdrenoMetalV2/tests/read_wait_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/read_wait_test.mm
+@@ -0,0 +1,186 @@
++// ReadWait.h with the whole plug-in on a made-up driver (native-metal-v2-ffi's host-mock) and real surfaces of this Mac: does waitUntilScheduled come back before or after the
++// GPU has finished? The made-up GPU is finished at once, so the plug-in is compiled with -Dnm_v2_wait_fence=slow_wait_fence and every wait for it takes GPU_MS here.
++// MADE_BOOT_LINE is the boot line.   usage: read_wait_test on|off     (on: with the word; both also turn the switch while running, by its notification)
++#import <Foundation/Foundation.h>
++#import <IOSurface/IOSurface.h>
++#import <Metal/Metal.h>
++#import <QuartzCore/QuartzCore.h>
++#undef nm_v2_wait_fence
++#include "NativeMetalV2FFI.h"
++#include <atomic>
++#include <dlfcn.h>
++#include <notify.h>
++#include <sys/sysctl.h>
++#include <time.h>
++#include <unistd.h>
++static std::atomic<int> gGpuMs{60};
++static int gWrong;
++extern "C" int32_t slow_wait_fence(NmV2Device *dev, uint64_t fence, uint64_t timeout) {
++    usleep((useconds_t)gGpuMs * 1000u);
++    return nm_v2_wait_fence(dev, fence, timeout);
++}
++extern "C" int sysctlbyname(const char *name, void *to, size_t *bytes, void *from, size_t length) {
++    const char *line = getenv("MADE_BOOT_LINE");
++    if (line && !strcmp(name, "kern.bootargs")) {
++        if (to && bytes && *bytes > strlen(line)) { strcpy((char *)to, line); *bytes = strlen(line) + 1; return 0; }
++        return -1;
++    }
++    return ((int (*)(const char *, void *, size_t *, void *, size_t))dlsym(RTLD_NEXT, "sysctlbyname"))(name, to, bytes, from, length);
++}
++extern "C" id<MTLDevice> nm_v2_create_host_test_device(void);
++
++static double ms(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
++static IOSurfaceRef surface(NSString *name) {
++    IOSurfaceRef made = IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth: @256, (id)kIOSurfaceHeight: @128, (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfaceBytesPerRow: @1024,
++        (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')});
++    if (name) IOSurfaceSetValue(made, kIOSurfaceName, (__bridge CFStringRef)name);
++    return made;
++}
++static id<MTLTexture> texture(id<MTLDevice> device, IOSurfaceRef from) {
++    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:256 height:128 mipmapped:NO];
++    d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
++    d.storageMode = MTLStorageModeShared;
++    return from ? [device newTextureWithDescriptor:d iosurface:from plane:0] : [device newTextureWithDescriptor:d];
++}
++static void clears(id<MTLCommandBuffer> buffer, id<MTLTexture> to) {
++    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
++    pass.colorAttachments[0].texture = to;
++    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
++    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
++    [[buffer renderCommandEncoderWithDescriptor:pass] endEncoding];
++}
++static void expect(const char *what, double took, bool waits) {
++    const bool good = waits ? took >= gGpuMs * 0.9 && took < 1900 : took < gGpuMs * 0.5;
++    printf("%s  %-72s %6.1f ms, %s\n", good ? "ok   " : "WRONG", what, took, waits ? "the GPU has to be waited for" : "not to be waited for");
++    gWrong += !good;
++}
++static double scheduled(id<MTLCommandBuffer> buffer) {
++    const double from = ms();
++    [buffer commit];
++    [buffer waitUntilScheduled];
++    return ms() - from;
++}
++
++int main(int count, char **words) {
++    const bool on = count > 1 && !strcmp(words[1], "on");
++    setbuf(stdout, nullptr);
++    @autoreleasepool {
++        id<MTLDevice> device = nm_v2_create_host_test_device();
++        id<MTLCommandQueue> queue = [device newCommandQueue], other = [device newCommandQueue];
++        IOSurfaceRef a = surface(nil), b = surface(@"CAMetalLayer Display Drawable");
++        id<MTLTexture> canvas = texture(device, a), drawable = texture(device, b), own = texture(device, nil);
++        int control = 0;
++        notify_register_check("org.baldur.readwait", &control);
++        auto turn = [&](uint64_t to) { notify_set_state(control, to); notify_post("org.baldur.readwait"); usleep(200000); };
++        turn(1);
++        id<MTLCommandBuffer> one = [queue commandBuffer];
++        clears(one, canvas);
++        expect("writes a surface", scheduled(one), on);
++        [one waitUntilCompleted];
++
++        one = [queue commandBuffer];
++        clears(one, own);
++        expect("writes only the plug-in's own memory", scheduled(one), false);
++        [one waitUntilCompleted];
++
++        one = [queue commandBuffer];
++        clears(one, drawable);
++        expect("writes only a CAMetalLayer's drawable", scheduled(one), false);
++        [one waitUntilCompleted];
++
++        id<MTLCommandBuffer> before = [queue commandBuffer];
++        clears(before, canvas);
++        [before commit];
++        one = [queue commandBuffer];
++        expect("empty, but the one before in the queue writes a surface", scheduled(one), on);
++        [one waitUntilCompleted];
++
++        before = [queue commandBuffer];
++        clears(before, canvas);
++        [before commit];
++        one = [other commandBuffer];
++        clears(one, own);
++        expect("another queue writes a surface meanwhile", scheduled(one), false);
++        [before waitUntilCompleted], [one waitUntilCompleted];
++
++        // the one after it waits for something that this thread does only later: must not be waited for
++        id<MTLSharedEvent> event = [device newSharedEvent];
++        before = [queue commandBuffer];
++        clears(before, own);
++        id<MTLCommandBuffer> after = [queue commandBuffer];
++        [after encodeWaitForEvent:event value:1];
++        clears(after, canvas);
++        [before commit], [after commit];
++        const double from = ms();
++        [before waitUntilScheduled];
++        expect("a later one waits for this thread", ms() - from, false);
++        event.signaledValue = 1;
++        const double again = ms();
++        [after waitUntilScheduled];
++        expect("and once it may go on, it is waited for", ms() - again, on);
++        [after waitUntilCompleted];
++
++        // places in the queue taken first, committed the other way round: the empty one comes before the writer, however early that one was committed
++        before = [queue commandBuffer], after = [queue commandBuffer];
++        [before enqueue], [after enqueue];
++        [after encodeWaitForEvent:event value:2];
++        clears(after, canvas);
++        [after commit];
++        expect("committed after a writer, but before it in the queue", scheduled(before), false);
++        event.signaledValue = 2;
++        [after waitUntilCompleted];
++
++        // from inside a handler: nobody may stand in the way of the end
++        dispatch_semaphore_t gone = dispatch_semaphore_create(0);
++        one = [queue commandBuffer];
++        clears(one, canvas);
++        __block double took = -1;
++        [one addScheduledHandler:^(id<MTLCommandBuffer> it) { const double t = ms(); [it waitUntilScheduled]; took = ms() - t; dispatch_semaphore_signal(gone); }];
++        [one commit];
++        dispatch_semaphore_wait(gone, DISPATCH_TIME_FOREVER);
++        expect("from its own scheduled handler", took, false);
++        [one waitUntilCompleted];
++
++        // several threads, one queue
++        gGpuMs = 5;
++        static std::atomic<int> early{0};
++        dispatch_apply(8, DISPATCH_APPLY_AUTO, ^(size_t) {
++            for (int i = 0; i < 40; ++i) @autoreleasepool {
++                id<MTLCommandBuffer> mine = [queue commandBuffer];
++                clears(mine, canvas);
++                [mine commit], [mine waitUntilScheduled];
++                if (mine.status < MTLCommandBufferStatusCompleted) early.fetch_add(1);
++                [mine waitUntilCompleted];
++            }
++        });
++        const bool good = on ? early.load() == 0 : early.load() > 200;
++        printf("%s  8 threads, 320 command buffers: %d came back before the GPU was done\n", good ? "ok   " : "WRONG", early.load());
++        gWrong += !good;
++
++        gGpuMs = 60;
++        turn(2);
++        one = [queue commandBuffer];
++        clears(one, canvas);
++        expect("switched off while running", scheduled(one), false);
++        [one waitUntilCompleted];
++        turn(1);
++        one = [queue commandBuffer];
++        clears(one, canvas);
++        expect("and on again", scheduled(one), on);
++        [one waitUntilCompleted];
++
++        gGpuMs = 2500;
++        one = [queue commandBuffer];
++        clears(one, canvas);
++        took = scheduled(one);
++        const bool bounded = on ? took > 1900 && took < 2300 : took < 500;
++        printf("%s  a GPU that needs 2.5 s: back after %.0f ms\n", bounded ? "ok   " : "WRONG", took);
++        gWrong += !bounded;
++        gGpuMs = 1;
++        [one waitUntilCompleted];
++        turn(0);
++        CFRelease(a), CFRelease(b);
++    }
++    printf("read_wait_test %s: %s\n", on ? "on" : "off", gWrong ? "WRONG" : "all right");
++    return gWrong != 0;
++}

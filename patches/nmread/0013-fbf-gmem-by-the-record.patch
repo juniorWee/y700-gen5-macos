@@ -1,0 +1,1294 @@
+Baldur: boot word nm-fbf-gmem=4, tile memory by the record: the framebuffer-fetch passes that were slow in system memory the last times (nmgmem 0016)
+
+patches/nmgmem/0016 on this series, the rule of round 144 (28 December), the same code. What that round does not show: it ran on upstream's
+cce6c4e, 51 patches newer than this series' 9a11129. The drain of a reading draw, the load, the store and the tile loop are the same text in both. The
+barriers are not: DO NOT USE THE WORD WITHOUT 0014.
+
+- fbf_record.rs keeps up to 256 signatures (target size, and per draw the fragment shader and the count of an indirect one) with the last two times
+  in system memory and in tile memory; the shorter of two counts. A new signature stays in system memory; with two times above the limit it
+  goes to tile memory; with two times there that are no shorter it comes back. One pass in 256 of a signature above the limit runs in the other
+  memory, because a time measured at another GPU clock (342 to 1200 MHz) says little. The limit is 1500 us, or nm-fbf-gmem-us=N (100 to 100000).
+- Only passes of more than two million pixels have a record. Smaller ones stay in system memory. WindowServer only: in every other process
+  the word does nothing.
+- The times: each such pass gets one timestamp before and one behind it in every submit, also without nm-prof=1, and nothing waits for them
+  (only a report of nm-prof=1 waits, as before). A submit writes into a part of its own of a 16 KiB buffer, and a later commit reads the part once the fence has retired.
+- Reports (nm-prof=1 nm-prof-pass=1): the line of a pass ends with `cover=2.43 rec=2931/1290`, the times that count in system and in tile memory in
+  microseconds (`-` = none yet), and ` retry` for a pass in the other memory out of turn. With this word there are no timestamps per draw or tile.
+- In the BeginPass record: bit 3 of inline_args[2] = out of turn, bits 8..31 = the number of the signature.
+
+What the day rounds have to watch, and what the code does about it (0014: the next patch):
+- A signature about the limit. It needs two times in a row above 1500 us to leave. In tile memory its time in system memory stands still until the
+  look back, so it does not swing with the noise: it comes back when tiles are no faster, or when a look back finds system memory under the limit,
+  that is at most once in 256 passes. Only a signature as slow in both can move every second pass, and then a move costs nothing. So there
+  is no least stay. Tested in 0014.
+- A cold clock. The counter is the always-on 19.2 MHz one and the GPU's clock cannot be read cheaply, so a sample is not discounted. Two slow
+  samples at a low clock can send a light signature to tile memory: 0.4 to 0.7 ms a pass lost until the look back, at most 256 passes of it. The
+  other way, two tile times must reach the system-memory time (2.7 ms and more against 1.3 for the heavy passes), or a look back must be short.
+- The same signature for different work (the same target, draws and shaders over another area). The cover is not part of it, nor is the pixel
+  format. If one of the last two times was short, the signature stays where it was, so a mixed one tends to stay in system memory, as today. In
+  round 144 the heavy passes covered the target 4.4 to 12.8 times, the light ones at most 3.8. The cover in steps would make more signatures and
+  an untested rule; a lab round first, if the day's log shows many moves.
+- The look back costs about 1.5 ms in one picture of 256 (tiles 1.3, system memory 2.7 to 2.9). It can fall on any
+  picture. 0014 spreads those of two displays, as a rule.
+- 256 signatures. The 257th takes the place of the one that was used longest ago, which then starts from nothing. 0014 counts them.
+- A monitor beside the panel: the size is in the signature, so each has its own records; two of the same size share them, the work is the same. Two
+  targets a picture need two timestamp pairs of the 32 a submit has; a pass that finds none is drawn as chosen and gets no time.
+- A GPU recovery: a submit's part is cleared before it is used, so a pass that was thrown away has no end and gives no time; a submit of an
+  older address space is dropped unread. The records themselves start again: 0014.
+- Sleep: the records stay. The work costs the same afterwards, and starting again would mean learning from the first passes at a cold clock.
+  A sample held up by the sleep moves nothing by itself.
+- The full barrier. A timestamp is a wait for idle and a CP_REG_TO_MEM; the writer takes that for a write to every cache, so the next barrier is
+  as a rule a full one. It is in every submit with a recorded pass, and in no other. Round 144's gain has it in it.
+- The way back without a build: nm-fbf-gmem=0 or no word. Then there is no signature, no record, no timestamp and no barrier of the other
+  kind. Checked against nmday: the 878 streams of 0011's header are the same words.
+
+No word, 0, 1, 2 or 3: the plan and the stream are the ones before. Tests: fbf_record::tests, fbf_gmem_by_record, prof_pass_draw_tests,
+a8xx_perf_rules_test passdraws-on / passdraws-off. nmgmem 0016 was reviewed by GPT-6.3 Astra, which found the thrown-away submits, the order of the
+times and the address left armed.
+
+--- a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
++++ b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+@@ -213,7 +213,8 @@ typedef struct NmPm4PassProfileEntry {
+     uint32_t ts_end_slot;
+     uint32_t barriers_before;
+     uint32_t fs_stats;    /* bits0..5=max_full_regs, 6..11=max_half_regs, 12=spill, 13=w64, 14=late_z, 15=kill, 16=prefetch, 17..24=max_instrlen, 25=fb_fetch */
+-    uint32_t cover;       /* Baldur nm-fbf-gmem=2, 3: how often the draws cover the target, in hundredths (the planner's); else 0 */
++    uint32_t cover;       /* Baldur nm-fbf-gmem=2, 3, 4: how often the draws cover the target, in hundredths (the planner's); else 0 */
++    uint32_t record;      /* Baldur nm-fbf-gmem=4: bits 8..31 = the number of the pass's record (the planner's), bit 3 = out of turn; else 0 */
+ } NmPm4PassProfileEntry;
+ 
+ /* Baldur: what happens inside a render pass of more than NM_PM4_PROF_PASS_PIXELS pixels, for an armed batch and only with
+@@ -237,6 +238,8 @@ typedef struct NmPm4PassProfileDraw {
+ } NmPm4PassProfileDraw;
+ 
+ void nm_pm4_a740_profile_arm(uint64_t ts_bo_va, uint32_t max_slots);
++/* Baldur nm-fbf-gmem=4: the same, but only the passes with a record get their two timestamps and an entry; nothing else is timed. */
++void nm_pm4_a740_profile_arm_recorded(uint64_t ts_bo_va, uint32_t max_slots);
+ /* After the emit, before or after profile_take; empties the list. Returns how many records were copied. */
+ uint32_t nm_pm4_a740_profile_take_draws(NmPm4PassProfileDraw *out_draws, uint32_t max_draws);
+ uint32_t nm_pm4_a740_profile_take(NmPm4PassProfileEntry *out_entries, uint32_t max_entries,
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -38,6 +38,7 @@ namespace nm::pm4 {
+ // hook below is a no-op and the stream is unchanged. Thread-local like the rest of emit.
+ struct PassProfileState {
+     bool armed = false;
++    bool recorded_only = false;  // Baldur: nm-fbf-gmem=4, see prof_wants
+     uint64_t ts_bo_va = 0ULL;
+     uint32_t max_slots = 0u;
+     uint32_t next_slot = 0u;
+@@ -51,6 +52,16 @@ struct PassProfileState {
+ 
+ thread_local PassProfileState t_prof;
+ 
++// Baldur nm-fbf-gmem=4: the planner's FbfChoice::bits of a BEGIN_PASS (0: the pass has no record), and whether the pass gets its
++// timestamps: every one for a report, only those with a record in the submits between two reports.
++inline uint32_t prof_record_bits(const NmCommandRecord &begin_pass) {
++    return static_cast<uint32_t>(begin_pass.inline_args[2]) & 0xFFFFFF08u;
++}
++inline bool prof_wants(const NmCommandRecord &begin_pass) {
++    return t_prof.armed && (!t_prof.recorded_only || prof_record_bits(begin_pass) != 0u);
++}
++inline bool prof_report() { return t_prof.armed && !t_prof.recorded_only; }
++
+ inline NmEmitStatus emit_prof_ts(IbWriter &writer, uint32_t &slot_out) {
+     slot_out = UINT32_MAX;
+     if (!t_prof.armed || t_prof.ts_bo_va == 0ULL || t_prof.next_slot >= t_prof.max_slots) {
+@@ -82,16 +93,17 @@ inline NmEmitStatus emit_prof_ts(IbWriter &writer, uint32_t &slot_out) {
+ 
+ // Baldur: with the profiler armed AND NATIVE_METAL_PROFILE_PASS_DRAWS=1 (boot word nm-prof-pass=1; diagnostics, default off,
+ // RAM boots only) the draws of a large system-memory pass and the tiles of a large tile-memory pass get timestamps of their own
+-// (NmPm4PassProfileDraw). Off: no extra packet, the armed stream is the one before.
++// (NmPm4PassProfileDraw). Off: no extra packet, the armed stream is the one before. Also off with nm-fbf-gmem=4: these timestamps make
++// a pass longer, and the time of a reported pass goes into its record beside those of the submits without a report.
+ static bool prof_pass_draws_enabled() {
+     static const bool sOn = []() {
+-        const char *e = std::getenv("NATIVE_METAL_PROFILE_PASS_DRAWS");
+-        return e && e[0] == '1' && e[1] == '\0';
++        const char *e = std::getenv("NATIVE_METAL_PROFILE_PASS_DRAWS"), *r = std::getenv("NM_A840_FBF_GMEM");
++        return e && e[0] == '1' && e[1] == '\0' && !(r && r[0] == '4');
+     }();
+     return sOn;
+ }
+ inline bool prof_pass_draws(const NmRenderPassBeginPayload &rp) {
+-    return t_prof.armed && prof_pass_draws_enabled() && t_prof.entries.size() < 512u &&
++    return prof_report() && prof_pass_draws_enabled() && t_prof.entries.size() < 512u &&
+            static_cast<uint64_t>(rp.render_width) * rp.render_height > NM_PM4_PROF_PASS_PIXELS;
+ }
+ constexpr uint32_t kProfTsDwords = 6u;     // what emit_prof_ts asks for
+@@ -1071,6 +1083,10 @@ void append_rd_section(std::vector<uint8_t> &out, uint32_t type, const void *dat
+ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t batch_len,
+                                             uint64_t expected_as_generation, const IbLimits &limits,
+                                             int verify_checksum, SegmentedBatch &out) {
++    // First of all: a batch that is refused must not leave its timestamps' address for the next one of this thread.
++    struct ProfDisarmGuard {
++        ~ProfDisarmGuard() { t_prof.armed = false; }
++    } prof_disarm_guard;
+     NmEmitStatus st = nm_command_batch_validate_opts(batch_bytes, batch_len, expected_as_generation,
+                                                      verify_checksum);
+     if (st != NM_EMIT_OK) {
+@@ -2519,10 +2535,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+         return (v && v[0]) ? atoi(v) : -1;
+     }();
+ 
+-    struct ProfDisarmGuard {
+-        ~ProfDisarmGuard() { t_prof.armed = false; }
+-    } prof_disarm_guard;
+-    if (t_prof.armed) {
++    if (prof_report()) {
+         st = emit_prof_ts(writer, t_prof.batch_start_slot);
+         if (st != NM_EMIT_OK) return st;
+     }
+@@ -4981,7 +4994,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                             }
+ 
+                             uint32_t prof_gmem_start = UINT32_MAX;
+-                            if (t_prof.armed) {
++                            if (prof_wants(cmd)) {
+                                 st = emit_prof_ts(writer, prof_gmem_start);
+                                 if (st != NM_EMIT_OK) return st;
+                             }
+@@ -5162,6 +5175,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                                 pe.barriers_before = t_prof.cur_barriers;
+                                 pe.fs_stats = gmem_pstate.prof_fs_stats;
+                                 pe.cover = static_cast<uint32_t>(cmd.inline_args[2] >> 32);
++                                pe.record = prof_record_bits(cmd);
+                                 t_prof.cur_barriers = 0u;
+                                 t_prof.entries.push_back(pe);
+                             }
+@@ -5408,7 +5422,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                                                            sys_fb_raster_order, sep_stencil_ptr,
+                                                            sys_clear_render_area);
+                     if (st != NM_EMIT_OK) return st;
+-                    if (t_prof.armed && t_prof.entries.size() < 512u) {
++                    if (prof_wants(cmd) && t_prof.entries.size() < 512u) {
+                         uint32_t prof_sys_start = UINT32_MAX;
+                         st = emit_prof_ts(writer, prof_sys_start);
+                         if (st != NM_EMIT_OK) return st;
+@@ -5424,6 +5438,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                         if (sys_has_any_barrier) pe.flags |= (1u << 11);
+                         if (raster_order_feedback) pe.flags |= (1u << 12);
+                         pe.cover = static_cast<uint32_t>(cmd.inline_args[2] >> 32);
++                        pe.record = prof_record_bits(cmd);
+                         pe.c0_fmt = rp.color_count > 0u ? rp.colors[0].pixel_format : 0u;
+                         pe.ds_fmt = rp.has_depth_stencil ? rp.depth_stencil.pixel_format : 0u;
+                         pe.ts_start_slot = prof_sys_start;
+@@ -6032,7 +6047,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+                     break;
+                 }
+                 uint32_t prof_cs_start = UINT32_MAX;
+-                if (t_prof.armed && t_prof.entries.size() < 512u) {
++                if (prof_report() && t_prof.entries.size() < 512u) {
+                     st = emit_prof_ts(writer, prof_cs_start);
+                     if (st != NM_EMIT_OK) return st;
+                 }
+@@ -8179,7 +8194,7 @@ static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t b
+ 
+     st = ensure_sysmem_ccu_mode();
+     if (st != NM_EMIT_OK) return st;
+-    if (t_prof.armed) {
++    if (prof_report()) {
+         st = emit_prof_ts(writer, t_prof.batch_end_slot);
+         if (st != NM_EMIT_OK) return st;
+     }
+@@ -8756,6 +8771,7 @@ uint64_t nm_pm4_a740_get_msaa_gmem_emitted(void) {
+ 
+ void nm_pm4_a740_profile_arm(uint64_t ts_bo_va, uint32_t max_slots) {
+     nm::pm4::t_prof.armed = (ts_bo_va != 0ULL && max_slots >= 4u);
++    nm::pm4::t_prof.recorded_only = false;
+     nm::pm4::t_prof.ts_bo_va = ts_bo_va;
+     nm::pm4::t_prof.max_slots = max_slots;
+     nm::pm4::t_prof.next_slot = 0u;
+@@ -8767,6 +8783,11 @@ void nm_pm4_a740_profile_arm(uint64_t ts_bo_va, uint32_t max_slots) {
+     nm::pm4::t_prof.draws.clear();
+ }
+ 
++void nm_pm4_a740_profile_arm_recorded(uint64_t ts_bo_va, uint32_t max_slots) {
++    nm_pm4_a740_profile_arm(ts_bo_va, max_slots);
++    nm::pm4::t_prof.recorded_only = true;
++}
++
+ uint32_t nm_pm4_a740_profile_take_draws(NmPm4PassProfileDraw *out_draws, uint32_t max_draws) {
+     auto &draws = nm::pm4::t_prof.draws;
+     const uint32_t n = out_draws ? std::min<uint32_t>(static_cast<uint32_t>(draws.size()), max_draws) : 0u;
+--- a/cpp/pm4-a8xx/include/pm4_a8xx/a8xx_instance.h
++++ b/cpp/pm4-a8xx/include/pm4_a8xx/a8xx_instance.h
+@@ -26,6 +26,7 @@
+ #define nm_pm4_a740_get_msaa_gmem_emitted    nm_pm4_a8xx_get_msaa_gmem_emitted
+ #define nm_pm4_a740_reset_pass_emit_stats    nm_pm4_a8xx_reset_pass_emit_stats
+ #define nm_pm4_a740_profile_arm              nm_pm4_a8xx_profile_arm
++#define nm_pm4_a740_profile_arm_recorded     nm_pm4_a8xx_profile_arm_recorded
+ #define nm_pm4_a740_profile_take             nm_pm4_a8xx_profile_take
+ #define nm_pm4_a740_profile_take_draws       nm_pm4_a8xx_profile_take_draws
+ #define nm_pm4_a740_result_free              nm_pm4_a8xx_result_free
+--- a/cpp/pm4-a8xx/include/pm4_a8xx/pm4_a8xx_cabi.h
++++ b/cpp/pm4-a8xx/include/pm4_a8xx/pm4_a8xx_cabi.h
+@@ -115,6 +115,7 @@ typedef struct NmPm4A840SysmemFirstStats {
+ void nm_pm4_a8xx_get_a840_sysmem_first(NmPm4A840SysmemFirstStats *out_stats);
+ void nm_pm4_a8xx_reset_pass_emit_stats(void);
+ void nm_pm4_a8xx_profile_arm(uint64_t ts_bo_va, uint32_t max_slots);
++void nm_pm4_a8xx_profile_arm_recorded(uint64_t ts_bo_va, uint32_t max_slots);
+ uint32_t nm_pm4_a8xx_profile_take(NmPm4PassProfileEntry *out_entries, uint32_t max_entries,
+                                   uint32_t *out_total_slots, uint32_t *out_batch_start_slot,
+                                   uint32_t *out_batch_end_slot);
+--- a/cpp/pm4-a8xx/tests/a8xx_perf_rules_test.cpp
++++ b/cpp/pm4-a8xx/tests/a8xx_perf_rules_test.cpp
+@@ -2735,7 +2735,8 @@ void test_compositor_vsc(bool on) {
+ // iceland FBF (0038): a 256 x 256 pass into a linear BGRA8 target: BEGIN_PASS, BIND plain, [viewport + scissor],
+ // DRAW, BIND B, DRAW, DRAW, BIND plain, DRAW, END_PASS. B reads colour attachment 0 (framebuffer fetch: fs_flags
+ // bits 8-15 = the colour mask) when `fetch`, else B is the plain pipeline again.
+-std::vector<uint8_t> make_fbf_batch(uint32_t render_mode, bool fetch, bool scissor, uint32_t w = 256u, uint32_t h = 256u, uint32_t cover = 243u) {
++std::vector<uint8_t> make_fbf_batch(uint32_t render_mode, bool fetch, bool scissor, uint32_t w = 256u, uint32_t h = 256u, uint32_t cover = 243u,
++                                    uint32_t record = 0u) {
+     Pipe plain = blend_pipe();
+     Pipe reader = blend_pipe();
+     if (fetch) reader.pl.fs_flags |= (1u << 8);
+@@ -2807,7 +2808,8 @@ std::vector<uint8_t> make_fbf_batch(uint32_t render_mode, bool fetch, bool sciss
+         c.payload_bytes = sizeof(rp);
+         c.inline_args[0] = 1;
+         c.inline_args[1] = 1;
+-        c.inline_args[2] = static_cast<uint64_t>(cover) << 32;   // the planner's cover (nm-fbf-gmem=2, 3): for the profiler, nothing in the stream
++        // The planner's cover (nm-fbf-gmem=2, 3, 4) and record (4): for the profiler, nothing in the stream.
++        c.inline_args[2] = static_cast<uint64_t>(cover) << 32 | record;
+         cmds.push_back(c);
+         rels.push_back(NmRelocEntry{0, 0, 0, kColorVa, 2, 0});
+     }
+@@ -3313,7 +3315,7 @@ void test_profiler(bool prof_on) {
+ // armed stream has none of them. "rest" is the sum of the stream with every timestamp taken out: it must be the same in the
+ // passdraws-on and the passdraws-off run (the switch is read once per process, so the caller compares the two outputs).
+ void test_pass_draws(bool on) {
+-    static_assert(sizeof(NmPm4PassProfileDraw) == 64u && sizeof(NmPm4PassProfileEntry) == 44u);  // the mirrors in lib.rs
++    static_assert(sizeof(NmPm4PassProfileDraw) == 64u && sizeof(NmPm4PassProfileEntry) == 48u);  // the mirrors in lib.rs
+     constexpr uint32_t kA840 = 0x44050a31u;
+     constexpr uint64_t kTsVa = 0x0000000112000000ULL;
+     struct {
+@@ -3327,7 +3329,7 @@ void test_pass_draws(bool on) {
+         {"A840 sysmem few slots", NM_RENDER_MODE_SYSMEM, 3040, 1904, 14, true, true},
+     };
+     for (const auto &k : cases) {
+-        const std::vector<uint8_t> batch = make_fbf_batch(k.mode, true, true, k.w, k.h);
++        const std::vector<uint8_t> batch = make_fbf_batch(k.mode, true, true, k.w, k.h, 243u, 0x1208u);
+         std::vector<uint32_t> words;
+         nm_pm4_a8xx_profile_arm(kTsVa, k.max_slots);
+         const NmEmitStatus st = emit(kA840, true, batch, &words);
+@@ -3338,7 +3340,7 @@ void test_pass_draws(bool on) {
+         uint32_t slots = 0u, b0 = 0u, b1 = 0u;
+         const uint32_t ne = nm_pm4_a8xx_profile_take(e, 16, &slots, &b0, &b1);
+         CHECK(ne == 1u && e[0].kind == (k.sysmem ? 2u : 1u), "%s: %u entries, kind %u", k.name, ne, e[0].kind);
+-        CHECK(e[0].cover == 243u, "%s: cover %u", k.name, e[0].cover);
++        CHECK(e[0].cover == 243u && e[0].record == 0x1208u, "%s: cover %u, record %x", k.name, e[0].cover, e[0].record);
+         CHECK(b0 == 0u && b1 == slots - 1u && e[0].ts_end_slot == slots - 2u, "%s: slots batch %u..%u pass ..%u of %u", k.name,
+               b0, b1, e[0].ts_end_slot, slots);
+         std::vector<uint32_t> stamps;   // slot numbers in the order of the stream
+@@ -3424,9 +3426,37 @@ void test_pass_draws(bool on) {
+     for (const Op &op : decode_pkt7(words)) CHECK(op.opcode != CP_REG_TO_MEM, "a timestamp in a stream that is not armed");
+     for (uint32_t mode : {NM_RENDER_MODE_SYSMEM, NM_RENDER_MODE_GMEM}) {
+         std::vector<uint32_t> with, without;
+-        CHECK(emit(kA840, true, make_fbf_batch(mode, true, true, 3040, 1904), &with) == NM_EMIT_OK, "emit with a cover");
++        CHECK(emit(kA840, true, make_fbf_batch(mode, true, true, 3040, 1904, 243u, 0x1208u), &with) == NM_EMIT_OK, "emit with a cover");
+         CHECK(emit(kA840, true, make_fbf_batch(mode, true, true, 3040, 1904, 0u), &without) == NM_EMIT_OK, "emit without a cover");
+-        CHECK(!with.empty() && with == without, "mode %u: the planner's cover changes the stream", mode);
++        CHECK(!with.empty() && with == without, "mode %u: the planner's cover or record changes the stream", mode);
++        // Baldur nm-fbf-gmem=4, a submit without a report: two timestamps around a pass with a record, else the stream that is not armed.
++        for (uint32_t record : {0x1200u, 0u}) {
++            std::vector<uint32_t> armed;
++            nm_pm4_a8xx_profile_arm_recorded(kTsVa, 64);
++            CHECK(emit(kA840, true, make_fbf_batch(mode, true, true, 3040, 1904, 243u, record), &armed) == NM_EMIT_OK, "emit for a record");
++            NmPm4PassProfileDraw d[4]{};
++            NmPm4PassProfileEntry e[4]{};
++            uint32_t slots = 0u;
++            const uint32_t nd = nm_pm4_a8xx_profile_take_draws(d, 4), ne = nm_pm4_a8xx_profile_take(e, 4, &slots, nullptr, nullptr);
++            const uint32_t want = record != 0u ? 1u : 0u;
++            CHECK(nd == 0u && ne == want && slots == 2u * want, "mode %u record %x: %u draws, %u entries, %u slots", mode, record, nd, ne, slots);
++            CHECK(want == 0u || (e[0].kind == (mode == NM_RENDER_MODE_GMEM ? 1u : 2u) && e[0].record == record && e[0].ts_start_slot == 0u &&
++                                 e[0].ts_end_slot == 1u && e[0].draws == 4u),
++                  "mode %u: kind %u record %x slots %u..%u draws %u", mode, e[0].kind, e[0].record, e[0].ts_start_slot, e[0].ts_end_slot, e[0].draws);
++            std::vector<uint32_t> rest;
++            for (size_t i = 0; i < armed.size();) {
++                if (i + 4u < armed.size() && (armed[i] >> 28) == 7u && ((armed[i] >> 16) & 0x7Fu) == CP_WAIT_FOR_IDLE &&
++                    (armed[i + 1u] >> 28) == 7u && ((armed[i + 1u] >> 16) & 0x7Fu) == CP_REG_TO_MEM) i += 5u;
++                else rest.push_back(armed[i++]);
++            }
++            // The writer takes CP_REG_TO_MEM for a write to every cache, so the pass is followed by one barrier more (here at the end of
++            // the submit: four cache events and two waits). Nothing before it differs.
++            const size_t barrier = rest.size() - std::min(rest.size(), without.size());
++            CHECK(rest.size() >= without.size() && std::equal(without.begin(), without.end(), rest.begin()) && barrier == 10u * want &&
++                      armed.size() == rest.size() + 10u * want,
++                  "mode %u record %x: more than two timestamps and a barrier differ (%zu, %zu, %zu dwords)", mode, record, armed.size(),
++                  rest.size(), without.size());
++        }
+     }
+     uint64_t sum = 1469598103934665603ULL;
+     for (uint32_t w : words) sum = (sum ^ w) * 1099511628211ULL;
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -3112,6 +3112,23 @@ static bool nm_v2_nmx_switch_on(const char *env, const char *offWord) {
+ // (phase-1 cost-model demote on; whole-word scan because the switch is default-off). Both env
+ // forms keep working unchanged (exec_env or a shell), translated here at dylib load before any
+ // pass is emitted; nmv2-vsc below logs the resulting states.
++// Baldur: the digits behind `name=` of the boot line; false when the word is missing, is no number or does not fit.
++static bool nm_v2_boot_word_digits(const char *name, char *out, size_t size) {
++    char args[2048];
++    size_t len = sizeof(args) - 1;
++    if (sysctlbyname("kern.bootargs", args, &len, nullptr, 0) != 0) return false;
++    args[(len < sizeof(args)) ? len : (sizeof(args) - 1)] = '\0';
++    for (const char *w = strstr(args, name); w; w = strstr(w + 1, name)) {
++        if (w != args && w[-1] != ' ') continue;
++        w += strlen(name);
++        const size_t n = strspn(w, "0123456789");
++        if (n == 0 || n >= size || (w[n] != '\0' && w[n] != ' ')) return false;
++        memcpy(out, w, n);
++        out[n] = '\0';
++        return true;
++    }
++    return false;
++}
+ static bool nm_v2_boot_word_present(const char *word) {
+     char args[2048];
+     size_t len = sizeof(args) - 1;
+@@ -3180,12 +3197,19 @@ static bool nm_v2_boot_word_present(const char *word) {
+         setenv("NM_A840_FBF_GMEM", "2", 0);
+     if (getenv("NM_A840_FBF_GMEM") == nullptr && nm_v2_boot_word_present("nm-fbf-gmem=3"))
+         setenv("NM_A840_FBF_GMEM", "3", 0);
++    // Baldur: 4 = by the times measured before (rust/metal-plan fbf_record.rs). WindowServer only: the other processes stay as without
++    // the word, and get no timestamps. nm-fbf-gmem-us=N: the limit in microseconds, 1500 without it.
++    if (getenv("NM_A840_FBF_GMEM") == nullptr && nm_v2_is_window_server_proc() && nm_v2_boot_word_present("nm-fbf-gmem=4")) {
++        setenv("NM_A840_FBF_GMEM", "4", 0);
++        char us[8];
++        if (nm_v2_boot_word_digits("nm-fbf-gmem-us=", us, sizeof(us))) setenv("NM_A840_FBF_GMEM_US", us, 0);
++    }
+ }
+ static bool nm_v2_fbf_gmem_on(void) {
+     static const bool on = []() {
+         const char *e = getenv("NM_A840_FBF_GMEM");
+         const char *f = getenv("NATIVE_METAL_FORCE_SYSMEM");
+-        return e != nullptr && e[0] >= '1' && e[0] <= '3' && !(f != nullptr && f[0] == '1');
++        return e != nullptr && e[0] >= '1' && e[0] <= '4' && !(f != nullptr && f[0] == '1');
+     }();
+     return on;
+ }
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -38,19 +38,21 @@ fn disable_cs_tex_membarrier_from(value: Option<&str>) -> bool {
+ /// Baldur: 1 sends every such pass to GMEM, 2 or 3 (`nm-fbf-gmem=2`, `=3`) only one whose draws together cover the target that many
+ /// times. GMEM first loads the whole target, 0.7 ms for the panel's, which only a pass that draws much wins back (rounds 116 to 119:
+ /// 11 to 13 targets 2.97 -> 1.34 ms, below 2.6 targets slower). A draw covers its scissor, clipped to the target; without one, all.
++/// 4 (`nm-fbf-gmem=4`) goes by the times measured before: `fbf_record`.
+ fn fbf_gmem_mode_from(on: Option<&str>, force_sysmem: Option<&str>) -> u32 {
+     match on {
+         _ if matches!(force_sysmem, Some("1")) => 0,
+         Some("1") => 1,
+         Some("2") => 2,
+         Some("3") => 3,
++        Some("4") => 4,
+         _ => 0,
+     }
+ }
+ 
+-/// Whether an eligible pass goes to GMEM: `drawn` is the sum of its draws' areas, `target` the target's, in pixels.
++/// Whether an eligible pass goes to GMEM with 1, 2 or 3: `drawn` is the sum of its draws' areas, `target` the target's, in pixels.
+ fn fbf_gmem_wanted(mode: u32, drawn: u64, target: u64) -> bool {
+-    mode == 1 || (mode >= 2 && drawn >= target.saturating_mul(u64::from(mode)))
++    mode == 1 || (matches!(mode, 2 | 3) && drawn >= target.saturating_mul(u64::from(mode)))
+ }
+ 
+ fn scissor_area(s: &ScissorRect, width: u32, height: u32) -> u64 {
+@@ -139,6 +141,7 @@ use native_metal_schema::{
+     VisibilityResultType,
+ };
+ 
++use crate::fbf_record::{fbf_record_choose, fbf_signature_add, FBF_RECORD_PIXELS};
+ use crate::layout::{
+     bytes_per_pixel, compute_linear_mip_layout_with_pitch0,
+     decide_render_mode_for_pass_mrt_checked_for_chip,
+@@ -3540,12 +3543,16 @@ impl CommandPlan {
+             );
+         }
+         // Draws per pass after fusion (an indirect draw counts its maximum draw count), for the
+-        // single-draw Load+Store SYSMEM routing below. And the sum of their areas, for nm-fbf-gmem=2 and 3 (an indirect draw once).
++        // single-draw Load+Store SYSMEM routing below. And the sum of their areas, for nm-fbf-gmem=2 and 3 (an indirect draw once),
++        // and the signature of the pass, for nm-fbf-gmem=4: the target's size and the fragment shader of each draw.
+         let pass_draw_counts = &mut scratch.pass_draw_counts;
+         let pass_drawn_areas = &mut scratch.pass_drawn_areas;
++        let pass_signatures = &mut scratch.pass_signatures;
++        let signed = fbf_gmem_mode() == 4;
+         {
+             let mut scan_pid: u32 = 0;
+             let (mut width, mut height, mut draw_area) = (0u32, 0u32, 0u64);
++            let (mut signature, mut shader) = (0u64, 0u64);
+             for op in &self.ops {
+                 let draws = match op {
+                     PlannedOp::BeginPass { pass_id, desc, .. } => {
+@@ -3555,6 +3562,19 @@ impl CommandPlan {
+                             (rp.render_width, rp.render_height)
+                         });
+                         draw_area = u64::from(width) * u64::from(height);
++                        signature = fbf_signature_add(u64::from(width) << 32 | u64::from(height), 0);
++                        shader = 0;
++                        continue;
++                    }
++                    PlannedOp::BindRenderPipeline { pipeline } => {
++                        if !signed {
++                            continue;
++                        }
++                        let pso = &self.arenas.render_pipelines[*pipeline as usize].pso;
++                        shader = fbf_signature_add(
++                            fbf_signature_add(pso.fs_shader.id, u64::from(pso.fs_shader.generation)),
++                            pso.fs_offset,
++                        );
+                         continue;
+                     }
+                     PlannedOp::SetViewportScissor { scissor, viewport_index, .. } => {
+@@ -3590,6 +3610,14 @@ impl CommandPlan {
+                         pass_drawn_areas.resize(idx + 1, 0);
+                     }
+                     pass_drawn_areas[idx] = pass_drawn_areas[idx].saturating_add(draw_area);
++                    if !signed {
++                        continue;
++                    }
++                    signature = fbf_signature_add(fbf_signature_add(signature, shader), u64::from(draws));
++                    if idx >= pass_signatures.len() {
++                        pass_signatures.resize(idx + 1, 0);
++                    }
++                    pass_signatures[idx] = signature;
+                 }
+             }
+         }
+@@ -3652,7 +3680,7 @@ impl CommandPlan {
+                     let mut vis_buf_va = 0u64;
+                     let mut vis_buf_size = 0u64;
+                     let mut vis_flag_bit = 0u64;
+-                    let mut fbf_cover_bits = 0u64;
++                    let mut fbf_bits = 0u64;
+                     let mut vis_reloc: Option<(u32, u64, u32)> = None;
+                     if let Some(rp) = desc.map(|i| &arenas.pass_descs[i as usize]) {
+                         let mut pl = NmRenderPassBeginPayload {
+@@ -4511,11 +4539,18 @@ impl CommandPlan {
+                         let fbf_mode = fbf_gmem_mode();
+                         let drawn = pass_drawn_areas.get(pass_id as usize).copied().unwrap_or(0);
+                         let target = u64::from(rp.render_width) * u64::from(rp.render_height);
+-                        let fbf_gmem_override = fbf_gmem_eligible && fbf_gmem_wanted(fbf_mode, drawn, target);
+-                        // nm-fbf-gmem=2, 3: the ratio that decided, in hundredths, for the pass profiler's line (`cover=`);
+-                        // at least 1, since 0 there means a pass that was not weighed.
++                        let by_record = (fbf_gmem_eligible && fbf_mode == 4 && target > FBF_RECORD_PIXELS)
++                            .then(|| fbf_record_choose(pass_signatures.get(pass_id as usize).copied().unwrap_or(0)));
++                        let fbf_gmem_override =
++                            fbf_gmem_eligible && by_record.map_or_else(|| fbf_gmem_wanted(fbf_mode, drawn, target), |c| c.gmem);
++                        // nm-fbf-gmem=2, 3 (and 4, where it decides nothing): the ratio in hundredths, for the pass profiler's line
++                        // (`cover=`); at least 1, since 0 there means a pass that was not weighed.
+                         if fbf_gmem_eligible && fbf_mode >= 2 {
+-                            fbf_cover_bits = (drawn.saturating_mul(100) / target.max(1)).clamp(1, u64::from(u32::MAX)) << 32;
++                            fbf_bits = (drawn.saturating_mul(100) / target.max(1)).clamp(1, u64::from(u32::MAX)) << 32;
++                        }
++                        if let Some(choice) = by_record {
++                            fbf_bits |= choice.bits();
++                            telemetry.fbf_recorded_pass_count += 1;
+                         }
+                         if rp.render_mode == RenderMode::Gmem || fbf_gmem_override {
+                             let has_feedback =
+@@ -4958,7 +4993,7 @@ impl CommandPlan {
+                         begin_pass_flags::RASTER_ORDER_FEEDBACK
+                     } else {
+                         0
+-                    } | vis_flag_bit | fbf_cover_bits;
++                    } | vis_flag_bit | fbf_bits;
+                     commands.push(NmCommandRecord {
+                         opcode: CommandOpcode::BeginPass as u16,
+                         flags: if unsplittable {
+@@ -4971,7 +5006,8 @@ impl CommandPlan {
+                         resource_count: 0,
+                         payload_offset: pay_off,
+                         payload_bytes: pay_len,
+-                        // inline_args[2]: bit 0 = raster-ordered feedback, bit 1 = visibility accumulate, bits 32..63 = fbf_cover_bits.
++                        // inline_args[2]: bit 0 = raster-ordered feedback, bit 1 = visibility accumulate; fbf_bits: bits 3 and 8..31 =
++                        // FbfChoice::bits, bits 32..63 = the cover.
+                         // inline_args[3..4]: visibilityResultBuffer GPU VA and size (0 when unused).
+                         inline_args: [
+                             u64::from(pass_id),
+@@ -7768,6 +7804,7 @@ pub struct PrepareScratch {
+     pass_flags: Vec<u8>,
+     pass_draw_counts: Vec<u32>,
+     pass_drawn_areas: Vec<u64>,
++    pass_signatures: Vec<u64>,
+     pass_ds_read_only: Vec<bool>,
+     pass_depth_read_only: Vec<bool>,
+     pass_stencil_read_only: Vec<bool>,
+@@ -7804,6 +7841,8 @@ impl PrepareScratch {
+         self.pass_draw_counts.resize(need_passes, 0);
+         self.pass_drawn_areas.clear();
+         self.pass_drawn_areas.resize(need_passes, 0);
++        self.pass_signatures.clear();
++        self.pass_signatures.resize(need_passes, 0);
+         self.pass_ds_read_only.clear();
+         self.pass_ds_read_only.resize(need_passes, false);
+         self.pass_depth_read_only.clear();
+@@ -7971,6 +8010,8 @@ pub struct BatchTelemetryStats {
+     pub sysmem_pass_count: u64,
+     pub ubwc_pass_count: u64,
+     pub depth_pass_count: u64,
++    /// Baldur (nm-fbf-gmem=4): passes whose time is wanted for their record.
++    pub fbf_recorded_pass_count: u64,
+     pub cache_clean_calls: u64,
+     pub cache_clean_bytes: u64,
+     pub cache_invalidate_calls: u64,
+@@ -10869,8 +10910,8 @@ mod occlusion_query_tests {
+         // nm-fbf-gmem: default off, on only with NM_A840_FBF_GMEM=1, 2 or 3, never over an explicit force-sysmem.
+         assert_eq!(fbf_gmem_mode_from(None, None), 0);
+         assert_eq!(fbf_gmem_mode_from(Some("0"), None), 0);
+-        assert_eq!(fbf_gmem_mode_from(Some("4"), None), 0);
+-        for (word, mode) in [("1", 1), ("2", 2), ("3", 3)] {
++        assert_eq!(fbf_gmem_mode_from(Some("5"), None), 0);
++        for (word, mode) in [("1", 1), ("2", 2), ("3", 3), ("4", 4)] {
+             assert_eq!(fbf_gmem_mode_from(Some(word), None), mode);
+             assert_eq!(fbf_gmem_mode_from(Some(word), Some("0")), mode);
+             assert_eq!(fbf_gmem_mode_from(Some(word), Some("1")), 0);
+@@ -10878,7 +10919,7 @@ mod occlusion_query_tests {
+         // 1 always, 2 from twice the target on, 3 from three times on, 0 never.
+         let panel = 3040 * 1904;
+         for (drawn, two) in [(0, false), (panel, false), (2 * panel - 1, false), (2 * panel, true), (u64::MAX, true)] {
+-            assert!(!fbf_gmem_wanted(0, drawn, panel) && fbf_gmem_wanted(1, drawn, panel));
++            assert!(!fbf_gmem_wanted(0, drawn, panel) && fbf_gmem_wanted(1, drawn, panel) && !fbf_gmem_wanted(4, drawn, panel));
+             assert_eq!(fbf_gmem_wanted(2, drawn, panel), two, "{drawn}");
+             assert_eq!(fbf_gmem_wanted(3, drawn.saturating_add(panel), panel), two, "{drawn}");
+         }
+--- /dev/null
++++ b/rust/metal-plan/src/fbf_record.rs
+@@ -0,0 +1,220 @@
++//! Baldur (boot word nm-fbf-gmem=4): tile memory for the framebuffer-fetch passes that were slow in system memory the last times.
++//!
++//! What a large pass costs cannot be told when it is encoded: of two full-target blends without a scissor one takes 720 us and one 30
++//! (rounds 131 and 132). But WindowServer draws the same passes again and again, so each gets a signature (target size, draws, their
++//! fragment shaders in order) and its two times are kept: in system memory and in tile memory. The emitter puts a timestamp before
++//! and behind each such pass, the FFI crate reads them when the fence has passed and calls `fbf_record_measured`.
++//!
++//! - Seen for the first time: system memory. Over the limit there: tile memory. No shorter there: back to system memory.
++//! - It takes two times to move a pass, and of the last two in each memory the shorter one counts: one pass that was preempted (2.6 ms
++//!   instead of 0.85, once in some hundred) must not send its signature elsewhere.
++//! - A time measured at another clock of the GPU (342 to 1200 MHz) says little. So a pass over the limit runs once in the other memory
++//!   every `RETRY` times.
++
++use std::sync::{Mutex, OnceLock};
++
++/// Only passes with more pixels than this have a record (the emitter's NM_PM4_PROF_PASS_PIXELS); smaller ones stay in system memory.
++pub(crate) const FBF_RECORD_PIXELS: u64 = 2_000_000;
++const LIMIT_US: u32 = 1500;
++const RETRY: u32 = 256;
++const RECORDS: usize = 256;
++
++#[derive(Debug, Default, Clone, Copy)]
++struct Record {
++    signature: u64,
++    number: u32,
++    /// The last two times in microseconds, the last one first; 0 = none yet. [0] in system memory, [1] in tile memory.
++    us: [[u32; 2]; 2],
++    /// Passes since the last one that ran in the other memory out of turn.
++    since_retry: u32,
++    used: u64,
++}
++
++impl Record {
++    fn time(&self, gmem: bool) -> u32 {
++        let [last, before] = self.us[usize::from(gmem)];
++        if before == 0 { last } else { last.min(before) }
++    }
++}
++
++/// Where a pass goes. `number` (24 bits, never 0) names its record.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) struct FbfChoice {
++    pub gmem: bool,
++    pub retry: bool,
++    pub number: u32,
++}
++
++impl FbfChoice {
++    /// Its place in BeginPass `inline_args[2]`: bit 3 = out of turn, bits 8..31 = the number.
++    pub fn bits(self) -> u64 {
++        u64::from(self.number) << 8 | u64::from(self.retry) << 3
++    }
++}
++
++#[derive(Debug, Default)]
++struct Records {
++    records: Vec<Record>,
++    uses: u64,
++    last_number: u32,
++}
++
++impl Records {
++    fn choose(&mut self, signature: u64, limit_us: u32) -> FbfChoice {
++        self.uses += 1;
++        let i = self.records.iter().position(|r| r.signature == signature).unwrap_or_else(|| {
++            self.last_number = self.last_number % 0xFF_FFFF + 1;
++            let new = Record { signature, number: self.last_number, ..Record::default() };
++            if self.records.len() < RECORDS {
++                self.records.push(new);
++                return self.records.len() - 1;
++            }
++            let oldest = (0..RECORDS).min_by_key(|&i| self.records[i].used).unwrap_or(0);
++            self.records[oldest] = new;
++            oldest
++        });
++        let r = &mut self.records[i];
++        r.used = self.uses;
++        let (sysmem, gmem) = (r.time(false), r.time(true));
++        // With one time only, `time` is that one: it does not move the pass yet, either way.
++        let slow = sysmem > limit_us && r.us[0][1] != 0;
++        let tiles = slow && (gmem < sysmem || r.us[1][1] == 0);
++        r.since_retry = if slow && gmem != 0 { r.since_retry + 1 } else { 0 };
++        let retry = r.since_retry >= RETRY;
++        if retry {
++            r.since_retry = 0;
++        }
++        FbfChoice { gmem: tiles != retry, retry, number: r.number }
++    }
++
++    fn find(&mut self, number: u32) -> Option<&mut Record> {
++        self.records.iter_mut().find(|r| r.number == number)
++    }
++
++    fn measured(&mut self, number: u32, gmem: bool, us: u32) {
++        if let (Some(r), 1..) = (self.find(number), us) {
++            let times = &mut r.us[usize::from(gmem)];
++            *times = [us, times[0]];
++        }
++    }
++}
++
++static RECORDS_OF_PROCESS: Mutex<Records> = Mutex::new(Records { records: Vec::new(), uses: 0, last_number: 0 });
++
++fn limit_us() -> u32 {
++    static LIMIT: OnceLock<u32> = OnceLock::new();
++    *LIMIT.get_or_init(|| limit_us_from(std::env::var("NM_A840_FBF_GMEM_US").ok().as_deref()))
++}
++
++/// `NM_A840_FBF_GMEM_US` (boot word nm-fbf-gmem-us=N): the limit in microseconds, 100 to 100000; anything else is the built-in one.
++fn limit_us_from(v: Option<&str>) -> u32 {
++    v.and_then(|v| v.parse().ok()).filter(|v| (100..=100_000).contains(v)).unwrap_or(LIMIT_US)
++}
++
++pub(crate) fn fbf_record_choose(signature: u64) -> FbfChoice {
++    match RECORDS_OF_PROCESS.lock() {
++        Ok(mut r) => r.choose(signature, limit_us()),
++        Err(_) => FbfChoice { gmem: false, retry: false, number: 0 },
++    }
++}
++
++/// A pass with this record number took `us` microseconds, in tile memory or not (as the emitter drew it, whatever was chosen).
++pub fn fbf_record_measured(number: u32, gmem: bool, us: u32) {
++    if let Ok(mut r) = RECORDS_OF_PROCESS.lock() {
++        r.measured(number, gmem, us);
++    }
++}
++
++/// The times that count at present, in microseconds: in system memory, in tile memory; 0 = none yet.
++pub fn fbf_record_times(number: u32) -> (u32, u32) {
++    let Ok(mut r) = RECORDS_OF_PROCESS.lock() else { return (0, 0) };
++    r.find(number).map_or((0, 0), |r| (r.time(false), r.time(true)))
++}
++
++/// One step of a signature (FNV-1a over 64-bit words, with the high half folded in).
++pub(crate) fn fbf_signature_add(signature: u64, value: u64) -> u64 {
++    let x = (signature ^ value).wrapping_mul(0x0000_0100_0000_01B3);
++    x ^ (x >> 32)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Runs `n` passes of one signature that take `sysmem` or `gmem` microseconds; how many went to tile memory, how many out of turn.
++    fn run(r: &mut Records, signature: u64, n: u32, sysmem: u32, gmem: u32) -> (u32, u32) {
++        let (mut tiles, mut retries) = (0, 0);
++        for _ in 0..n {
++            let c = r.choose(signature, 1500);
++            r.measured(c.number, c.gmem, if c.gmem { gmem } else { sysmem });
++            tiles += u32::from(c.gmem);
++            retries += u32::from(c.retry);
++        }
++        (tiles, retries)
++    }
++
++    #[test]
++    fn a_pass_goes_where_it_was_faster() {
++        let r = &mut Records::default();
++        // The two heavy passes of rounds 116 to 119: two times in system memory, then tiles.
++        assert_eq!(run(r, 1, 2, 2900, 1300), (0, 0));
++        assert_eq!(run(r, 1, 50, 2900, 1300), (50, 0));
++        // The backdrop pass and the passes of many small draws never go.
++        assert_eq!(run(r, 2, 2000, 780, 940), (0, 0));
++        assert_eq!(run(r, 3, 2000, 1500, 100), (0, 0));
++        // Slow in both: two passes in tiles, then back, and one more try every 256.
++        assert_eq!(run(r, 4, 2 + 2 + 100, 2000, 2000), (2, 0));
++        assert_eq!(run(r, 4, 10 * RETRY, 2000, 2000), (10, 10));
++        // A heavy one looks back at system memory as often, and stays.
++        assert_eq!(run(r, 1, 10 * RETRY, 2900, 1300), (10 * RETRY - 10, 10));
++    }
++
++    #[test]
++    fn one_long_pass_moves_nothing_and_an_old_time_is_measured_again() {
++        let r = &mut Records::default();
++        for us in [780, 2600, 780, 2600, 780] {
++            assert_eq!(run(r, 1, 1, us, 940), (0, 0));
++        }
++        assert_eq!(run(r, 2, 2, 2900, 1300), (0, 0));
++        for us in [2950, 1300, 2950, 1300] {
++            assert_eq!(run(r, 2, 1, 2900, us), (1, 0));
++        }
++        // Measured at 342 MHz a light pass is over the limit too. At a higher clock the first look back brings it home.
++        assert_eq!(run(r, 3, 12, 1600, 1550), (10, 0));
++        let (tiles, retries) = run(r, 3, 4 * RETRY, 780, 940);
++        assert!(tiles < RETRY && retries == 1, "{tiles} {retries}");
++    }
++
++    #[test]
++    fn times_still_under_way_and_records_that_are_gone() {
++        let r = &mut Records::default();
++        // Three pictures under way: the choice waits for the times and does not flap.
++        let first: Vec<_> = (0..3).map(|_| r.choose(7, 1500)).collect();
++        assert!(first.iter().all(|c| !c.gmem && c.number == first[0].number && c.number != 0));
++        assert_eq!(first[0].bits(), u64::from(first[0].number) << 8);
++        r.measured(first[0].number, false, 2900);
++        assert!(!r.choose(7, 1500).gmem);
++        r.measured(first[1].number, false, 0); // nothing measured
++        assert!(!r.choose(7, 1500).gmem);
++        r.measured(first[1].number, false, 2900);
++        assert!(r.choose(7, 1500).gmem);
++        // The table holds 256 records and drops the one not used for longest; a late time for it is ignored.
++        for s in 1000..1000 + RECORDS as u64 {
++            r.choose(s, 1500);
++        }
++        assert_eq!(r.records.len(), RECORDS);
++        r.measured(first[2].number, false, 2900);
++        let again = r.choose(7, 1500);
++        assert!(!again.gmem && again.number != first[0].number);
++        // Pass numbers have 24 bits and never are 0.
++        r.last_number = 0xFF_FFFF;
++        assert_eq!(r.choose(8, 1500).number, 1);
++    }
++
++    #[test]
++    fn the_limit() {
++        for (word, us) in [(None, 1500), (Some("1200"), 1200), (Some("99"), 1500), (Some("100001"), 1500), (Some("x"), 1500), (Some(""), 1500)] {
++            assert_eq!(limit_us_from(word), us, "{word:?}");
++        }
++    }
++}
+--- a/rust/metal-plan/src/lib.rs
++++ b/rust/metal-plan/src/lib.rs
+@@ -17,12 +17,14 @@
+ //! 9. WindowServer cross-process lifecycle & `GopFramebuffer` 3048x2032@120Hz scanout (`layout`)
+ 
+ pub mod batch_builder;
++mod fbf_record;
+ pub mod layout;
+ pub mod render_pass;
+ pub mod resource;
+ pub mod sync;
+ 
+ pub use batch_builder::*;
++pub use fbf_record::{fbf_record_measured, fbf_record_times};
+ pub use layout::*;
+ pub use render_pass::*;
+ pub use resource::*;
+@@ -1979,6 +1981,157 @@ mod tests {
+         assert_eq!(run(2, 0x4305_0a01, true, &two_whole), (false, 0));
+     }
+ 
++    /// Baldur (nm-fbf-gmem=4): a large framebuffer-fetch pass goes by the times of the passes with its signature; the record's number
++    /// travels in the BeginPass record.
++    #[test]
++    fn fbf_gmem_by_record() {
++        use crate::batch_builder::FBF_GMEM_TEST;
++        use native_metal_schema::{
++            BlendFactor, BlendOp, CommandOpcode, CullMode, LoadAction, PrimitiveType, RenderMode, StoreAction,
++        };
++
++        let mut reg = ResourceRegistry::new(1, MemoryLimits::default());
++        let mut cache = CacheOwnershipTracker::default();
++        let mut add = |id, kind, layout, format, width: u32, height: u32| {
++            let stride_bytes = width * 4;
++            let descriptor = NmResourceDescriptor {
++                token: NmResourceToken { id, generation: 1, kind: kind as u16, flags: 0 },
++                gpu_addr: NmGpuAddress {
++                    va: ADRENO740_VA_START + 0x5000_0000 + (id - 850) * 0x100_0000,
++                    address_space_generation: 1,
++                    size_bytes: u64::from(stride_bytes) * u64::from(height),
++                    align_bytes: 4096,
++                    flags: 0,
++                },
++                visibility: NmVisibilityContract {
++                    coherency_mode: CoherencyMode::OwnedCoherent as u32,
++                    cpu_access_mask: 0,
++                    gpu_access_mask: 3,
++                    capability_flags: visibility_flags::GMEM_APPROVED_BY_BACKEND,
++                },
++                layout: layout as u16,
++                pixel_format: format,
++                width,
++                height,
++                stride_bytes,
++            };
++            reg.register_resource(descriptor, None, None).unwrap()
++        };
++        let bgra = PixelFormat::Bgra8Unorm as u16;
++        let panel = add(850, ResourceKind::Texture2D, ImageLayout::Linear, bgra, 2048, 1024);
++        let small = add(851, ResourceKind::Texture2D, ImageLayout::Linear, bgra, 1024, 768);
++        let shaders = add(852, ResourceKind::Buffer, ImageLayout::Linear, 0, 4096, 1);
++        let pso = RenderPipelineState {
++            vs_shader: shaders,
++            vs_offset: 0,
++            vs_constlen_vec4s: 4,
++            vs_instrlen: 2,
++            vs_full_regs: 4,
++            vs_half_regs: 0,
++            vs_branchstack: 0,
++            vs_flags: 0,
++            fs_shader: shaders,
++            fs_offset: 0,
++            fs_constlen_vec4s: 4,
++            fs_instrlen: 2,
++            fs_full_regs: 4,
++            fs_half_regs: 0,
++            fs_branchstack: 0,
++            fs_flags: 1 << 8, // reads [[color(0)]]
++            vpc_stride: 8,
++            pos_loc: 0,
++            psize_loc: 255,
++            num_nonpos_var: 4,
++            vs_out_count: 2,
++            vfd_vertex_regid: 0,
++            vfd_instance_regid: 0xFC,
++            ps_ij_persp_pixel_regid: 0,
++            vs_out_reg: [0x0F00, 0, 0, 0],
++            vs_vpc_dst: [4, 0, 0, 0],
++            cull_mode: CullMode::None,
++            front_facing_cw: false,
++            sample_count: 1,
++            color_write_mask: 0xF,
++            blend_enable: false,
++            src_rgb_factor: BlendFactor::One,
++            dst_rgb_factor: BlendFactor::Zero,
++            rgb_blend_op: BlendOp::Add,
++            src_alpha_factor: BlendFactor::One,
++            dst_alpha_factor: BlendFactor::Zero,
++            alpha_blend_op: BlendOp::Add,
++            mrt0_format: bgra,
++            ps_output_regid: 0,
++            ps_sysval_regs: 0,
++        };
++        // A pass of one draw for each shader offset. Returns (went to GMEM, record number, out of turn, passes with a record).
++        let mut pass = |mode: u32, target: NmResourceToken, fs: &[u64]| {
++            FBF_GMEM_TEST.with(|c| c.set(Some(mode)));
++            let mut p = CommandPlan::new(861, BackendKind::XnuAdreno, 0, batch_flags::RELEASE_NO_SAMPLING | batch_flags::ALLOW_GMEM_BINNING);
++            p.set_chip_id(0x4405_0a31);
++            let (render_width, render_height) = if target == panel { (2048, 1024) } else { (1024, 768) };
++            p.begin_render_pass_with_desc(
++                RenderPassDescriptor {
++                    color_attachments: vec![RenderPassAttachment {
++                        texture: target,
++                        resolve_texture: None,
++                        load_action: LoadAction::Load,
++                        store_action: StoreAction::Store,
++                        clear_value: [0; 4],
++                    }],
++                    depth_stencil_attachment: None,
++                    render_width,
++                    render_height,
++                    sample_count: 1,
++                    render_mode: RenderMode::Sysmem,
++                    stencil_clear_value: 0,
++                    stencil_flags: 0,
++                },
++                true,
++            )
++            .unwrap();
++            for &fs_offset in fs {
++                p.bind_render_pipeline(RenderPipelineState { fs_offset, ..pso }).unwrap();
++                p.explicit_barrier_ex(true, true, true);
++                p.draw_primitives(PrimitiveType::TriangleList, 0, 3, 1, 0).unwrap();
++            }
++            p.end_render_pass().unwrap();
++            let batch = p.freeze_to_batch(&reg, &mut cache, 1).unwrap();
++            FBF_GMEM_TEST.with(|c| c.set(None));
++            let hdr = validate_command_batch(&batch.batch_bytes, 1).unwrap();
++            let records = &batch.batch_bytes[hdr.commands_offset as usize..];
++            let bits = (0..batch.command_count)
++                .map(|i| unsafe { core::ptr::read_unaligned(records.as_ptr().cast::<native_metal_schema::NmCommandRecord>().add(i)) })
++                .find(|c| c.opcode == CommandOpcode::BeginPass as u16)
++                .unwrap()
++                .inline_args[2];
++            assert_eq!(bits >> 32, if mode >= 2 { fs.len() as u64 * 100 } else { 0 });
++            (batch.telemetry.gmem_pass_count == 1, (bits as u32) >> 8, bits & 8 != 0, batch.telemetry.fbf_recorded_pass_count)
++        };
++        let heavy = [0, 256, 512];
++        let (gmem, number, retry, recorded) = pass(4, panel, &heavy);
++        assert!(!gmem && number != 0 && !retry && recorded == 1);
++        // Another order, another count and another target are other passes; a small target has no record at all.
++        let others = [pass(4, panel, &[256, 0, 512]).1, pass(4, panel, &heavy[..2]).1, pass(4, panel, &[0, 256, 512, 512]).1];
++        assert!(others.iter().all(|&n| n != 0 && n != number));
++        assert_eq!(pass(4, small, &heavy), (false, 0, false, 0));
++        fbf_record_measured(number, false, 2900);
++        assert!(!pass(4, panel, &heavy).0);
++        fbf_record_measured(number, false, 2950);
++        assert_eq!(pass(4, panel, &heavy), (true, number, false, 1));
++        assert!(!pass(4, panel, &[256, 0, 512]).0);
++        assert_eq!(fbf_record_times(number), (2900, 0));
++        // No shorter in tiles, twice: back.
++        fbf_record_measured(number, true, 2900);
++        assert!(pass(4, panel, &heavy).0);
++        fbf_record_measured(number, true, 2900);
++        assert_eq!(pass(4, panel, &heavy), (false, number, false, 1));
++        // The other modes keep no record.
++        assert_eq!(pass(1, panel, &heavy), (true, 0, false, 0));
++        assert_eq!(pass(3, panel, &heavy), (true, 0, false, 0));
++        assert_eq!(pass(3, panel, &heavy[..2]), (false, 0, false, 0));
++        assert_eq!(pass(0, panel, &heavy), (false, 0, false, 0));
++    }
++
+     #[test]
+     fn phase3_layer4_and_layer5_msaa4x_resolve_vp16_present_edr() {
+         use native_metal_schema::{LoadAction, PrimitiveType, RenderMode, StoreAction};
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -290,6 +290,7 @@ unsafe extern "C" {
+     ) -> i32;
+     // NM-P1 (rank 7, PR #71 ff59e20): pass profiler arm/take on the A8XX instance only.
+     fn nm_pm4_a8xx_profile_arm(ts_bo_va: u64, max_slots: u32);
++    fn nm_pm4_a8xx_profile_arm_recorded(ts_bo_va: u64, max_slots: u32);
+     fn nm_pm4_a8xx_profile_take(
+         out_entries: *mut NmPm4PassProfileEntry,
+         max_entries: u32,
+@@ -655,6 +656,25 @@ struct NmPm4PassProfileEntry {
+     barriers_before: u32,
+     fs_stats: u32,
+     cover: u32,
++    record: u32,
++}
++
++impl NmPm4PassProfileEntry {
++    /// Baldur (nm-fbf-gmem=4): the number of the pass's record; 0 = it has none.
++    fn record_number(&self) -> u32 {
++        self.record >> 8
++    }
++}
++
++/// ` rec=2931/1290`: the times that count for a pass with nm-fbf-gmem=4 (microseconds, in system memory / in tile memory, `-` = none
++/// yet), and ` retry` for a pass that ran in the other memory out of turn.
++#[cfg_attr(any(test, feature = "host-mock", not(target_os = "macos")), allow(dead_code))]
++fn prof_pass_record_words(e: &NmPm4PassProfileEntry, times: (u32, u32)) -> String {
++    if e.record_number() == 0 {
++        return String::new();
++    }
++    let us = |v: u32| if v == 0 { String::from("-") } else { v.to_string() };
++    format!(" rec={}/{}{}", us(times.0), us(times.1), if e.record & 8 != 0 { " retry" } else { "" })
+ }
+ 
+ /// Baldur (nm-prof-pass=1): mirror of `NmPm4PassProfileDraw` (pm4_a740_cabi.h): one draw, or one tile, of a large pass.
+@@ -773,6 +793,130 @@ fn prof_pass_draws_on() -> bool {
+     *ON.get_or_init(|| matches!(std::env::var("NATIVE_METAL_PROFILE_PASS_DRAWS").as_deref(), Ok("1")))
+ }
+ 
++/// Baldur (nm-fbf-gmem=4): the timestamps of the passes with a record in the submits without a report. Nothing waits for them: each
++/// submit writes into a part of the BO of its own, and a later commit reads the part when the fence has retired.
++#[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++#[derive(Default)]
++struct FbfStamps {
++    /// `(as_generation, token, gpu_va, cpu_ptr)`, `TIMESTAMP_SLOTS` slots.
++    bo: Option<(u64, NmResourceToken, u64, usize)>,
++    /// A part is free while nobody else holds its `Arc`; a commit that fails lets go of it by itself.
++    parts: Vec<Arc<()>>,
++    submits: std::collections::VecDeque<FbfStampedSubmit>,
++}
++
++#[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++struct FbfStampPart {
++    /// Its first slot.
++    slot: usize,
++    va: u64,
++    _held: Arc<()>,
++}
++
++#[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++struct FbfStampedSubmit {
++    as_gen: u64,
++    fence: u64,
++    part: FbfStampPart,
++    /// `(record number, in tile memory, first slot, last slot)`
++    passes: Vec<(u32, bool, u32, u32)>,
++}
++
++#[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++const TIMESTAMP_SLOTS: usize = 2048;
++/// Slots of a part: 32 passes, 32 submits under way.
++#[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++const FBF_PART_SLOTS: usize = 64;
++
++#[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++impl DeviceInner {
++    /// A zeroed BO for `TIMESTAMP_SLOTS` timestamps: token, address for the GPU, address for the CPU.
++    fn allocate_timestamp_bo(&mut self) -> Option<(NmResourceToken, u64, usize)> {
++        let size_bytes = (TIMESTAMP_SLOTS * 8) as u64;
++        let desc = self
++            .backend
++            .allocate_or_import(&ResourceAllocRequest {
++                kind: ResourceKind::Buffer as u16,
++                size_bytes,
++                align_bytes: 4096,
++                layout: ImageLayout::Linear as u16,
++                pixel_format: 0,
++                width: size_bytes as u32,
++                height: 1,
++                stride_bytes: size_bytes as u32,
++                visibility: NmVisibilityContract {
++                    coherency_mode: CoherencyMode::OwnedCoherent as u32,
++                    cpu_access_mask: 3,
++                    gpu_access_mask: 3,
++                    capability_flags: 0,
++                },
++                external_handle: None,
++            })
++            .ok()?;
++        let (ptr, len) = self.backend.bo_cpu_ptr(desc.token)?;
++        if ptr.is_null() || len < size_bytes as usize {
++            return None;
++        }
++        unsafe { core::ptr::write_bytes(ptr, 0, size_bytes as usize) };
++        let _ = self.backend.make_gpu_visible(desc.token);
++        Some((desc.token, desc.gpu_addr.va, ptr as usize))
++    }
++
++    /// A free part of the timestamp BO for this submit; None when all are under way (the passes then go without a new time).
++    fn take_fbf_stamp_part(&mut self, as_gen: u64) -> Option<FbfStampPart> {
++        if self.fbf_stamps.bo.is_none_or(|(bo_gen, ..)| bo_gen != as_gen) {
++            // A device reset drops the address space, and the submits under way with it.
++            if let Some((_, old, _, _)) = self.fbf_stamps.bo.take() {
++                let _ = self.backend.free_bo(old);
++            }
++            self.fbf_stamps.submits.clear();
++            let (token, va, ptr) = self.allocate_timestamp_bo()?;
++            self.fbf_stamps.bo = Some((as_gen, token, va, ptr));
++            self.fbf_stamps.parts = (0..TIMESTAMP_SLOTS / FBF_PART_SLOTS).map(|_| Arc::new(())).collect();
++        }
++        let (_, token, va, ptr) = self.fbf_stamps.bo?;
++        let (i, part) = self.fbf_stamps.parts.iter().enumerate().find(|(_, p)| Arc::strong_count(p) == 1)?;
++        let (slot, held) = (i * FBF_PART_SLOTS, Arc::clone(part));
++        // The GPU is done with it. A submit that a recovery throws away must not leave the times of the one before.
++        unsafe { core::ptr::write_bytes((ptr as *mut u64).add(slot), 0, FBF_PART_SLOTS) };
++        self.backend.make_gpu_visible_range(token, (slot * 8) as u64, (FBF_PART_SLOTS * 8) as u64).ok()?;
++        Some(FbfStampPart { slot, va: va + (slot * 8) as u64, _held: held })
++    }
++
++    /// Gives the times of the submits that have retired to their records.
++    fn read_fbf_stamps(&mut self) {
++        let Some((as_gen, token, _, ptr)) = self.fbf_stamps.bo else { return };
++        if as_gen != self.backend.address_space_generation() {
++            return;
++        }
++        let mut visible = false;
++        while let Some(s) = self.fbf_stamps.submits.pop_front_if(|s| s.as_gen != as_gen || s.fence <= self.last_completed_fence) {
++            if s.as_gen != as_gen {
++                continue;
++            }
++            if !visible {
++                let _ = self.backend.make_cpu_visible(token);
++                visible = true;
++            }
++            for (number, gmem, start, end) in s.passes {
++                let at = |slot: u32| unsafe {
++                    core::ptr::read_volatile((ptr as *const u64).add(s.part.slot + slot as usize))
++                };
++                metal_plan::fbf_record_measured(number, gmem, timestamp_us(at(start), at(end)));
++            }
++        }
++    }
++}
++
++/// Between two values of the always-on counter (19.2 MHz), whole microseconds; 0 when one was never written.
++#[cfg_attr(any(test, feature = "host-mock", not(target_os = "macos")), allow(dead_code))]
++fn timestamp_us(start: u64, end: u64) -> u32 {
++    if start == 0 {
++        return 0;
++    }
++    u32::try_from(end.saturating_sub(start) * 10 / 192).unwrap_or(u32::MAX)
++}
++
+ struct DeviceInner {
+     backend: XnuAdrenoBackend<ActiveTransport>,
+     registry: ResourceRegistry,
+@@ -831,6 +975,8 @@ struct DeviceInner {
+     /// NM-P1 (rank 7): lazily allocated 16 KiB BO for NATIVE_METAL_PROFILE_PASSES=1 hardware
+     /// CP timestamps: `(as_generation, token, gpu_va, cpu_ptr)`. Gen8 only, opt-in.
+     profile_ts_bo: Option<(u64, NmResourceToken, u64, usize)>,
++    #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++    fbf_stamps: FbfStamps,
+     /// Lazily allocated persistent 8 MiB zeroed BO for Adreno 740/750 Hardware VSC Binning:
+     /// `(as_generation, token, gpu_va, size_bytes)`.
+     vsc_bo: Option<(u64, NmResourceToken, u64, u32)>,
+@@ -1464,6 +1610,8 @@ fn device_create_with_backend(backend: XnuAdrenoBackend<ActiveTransport>) -> *mu
+             managed_roots_phase3: metal_plan::FxHashSet::default(),
+             lrz_scratch_bo: None,
+             profile_ts_bo: None,
++            #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++            fbf_stamps: FbfStamps::default(),
+             lrz_last_used: None,
+             lrz_commit_pins: 0,
+             pending_lrz_bo_frees: Vec::new(),
+@@ -9004,6 +9152,8 @@ fn batch_commit_impl(
+         // cache ownership (deferring wire `Vec<u8>` serialization copies to unlocked Phase 2!),
+         // drain freed-BO LRZ invalidations, and lazily allocate the LRZ & VSC BOs.
+         let oq_scratch = taken_plan.oq_scratch();
++        #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++        let mut fbf_part: Option<FbfStampPart> = None;
+         let (as_gen, prepared, wire_buf, lrz_scratch_va, lrz_scratch_bytes, lrz_reset_tracker, lrz_invals, vsc_bo_va, vsc_bo_bytes, border_table_va, border_table_bytes, prof_ts_va, prof_ts_cpu, prof_ts_tok) = {
+             let Ok(mut g) = d.inner.lock() else {
+                 d.checkin_plan(taken_plan);
+@@ -9014,6 +9164,8 @@ fn batch_commit_impl(
+             d.drain_pending_destroys(&mut g);
+             d.drain_pending_cpu_writes(&mut g);
+             g.last_error.clear();
++            #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++            g.read_fbf_stamps();
+             // Empty-batch submit elision (upstream b4b92e9 Phase-1 fast path, adapted):
+             // a batch with zero ops and zero leases (`CommandPlan::is_empty` also requires
+             // no open pass; PresentDrawable/SignalEvent record ops, so neither counts as
+@@ -9269,38 +9421,18 @@ fn batch_commit_impl(
+                         if let Some((_, old_tok, _, _)) = g.profile_ts_bo.take() {
+                             let _ = g.backend.free_bo(old_tok);
+                         }
+-                        const PROF_BO_BYTES: u64 = 16 * 1024;
+-                        let req = ResourceAllocRequest {
+-                            kind: ResourceKind::Buffer as u16,
+-                            size_bytes: PROF_BO_BYTES,
+-                            align_bytes: 4096,
+-                            layout: ImageLayout::Linear as u16,
+-                            pixel_format: 0,
+-                            width: PROF_BO_BYTES as u32,
+-                            height: 1,
+-                            stride_bytes: PROF_BO_BYTES as u32,
+-                            visibility: NmVisibilityContract {
+-                                coherency_mode: CoherencyMode::OwnedCoherent as u32,
+-                                cpu_access_mask: 3,
+-                                gpu_access_mask: 3,
+-                                capability_flags: 0,
+-                            },
+-                            external_handle: None,
+-                        };
+-                        if let Ok(desc) = g.backend.allocate_or_import(&req) {
+-                            if let Some((ptr, len)) = g.backend.bo_cpu_ptr(desc.token) {
+-                                if !ptr.is_null() && len >= PROF_BO_BYTES as usize {
+-                                    unsafe { core::ptr::write_bytes(ptr, 0, PROF_BO_BYTES as usize); }
+-                                    let _ = g.backend.make_gpu_visible(desc.token);
+-                                    prof_va = desc.gpu_addr.va;
+-                                    prof_cpu = ptr as usize;
+-                                    prof_tok = Some(desc.token);
+-                                    g.profile_ts_bo = Some((as_gen, desc.token, prof_va, prof_cpu));
+-                                }
+-                            }
++                        if let Some((tok, va, ptr)) = g.allocate_timestamp_bo() {
++                            prof_va = va;
++                            prof_cpu = ptr;
++                            prof_tok = Some(tok);
++                            g.profile_ts_bo = Some((as_gen, tok, va, ptr));
+                         }
+                     }
+                 }
++                // Baldur (nm-fbf-gmem=4): the passes with a record are timed in every submit; a report times all passes anyway.
++                if prof_va == 0 && prepared.telemetry.fbf_recorded_pass_count != 0 {
++                    fbf_part = g.take_fbf_stamp_part(as_gen);
++                }
+             }
+             if lrz_va != 0 {
+                 g.lrz_commit_pins = g.lrz_commit_pins.saturating_add(1);
+@@ -9504,6 +9636,8 @@ fn batch_commit_impl(
+             let oq_cfg = build_nm_pm4_oq_config(oq_scratch);
+             if prof_ts_va != 0 && route == Pm4Route::A8xx {
+                 unsafe { nm_pm4_a8xx_profile_arm(prof_ts_va, 2048); }
++            } else if let (Some(part), Pm4Route::A8xx) = (&fbf_part, route) {
++                unsafe { nm_pm4_a8xx_profile_arm_recorded(part.va, FBF_PART_SLOTS as u32); }
+             }
+             let rc = unsafe {
+                 if route == Pm4Route::A8xx {
+@@ -9604,6 +9738,18 @@ fn batch_commit_impl(
+             None
+         };
+         #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++        let fbf_stamped = fbf_part.filter(|_| borrowed_pm4.1 == Pm4Route::A8xx).map(|part| {
++            let mut entries = [NmPm4PassProfileEntry::default(); FBF_PART_SLOTS / 2];
++            let none = core::ptr::null_mut();
++            let n = unsafe { nm_pm4_a8xx_profile_take(entries.as_mut_ptr(), entries.len() as u32, none, none, none) } as usize;
++            let passes: Vec<_> = entries[..n.min(entries.len())]
++                .iter()
++                .filter(|e| e.record_number() != 0 && (e.ts_start_slot.max(e.ts_end_slot) as usize) < FBF_PART_SLOTS)
++                .map(|e| (e.record_number(), e.kind == 1, e.ts_start_slot, e.ts_end_slot))
++                .collect();
++            (part, passes)
++        });
++        #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
+         let seg_res = &borrowed_pm4.0;
+ 
+         // Phase 3 (locked): Cache maintenance, lease verification, kernel submit, and fence commit.
+@@ -10142,6 +10288,10 @@ fn batch_commit_impl(
+             lifecycle.commit_prepared(registry, prepared_submit, fence);
+         }
+         g.submitted_fences.insert(fence.value, fence);
++        #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
++        if let Some((part, passes)) = fbf_stamped {
++            g.fbf_stamps.submits.push_back(FbfStampedSubmit { as_gen, fence: fence.value, part, passes });
++        }
+         // STUT-N1: stamp this submit for its class bucket (submit ns on the
+         // `start_time` clock, drained at retire). No fence/ring/PM4 change.
+         if let Some(cls) = gpu_class {
+@@ -10191,8 +10341,10 @@ fn batch_commit_impl(
+         if let Some((entries, prof_draws, total_slots, b_start, b_end)) = prof_captured {
+             if let Some(ptok) = prof_ts_tok {
+                 drop(g);
+-                let _ = nm_v2_wait_fence(dev, fence.value, 5_000_000_000);
++                let waited = nm_v2_wait_fence(dev, fence.value, 5_000_000_000);
+                 if let Ok(mut g2) = d.inner.lock() {
++                    // The times of the submits before this one come first.
++                    g2.read_fbf_stamps();
+                     let _ = g2.backend.make_cpu_visible(ptok);
+                     if prof_ts_cpu != 0 {
+                         let ts = unsafe { core::slice::from_raw_parts(prof_ts_cpu as *const u64, 2048) };
+@@ -10254,12 +10406,19 @@ fn batch_commit_impl(
+                                     "  #{:02} {:8} {:4}x{:<4} mrt={} tiles={:<2} draws={:<4} c0=f{} ds=f{} bar={} fs={:08x} -> {:7.1} us{}",
+                                     idx, kind_s, e.width, e.height, e.mrt, e.tiles, e.draws,
+                                     e.c0_fmt, e.ds_fmt, e.barriers_before, e.fs_stats, us,
+-                                    if prof_pass_draws_on() && matches!(e.kind, 1 | 2) { prof_pass_flag_words(e) } else { String::new() }
++                                    if prof_pass_draws_on() && matches!(e.kind, 1 | 2) {
++                                        prof_pass_flag_words(e) + &prof_pass_record_words(e, metal_plan::fbf_record_times(e.record_number()))
++                                    } else {
++                                        String::new()
++                                    }
+                                 );
+                                 if us >= 500.0 {
+                                     prof_pass_draw_lines(idx, e, &prof_draws, &to_us, &mut report);
+                                 }
+                             }
++                            if waited == NM_V2_OK {
++                                metal_plan::fbf_record_measured(e.record_number(), e.kind == 1, us as u32);
++                            }
+                         }
+                         eprintln!("{}", report);
+                     }
+@@ -19154,6 +19313,11 @@ mod prof_pass_draw_tests {
+         assert_eq!(prof_pass_flag_words(&entry(1, 1 << 2 | 1 << 4 | 1 << 7 | 1 << 12, 2)), " c0=tiled ds=plain,store order");
+         assert_eq!(prof_pass_flag_words(&entry(1, 0, 2)), " c0=linear");
+         assert_eq!(prof_pass_flag_words(&NmPm4PassProfileEntry { cover: 243, ..entry(1, 0, 2) }), " c0=linear cover=2.43");
++        let recorded = |record| NmPm4PassProfileEntry { record, ..entry(1, 0, 2) };
++        assert_eq!(prof_pass_record_words(&recorded(0), (0, 0)), "");
++        assert_eq!(prof_pass_record_words(&recorded(7 << 8), (2931, 1290)), " rec=2931/1290");
++        assert_eq!(prof_pass_record_words(&recorded(7 << 8 | 8), (2931, 0)), " rec=2931/- retry");
++        assert_eq!((timestamp_us(192, 192 + 19_200_000), timestamp_us(5, 4), timestamp_us(1, u64::MAX / 10), timestamp_us(0, 9_999)), (1_000_000, 0, u32::MAX, 0));
+     }
+ 
+     #[test]
+@@ -19188,6 +19352,6 @@ mod prof_pass_draw_tests {
+     #[test]
+     fn mirror_has_the_size_of_the_c_struct() {
+         assert_eq!(core::mem::size_of::<NmPm4PassProfileDraw>(), 64);
+-        assert_eq!(core::mem::size_of::<NmPm4PassProfileEntry>(), 44);
++        assert_eq!(core::mem::size_of::<NmPm4PassProfileEntry>(), 48);
+     }
+ }

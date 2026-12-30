@@ -1,0 +1,49 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1331,6 +1331,19 @@
+     out[3] = nm_v2_map_tex_swizzle(ch.alpha, NM_A740_SWIZ_ALPHA);
+ }
+ 
++// Apple's private formats 540 (8 bit) and 543 (10 bit): both planes of a 4:2:0 surface in one texture. HDRProcessing reads HDR movies this way for
++// AVSampleBufferDisplayLayer. Red is Cr, green is Y, blue is Cb (measured on an Apple GPU); the hardware gives Y, Cb, Cr. Without them the
++// texture was nil and the movie black. From olivezane/UniXNU-caihong ef9ea1e.
++static inline bool nm_v2_is_rgb_420_2plane(uint64_t mtlFormat) { return mtlFormat == 540u || mtlFormat == 543u; }
++
++static inline void nm_v2_init_surface_swizzle(MTLTextureDescriptor *desc, uint8_t out[4]) {
++    nm_v2_init_swizzle_from_channels(desc.swizzle, out);
++    if (!nm_v2_is_rgb_420_2plane((uint64_t)desc.pixelFormat)) return;
++    for (int i = 0; i < 4; ++i)
++        out[i] = out[i] == NM_A740_SWIZ_RED ? NM_A740_SWIZ_BLUE : out[i] == NM_A740_SWIZ_GREEN ? NM_A740_SWIZ_RED
++               : out[i] == NM_A740_SWIZ_BLUE ? NM_A740_SWIZ_GREEN : out[i];
++}
++
+ static inline NSUInteger nm_v2_total_slices_for_desc(MTLTextureDescriptor *desc) {
+     if (!desc) return 1;
+     const NSUInteger arr = desc.arrayLength ? desc.arrayLength : 1;
+@@ -34035,7 +34048,7 @@
+     // single-plane R8/RG8 views (which AVFoundation/CoreAnimation also use on '420v' IOSurfaces).
+     const BOOL bindBiPlanarYCbCr =
+         (ycbcrFmt != NM_FMT_NONE) &&
+-        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid || (rawMtlFmt >= 500u && rawMtlFmt <= 505u));
++        (rawMtlFmt == (uint64_t)MTLPixelFormatInvalid || (rawMtlFmt >= 500u && rawMtlFmt <= 505u) || nm_v2_is_rgb_420_2plane(rawMtlFmt));
+ 
+     // Bracket IOSurface address queries with IOSurfaceLock/Unlock and compute tight per-plane
+     // upper bounds (stopping before any higher plane!) before creating views or shadow copies (#179.4, #510).
+@@ -34306,7 +34319,7 @@
+         tex->_bufferOffset = (NSUInteger)planeOffsetFromPage;
+         tex->_nmPixelFormat = fmt;
+         tex->_gpuReadOnly = ((root->_gpuAccessMask & 2u) == 0u);
+-        nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
++        nm_v2_init_surface_swizzle(desc, tex->_swizzle);
+         return tex;
+     }
+ 
+@@ -34483,7 +34496,7 @@
+     tex->_bufferOffset = activeBufOffset;
+     tex->_nmPixelFormat = fmt;
+     tex->_gpuReadOnly = activeGpuRo;
+-    nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
++    nm_v2_init_surface_swizzle(desc, tex->_swizzle);
+     return tex;
+ }
+ 

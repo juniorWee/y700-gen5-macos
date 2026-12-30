@@ -1,0 +1,15 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -13898,7 +13898,12 @@
+                                         _res.token_kind, _res.token_flags);
+     }
+ }
++// baldur: on YES Apple's OpenGL renderer leaves small power-of-two textures to a processor path of its own, and in macOS 27 that path is a bare
++// abort(): glGenerateMipmap ended the program. Apple's own driver always answers NO (its method does nothing else), so NO is what every caller
++// is used to; the renderer then takes generateMipmapsForTexture:. nm-gl-mipmaps=0 (or NATIVE_METAL_DISABLE_GL_MIPMAPS=1) brings the old answer back.
+ - (BOOL)canGenerateMipmapLevels {
++    static const bool fixed = nm_v2_nmx_switch_on("NATIVE_METAL_DISABLE_GL_MIPMAPS", "nm-gl-mipmaps=0");
++    if (fixed) return NO;
+     const NSUInteger mips = _desc ? (_desc.mipmapLevelCount ? _desc.mipmapLevelCount : 1) : 1;
+     return (mips > 1 && _layout == NM_LAYOUT_LINEAR && _hasMipLayout &&
+             !nm_v2_is_depth_stencil_format(_nmPixelFormat) &&

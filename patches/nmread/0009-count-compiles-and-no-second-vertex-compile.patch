@@ -1,0 +1,420 @@
+baldur: no second compile of a vertex shader, and a count of the compiles
+
+The port of NativeMetal's PRs 124 (4740f04) and 126 (7790b0f), as a414339491-source carries them in 8b59b4b
+(patches/nativemetal-v6/11-pr124-pr126-skip-noop-ir3-retries.patch), to the NativeMetal of the plug-in in use (e6fc480 + mzakamin-hub's series at 9a11129 + our 0001 to 0007).
+
+What they do: after the first compile that NativeMetal tries a shader again in up to 17 places (a smaller budget for hoisted loads: 160, 120, 96, 64;
+without hoisting; without global base offsets), and the PRs leave out a try whose input is the first one's, so whose result is known. 126 takes
+124's time limit back out. What is left of both is three questions: did hoist_uniform_if_const_loads() hoist anything, more than this budget
+allows, and did lower_global_to_ir3_base_offset() change anything.
+
+None of these passes is in our version (0 occurrences; ir3_pipeline.cpp has 1418 lines, 7b8620c's 13078), so there is nothing to ask: 5 of the
+patch's 7 hunks fail, and what the other 2 find only looks alike. This version compiles a second time in two places only:
+  - a compute or fragment shader that spills with double thread size: never on the A840 (supports_double_threadsize = False);
+  - a shader with half floats and relative registers, with longer delays: a correction, which both PRs keep without a condition.
+It has one compile whose result cannot be used all the same: Mesa's binning variant of every vertex shader (v->binning). Nothing in this
+NativeMetal reads it. mesa/0023-ir3-option-no-binning-variant.patch adds the option, this patch sets it. NM_AIR_VS_BINNING=1: as before.
+
+DO NOT CARRY THIS OVER to a series whose NativeMetal reads v->binning (0212 and later: patches/nm212*, nmp3*). There the binning variant is used.
+A series from 7b8620c on has the passes above: take a414339491's file as it is, it applies to 7b8620c without a change.
+
+The count: "nmv2-shaders at the end: compiled 12 shaders, 340 taken from the cache; 12 compiler runs, 0 shaders compiled again, 0 refused, 95 ms" in
+the unified log (subsystem org.unixnu.nativemetal) when a program ends, and "nmv2-shaders so far: ..." 10 s after its last compile.
+With NATIVE_METAL_LOG_CACHE=1 on stderr, too. "compiled again" is the number to look at for one shader compiled many times: the same key twice in
+one process.
+
+Test: cpp/air-to-nir/tests/test_compile_counts.cpp FILE.metallib...
+---
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir.hpp
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir.hpp
+@@ -4,6 +4,7 @@
+ #include "air_to_nir/air_module.hpp"
+ #include "air_to_nir/air_to_nir_cabi.h"
+ 
++#include <atomic>
+ #include <memory>
+ #include <string>
+ #include <unordered_map>
+@@ -186,6 +187,9 @@
+     return num_defs > (limit / num_blocks);
+ }
+ 
++// baldur: how often Mesa's backend has run in this process (nm_air_compile_counts, air_to_nir_cabi.h).
++extern std::atomic<uint64_t> g_backend_runs;
++
+ // Compiles a parsed AirModule entry function all the way through Mesa NIR -> A740 IR3.
+ // When NM_AIR_HAS_MESA is not defined, returns NM_AIR_ERR_BACKEND_UNAVAILABLE honestly.
+ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+@@ -610,6 +610,21 @@
+ 
+ void        nm_air_shader_free(NmAirCompiledShader *shader);
+ 
++/* baldur: what this process has compiled and what it was spared, for one line in the log
++ * ("compiled N shaders, M taken from the cache"). Only numbers; any thread, any time, also while the process ends. */
++typedef struct NmAirCompileCounts {
++    uint64_t compiled;     /* nm_air_compile() gave a shader */
++    uint64_t refused;      /* it gave none (error, or a linked function is missing yet) */
++    uint64_t again;        /* of the compiled ones: the same key was compiled before in this process */
++    uint64_t cached;       /* taken from a cache on disk instead: nm_air_count_cached() */
++    uint64_t backend_runs; /* runs of Mesa's backend for all of them: one a shader, more for a second try */
++    uint64_t nanoseconds;  /* time spent in nm_air_compile() */
++} NmAirCompileCounts;
++void        nm_air_count_cached(void);
++void        nm_air_count_compiled_key(const uint8_t key[32]);
++void        nm_air_compile_counts(NmAirCompileCounts *out);
++int         nm_air_compile_counts_text(char *out, size_t size); /* as snprintf */
++
+ /* Pure-C A740 VS -> VPC -> FS linkage helper matching Mesa ir3_link_shaders + tu_pipeline.cc. */
+ NmAirStatus nm_air_link_vs_fs(const NmAirReflection *vs,
+                               const NmAirReflection *fs,
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -8,6 +8,8 @@
+ #include "nm_words.hpp"
+ 
+ #include <algorithm>
++#include <atomic>
++#include <chrono>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -286,6 +288,13 @@
+     if (is_a840 && nm_air_a840_imm_preamble_enabled()) {
+         opts.imm_consts_via_preamble = true;
+     }
++    // baldur: after a vertex shader Mesa compiles a second one from it, for a binning pass (positions only), and hangs
++    // it on v->binning. Nothing in this NativeMetal reads v->binning: its binning pass draws with the shader itself.
++    // So every vertex shader was compiled twice, half of it for nothing. What NativeMetal's PRs 124 and 126 are about
++    // (no compile whose result cannot be used), for the one such compile this version has: the retries they skip
++    // are not in it. NM_AIR_VS_BINNING=1: as before, to compare. A NativeMetal that reads v->binning must not set this.
++    const char *vs_binning = std::getenv("NM_AIR_VS_BINNING");
++    opts.no_binning_variant = !(vs_binning && vs_binning[0] == '1');
+     ctx->ir3 = ir3_compiler_create(nullptr, &ctx->dev_id, &ctx->dev_info, &opts);
+     if (!ctx->ir3) {
+         std::free(ctx);
+@@ -1697,11 +1706,69 @@
+     std::memset(argbuf, 0, sizeof(*argbuf));
+ }
+ 
++namespace {
++// baldur: the counts of nm_air_compile_counts(). Plain numbers without a destructor: they are read while the process ends
++// and other threads may still compile.
++std::atomic<uint64_t> g_compiled{0}, g_refused{0}, g_again{0}, g_cached{0}, g_compile_ns{0};
++std::atomic<uint64_t> g_keys[4096];         // the first eight bytes of the keys compiled so far; 0: free
++
++struct CountedCompile {
++    const NmAirCompiledShader *out;
++    const std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
++    ~CountedCompile() {
++        (out->ir3_bytes ? g_compiled : g_refused).fetch_add(1u, std::memory_order_relaxed);
++        g_compile_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                   std::chrono::steady_clock::now() - since).count()), std::memory_order_relaxed);
++    }
++};
++} // namespace
++
++void nm_air_count_cached(void) { g_cached.fetch_add(1u, std::memory_order_relaxed); }
++
++void nm_air_count_compiled_key(const uint8_t key[32]) {
++    uint64_t k = 0u;
++    if (!key) return;
++    std::memcpy(&k, key, sizeof(k));
++    if (k == 0u) k = 1u;
++    constexpr size_t n = sizeof(g_keys) / sizeof(g_keys[0]);
++    for (size_t i = 0u; i < 64u; ++i) {     // a full neighbourhood: not counted, rather than looked for in the whole table
++        std::atomic<uint64_t> &slot = g_keys[(k + i) % n];
++        uint64_t was = 0u;
++        if (slot.compare_exchange_strong(was, k, std::memory_order_relaxed)) return;
++        if (was == k) {
++            g_again.fetch_add(1u, std::memory_order_relaxed);
++            return;
++        }
++    }
++}
++
++void nm_air_compile_counts(NmAirCompileCounts *out) {
++    if (!out) return;
++    out->compiled = g_compiled.load(std::memory_order_relaxed);
++    out->refused = g_refused.load(std::memory_order_relaxed);
++    out->again = g_again.load(std::memory_order_relaxed);
++    out->cached = g_cached.load(std::memory_order_relaxed);
++    out->backend_runs = nm::air::g_backend_runs.load(std::memory_order_relaxed);
++    out->nanoseconds = g_compile_ns.load(std::memory_order_relaxed);
++}
++
++int nm_air_compile_counts_text(char *out, size_t size) {
++    NmAirCompileCounts c{};
++    nm_air_compile_counts(&c);
++    return std::snprintf(out, size,
++                         "compiled %llu shaders, %llu taken from the cache; %llu compiler runs, %llu shaders compiled "
++                         "again, %llu refused, %llu ms",
++                         (unsigned long long)c.compiled, (unsigned long long)c.cached, (unsigned long long)c.backend_runs,
++                         (unsigned long long)c.again, (unsigned long long)c.refused,
++                         (unsigned long long)(c.nanoseconds / 1000000u));
++}
++
+ NmAirStatus nm_air_compile(NmAirCompiler *compiler,
+                            const NmAirCompileRequest *req,
+                            NmAirCompiledShader *out_shader) {
+     if (!compiler || !req || !out_shader) return NM_AIR_ERR_INVALID_ARGUMENT;
+     std::memset(out_shader, 0, sizeof(*out_shader));
++    const CountedCompile counted{out_shader};
+ 
+     if ((req->func_constant_count > 0 && !req->func_constants) ||
+         (req->linked_function_count > 0 && !req->linked_functions) ||
+--- a/cpp/air-to-nir/src/ir3_pipeline.cpp
++++ b/cpp/air-to-nir/src/ir3_pipeline.cpp
+@@ -8,6 +8,8 @@
+ #include <cstring>
+ 
+ namespace nm::air {
++
++std::atomic<uint64_t> g_backend_runs{0};    // baldur: nm_air_compile_counts()
+ 
+ #ifdef NM_AIR_HAS_MESA
+ namespace {
+@@ -730,6 +732,14 @@
+ 
+ // Detect Adreno cat1 relative GPR mov (`mov-relgpr`: `r<a0.x+k>` src or DST_REL dst) in
+ // encoded 64-bit IR3 machine code (exact bit layout from Mesa ir3-cat1.xml:125-400).
++// baldur: one place for every run of Mesa's backend, so that they can be counted. A vertex shader's binning variant is
++// a run of its own (nm_air_compiler_create, no_binning_variant).
++struct ir3_shader_variant *run_backend(struct ir3_shader *shader, const struct ir3_shader_key *key, bool disasm) {
++    struct ir3_shader_variant *v = ir3_shader_get_variant(shader, key, false, disasm, nullptr, nullptr);
++    g_backend_runs.fetch_add((v && v->binning) ? 2u : 1u, std::memory_order_relaxed);
++    return v;
++}
++
+ bool ir3_bin_uses_relgpr_a0(const uint32_t *bin, uint32_t sizedwords) {
+     if (!bin || sizedwords < 2u) return false;
+     const uint32_t n_insns = sizedwords / 2u;
+@@ -944,7 +954,7 @@
+     // UBO push and preamble const space at max_const_safe (ir3_max_const / ir3_const_state_get_free_space).
+     key.safe_constlen = opts.safe_constlen ? 1u : 0u;
+     struct ir3_shader_variant *v =
+-        ir3_shader_get_variant(shader, &key, false, opts.capture_disasm, nullptr, nullptr);
++        run_backend(shader, &key, opts.capture_disasm);
+     if (!v || !v->bin || v->info.size == 0 || v->info.sizedwords == 0) {
+         ir3_shader_destroy(shader);
+         if (spill_retry_nir) ralloc_free(spill_retry_nir);
+@@ -964,7 +974,7 @@
+             spill_retry_nir = nullptr;
+             if (s2) {
+                 struct ir3_shader_variant *v2 =
+-                    ir3_shader_get_variant(s2, &key, false, opts.capture_disasm, nullptr, nullptr);
++                    run_backend(s2, &key, opts.capture_disasm);
+                 if (v2 && v2->bin && v2->info.size > 0 && v2->info.sizedwords > 0 &&
+                     v2->pvtmem_size < v->pvtmem_size) {
+                     if (s_log_fs_spill && entry.stage == AirStage::Fragment) {
+@@ -995,7 +1005,7 @@
+             safe_delay_nir = nullptr;
+             if (s_safe) {
+                 struct ir3_shader_variant *v_safe =
+-                    ir3_shader_get_variant(s_safe, &key, false, opts.capture_disasm, nullptr, nullptr);
++                    run_backend(s_safe, &key, opts.capture_disasm);
+                 if (v_safe && v_safe->bin && v_safe->info.size > 0 && v_safe->info.sizedwords > 0) {
+                     ir3_shader_destroy(shader);
+                     shader = s_safe;
+--- /dev/null
++++ b/cpp/air-to-nir/tests/test_compile_counts.cpp
+@@ -0,0 +1,134 @@
++// SPDX-License-Identifier: MIT
++// baldur: nm_air_compile_counts() against what really happened, and the vertex shader's second compile (no_binning_variant):
++// every shader of the metallibs given is compiled for the Adreno 840 as before (NM_AIR_VS_BINNING=1) and without it. The
++// code, the reflection and its tables have to be the same to the byte, and one compiler run a vertex shader fewer.
++//   test_compile_counts [--slow] FILE.metallib...      --slow: say how long each way took (both ways, twice, A B B A)
++#include "air_to_nir/air_cache_cabi.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <vector>
++
++static int gFailed = 0;
++#define CHECK(x) do { if (!(x)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); ++gFailed; } } while (0)
++
++static bool same_bytes(const void *a, const void *b, size_t n) { return n == 0u || std::memcmp(a, b, n) == 0; }
++
++template <class T> static bool same_table(const T *a, uint32_t na, const T *b, uint32_t nb) {
++    return na == nb && same_bytes(a, b, na * sizeof(T));
++}
++
++static bool same(const NmAirCompiledShader &a, const NmAirCompiledShader &b) {
++    const NmAirReflection &p = a.reflection, &q = b.reflection;
++    if (a.ir3_byte_count != b.ir3_byte_count || !same_bytes(a.ir3_bytes, b.ir3_bytes, a.ir3_byte_count)) return false;
++    if (!same_table(p.bindings, p.binding_count, q.bindings, q.binding_count) ||
++        !same_table(p.inputs, p.input_count, q.inputs, q.input_count) ||
++        !same_table(p.outputs, p.output_count, q.outputs, q.output_count) ||
++        !same_table(p.func_constants, p.func_constant_count, q.func_constants, q.func_constant_count) ||
++        !same_table(p.ubo_ranges, p.ubo_range_count, q.ubo_ranges, q.ubo_range_count) ||
++        !same_table(p.inline_samplers, p.inline_sampler_count, q.inline_samplers, q.inline_sampler_count) ||
++        !same_table(p.imm_words, p.imm_word_count, q.imm_words, q.imm_word_count)) return false;
++    NmAirReflection x = p, y = q;           // the rest, without the pointers
++    x.bindings = y.bindings = nullptr, x.inputs = y.inputs = nullptr, x.outputs = y.outputs = nullptr;
++    x.func_constants = y.func_constants = nullptr, x.ubo_ranges = y.ubo_ranges = nullptr;
++    x.inline_samplers = y.inline_samplers = nullptr, x.imm_words = y.imm_words = nullptr;
++    return same_bytes(&x, &y, sizeof(x));
++}
++
++struct Made { NmAirStatus status; uint32_t stage; NmAirCompiledShader shader; };
++
++static NmAirCompileCounts counts() { NmAirCompileCounts c{}; nm_air_compile_counts(&c); return c; }
++
++// All the entry points of a file, as the plug-in asks for them. With `keep` the shaders stay.
++static NmAirCompileCounts compile_all(const std::vector<uint8_t> &blob, const char *binning, std::vector<Made> *keep) {
++    setenv("NM_AIR_VS_BINNING", binning, 1);
++    NmAirCompiler *compiler = nullptr;
++    CHECK(nm_air_compiler_create(NM_AIR_CHIP_ADRENO_840, &compiler) == NM_AIR_OK);
++    NmAirFunctionDesc *fns = nullptr;
++    uint32_t n = 0u;
++    const NmAirCompileCounts before = counts();
++    if (nm_air_metallib_list_functions(blob.data(), blob.size(), 0, &fns, &n) == NM_AIR_OK) {
++        for (uint32_t i = 0u; i < n; ++i) {
++            if (fns[i].bitcode_size == 0u || (fns[i].stage != NM_AIR_STAGE_VERTEX && fns[i].stage != NM_AIR_STAGE_FRAGMENT &&
++                                              fns[i].stage != NM_AIR_STAGE_COMPUTE)) continue;
++            NmAirCompileRequest req{};
++            req.metallib_bytes = blob.data(), req.metallib_size = blob.size(), req.function_name = fns[i].name;
++            req.flags = NM_AIR_FLAG_ALLOW_FP16 | NM_AIR_FLAG_BINDLESS | NM_AIR_FLAG_SINGLE_SAMPLE;
++            if (fns[i].stage == NM_AIR_STAGE_FRAGMENT) req.flags |= NM_AIR_FLAG_FS_DESC_SET_1;
++            Made m{NM_AIR_OK, fns[i].stage, {}};
++            m.status = nm_air_compile(compiler, &req, &m.shader);
++            if (keep) keep->push_back(m);
++            else nm_air_shader_free(&m.shader);
++        }
++        nm_air_metallib_free_functions(fns);
++    }
++    nm_air_compiler_destroy(compiler);
++    NmAirCompileCounts c = counts();
++    c.compiled -= before.compiled, c.refused -= before.refused, c.backend_runs -= before.backend_runs, c.nanoseconds -= before.nanoseconds;
++    return c;
++}
++
++static void numbers() {
++    const NmAirCompileCounts was = counts();
++    uint8_t key[32] = {1, 2, 3}, zero[32] = {}, other[32] = {1, 2, 4};
++    nm_air_count_compiled_key(key), nm_air_count_compiled_key(other), nm_air_count_compiled_key(zero);
++    CHECK(counts().again == was.again);
++    nm_air_count_compiled_key(key), nm_air_count_compiled_key(key), nm_air_count_compiled_key(zero);
++    CHECK(counts().again == was.again + 3u);
++    nm_air_count_compiled_key(nullptr);
++    nm_air_compile_counts(nullptr);
++    for (uint32_t i = 0u; i < 20000u; ++i) {                // more than the table holds: nothing may be called a second one
++        uint8_t k[32] = {};
++        const uint64_t v = (i + 100u) * 0x9e3779b97f4a7c15ull;
++        std::memcpy(k, &v, sizeof(v));
++        nm_air_count_compiled_key(k);
++    }
++    CHECK(counts().again == was.again + 3u);
++    nm_air_count_cached(), nm_air_count_cached();
++    CHECK(counts().cached == was.cached + 2u);
++    char text[256], little[12];
++    const int n = nm_air_compile_counts_text(text, sizeof(text));
++    CHECK(n > 0 && n < (int)sizeof(text) && std::strstr(text, "compiled 0 shaders, 2 taken from the cache; 0 compiler runs, 3 shaders compiled again"));
++    CHECK(nm_air_compile_counts_text(little, sizeof(little)) == n && little[11] == '\0');
++}
++
++int main(int argc, char **argv) {
++    numbers();
++    bool slow = false;
++    uint64_t shaders = 0u, vertex = 0u, refused = 0u, runs[2] = {}, again = 0u;
++    double ms[2] = {};
++    for (int a = 1; a < argc; ++a) {
++        if (std::strcmp(argv[a], "--slow") == 0) { slow = true; continue; }
++        std::ifstream f(argv[a], std::ios::binary);
++        const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
++        CHECK(!blob.empty());
++        std::vector<Made> with, without;
++        const NmAirCompileCounts c1 = compile_all(blob, "1", &with), c0 = compile_all(blob, "0", &without);
++        ms[1] += c1.nanoseconds / 1e6, ms[0] += c0.nanoseconds / 1e6;
++        if (slow) ms[0] += compile_all(blob, "0", nullptr).nanoseconds / 1e6, ms[1] += compile_all(blob, "1", nullptr).nanoseconds / 1e6;
++        CHECK(with.size() == without.size());
++        uint64_t good = 0u, vs = 0u;
++        for (size_t i = 0u; i < with.size() && i < without.size(); ++i) {
++            CHECK(with[i].status == without[i].status);
++            if (with[i].status == NM_AIR_OK && without[i].status == NM_AIR_OK) {
++                ++good, vs += with[i].stage == NM_AIR_STAGE_VERTEX;
++                CHECK(same(with[i].shader, without[i].shader));
++            }
++            nm_air_shader_free(&with[i].shader), nm_air_shader_free(&without[i].shader);
++        }
++        CHECK(c1.compiled == good && c0.compiled == good && c0.refused == with.size() - good && c1.refused == c0.refused);
++        CHECK(c0.backend_runs >= good && c1.backend_runs == c0.backend_runs + vs);
++        shaders += good, vertex += vs, refused += c0.refused, runs[1] += c1.backend_runs, runs[0] += c0.backend_runs;
++        again += c0.backend_runs - good;
++    }
++    std::printf("%llu shaders (%llu vertex), %llu refused; compiler runs %llu -> %llu, %llu of them a second try; %.0f -> %.0f ms\n",
++                (unsigned long long)shaders, (unsigned long long)vertex, (unsigned long long)refused, (unsigned long long)runs[1],
++                (unsigned long long)runs[0], (unsigned long long)again, ms[1], ms[0]);
++    if (gFailed) std::printf("FAILED: %d\n", gFailed);
++    else std::printf("PASS: test_compile_counts\n");
++    return gFailed != 0;
++}
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1456,7 +1456,30 @@
+         sLog = os_log_create("org.unixnu.nativemetal", "driver");
+     });
+     return sLog;
++}
++
++#if NM_V2_HAS_AIR_CACHE
++// baldur: "compiled N shaders, M taken from the cache" of this process: 10 s after the last compile, when the compiler is
++// put away (a program ended by a signal, and WindowServer, never get further), and when the process ends.
++//   log show --predicate 'subsystem == "org.unixnu.nativemetal" && eventMessage BEGINSWITH "nmv2-shaders"'
++static void nm_v2_log_shader_counts(const char *when) {
++    char text[256];
++    (void)nm_air_compile_counts_text(text, sizeof(text));
++    os_log(nm_v2_os_log(), "nmv2-shaders %{public}s: %{public}s", when, text);
++    if (nm_v2_log_cache_enabled()) fprintf(stderr, "[NM-V2 pid=%d] shaders %s: %s\n", (int)getpid(), when, text);
++}
++static pid_t sNmShaderCountsPid = 0;
++static void nm_v2_shader_counts_at_exit(void) {
++    if (getpid() == sNmShaderCountsPid) nm_v2_log_shader_counts("at the end");     // not in a forked child
++}
++static void nm_v2_shader_counts_begin(void) {
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        sNmShaderCountsPid = getpid();
++        (void)atexit(nm_v2_shader_counts_at_exit);
++    });
+ }
++#endif
+ 
+ static void nm_v2_oslog_err(const char *fmt, ...) {
+     static std::atomic<uint32_t> sOsLogCount{0};
+@@ -6001,6 +6024,9 @@
+             return;
+         }
+         if (destroyed) {
++#if NM_V2_HAS_AIR_CACHE
++            nm_v2_log_shader_counts("so far");
++#endif
+             malloc_zone_pressure_relief(nullptr, 0);
+         }
+     });
+@@ -17390,7 +17416,10 @@
+         }
+         if (!cacheHit) {
+             sAirCacheColdMisses.fetch_add(1u, std::memory_order_relaxed);
++        } else {
++            nm_air_count_cached();
+         }
++        nm_v2_shader_counts_begin();
+         {
+             const uint32_t q = sAirCacheTotalQueries.fetch_add(1u, std::memory_order_relaxed) + 1u;
+             // iceland CACHEKEY (patch 0032): the build tag in the compiler revision (the cache key and every cache
+@@ -17449,6 +17478,9 @@
+                         ast = NM_AIR_ERR_BACKEND_UNAVAILABLE;
+                     }
+                 }
++                if (ast == NM_AIR_OK && (haveKey || nm_air_cache_compute_key(cacheChipId, &req, &cacheKey) == NM_AIR_OK)) {
++                    nm_air_count_compiled_key(cacheKey.bytes);
++                }
+                 if (ast == NM_AIR_OK && haveKey && cacheDir) {
+                     // Persist cold-compiled shaders into writable cacheDir only (never touch read-only seedDir).
+                     (void)nm_air_cache_store(cacheDir, &cacheKey, &compiled);

@@ -176,6 +176,24 @@ From the top folder:
 It fetches NativeMetal and parts of Mesa at fixed versions and needs the network. Result: `work/nm/out/NMAdrenoMetal.bundle`. Without it there is no
 graphics driver.
 
+### Building the day116 plug-in
+
+The default command above builds the original series. For the plug-in used by the day116 image, choose a separate build directory.
+The build script replaces the sources and outputs in that directory. Run these commands from the top folder in the same shell as the image build.
+
+    NM_WORK="$PWD/work/nmread" NM_PATCHES="$PWD/patches/nmread" \
+        bash tools/build-nm-bundle.sh 9a11129dc5baef7d607f2d6d1e11ef2c34dcd530
+    export BALDUR_NM_BUNDLE="$PWD/work/nmread/out/NMAdrenoMetal.bundle"
+
+Use the complete `nmread` directory once. It includes the first fourteen `nmdayg` patches, the Mesa compiler option in
+`mesa/0023` and the [surface readback change](readback.md) in 0015. The matching NativeMetal base is `e6fc48081f8c`.
+The expected shader cache tag is `c390c9c40f02` in `work/nmread/build-tag.txt`. The tag identifies the compiler inputs and
+does not certify the whole plug-in. The day116 image also selects `nm-fbf-gmem=4` and `nm-read=1`.
+
+For a repeat build with no network, set `NM_OFFLINE=1` and specify a disposable `NM_WORK` containing copies of
+the existing `mesa/` and `ux/` checkouts. This also requires the pinned sources under `ref/`, including `ref/NativeMetal`,
+and the previously installed host tools, Rust toolchain and crates. Never point `NM_WORK` at a source checkout.
+
 ## 9. A place for macOS inside Android [lab]
 
 macOS lives in one large file whose blocks Android has promised never to move ("pinned"). Android does not see its content, because we write below the
