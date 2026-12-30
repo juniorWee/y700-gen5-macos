@@ -7,7 +7,11 @@ quiet start after it were tried by hand from RAM; from the flash macOS comes by 
 
     loader -> stage0 (256 KiB, in front of both kernels) -> menu -> macOS's image, or Android's own kernel
 
-Source: `work/drivers/deploy/start/`: `stage0.S` (header, charger check, jump), `menu.c` (picture, key, counter), `art.py` (all pictures), `bootimage.py` (builds the image).
+The [menu source](../tools/boot-menu/start/) contains the arm64 entry point, charger check and jump in `stage0.S`,
+the display, key and counter in `menu.c`, and the artwork generator in `art.py`. You can build and test the menu offline.
+The output is an unconfigured 256 KiB prefix. **Do not boot or flash it.** It has no kernels, addresses or timing settings.
+The references below to `bootimage.py`, partition rehearsals and installation describe the lab setup. The public tree
+omits that packaging machinery, the device inputs and generated font data.
 
 ## What it shows
 
@@ -65,8 +69,8 @@ stage0 looks there before the menu. If the word is there, it removes it, wipes t
 start after that is an ordinary one. The word also works with `--limit 0`. An image with a fixed start (`--start android` or `macos`) and a start for charging do not
 look at it.
 
-The kernel's side is a patch for `package/BaldurLab`, `work/drivers/deploy/kernel/0001-next-start-android.patch` (applied in `src/UniXNU-baldur` with `git apply`; a kernel
-built without it never asks). By boot argument:
+The [kernel driver](../src/UniXNU-baldur/package/BaldurLab/NextStart.h) decides whether to ask for Android at the next start.
+These settings apply to the running macOS kernel.
 
 | boot arguments | every restart of this macOS brings |
 |---|---|
@@ -95,12 +99,31 @@ What it cannot do:
   picture. If not, not one pixel is written; key, countdown and counter work the same, unseen.
 - The panel stands upright. Picture (x, y) is panel pixel (y, 3039 - x), the same turn as macOS's own (`PanelTurn.h`).
 - MMU and caches are off, so every access is aligned. Nothing is computed there: `art.py` stores finished pictures as runs of one colour, column by column (a column of the
-  landscape picture is a piece of one panel row), 89 colours, equal columns once. When the choice moves only the cards are painted again, then only the seconds and the bar.
+  landscape picture is a piece of one panel row), 88 colours in the latest local build, equal columns once. When the choice moves only the cards are painted again, then only the seconds and the bar.
 - The folder `start/gen/`, and `stage0.bin` too, hold pictures of a font's characters: they are built, not exported. `LABEL_FONT=file` names another font.
 - The C code has 16 KiB of stack below the counter's line, no writable data and no absolute address; `build.sh` and `stage0.ld` refuse anything else.
-  176,610 of the 262,144 bytes are used.
+  The December 30 build used 180,338 of the 262,144 bytes. Fonts, Pillow and compiler versions affect the size.
 
 ## Tests on the Mac
+
+On Apple silicon, use Python 3 with Pillow, Xcode command line tools, and Homebrew LLVM and LLD. Run from the public repository root.
+Use the lab environment if that is where Pillow is installed.
+
+    source venv/bin/activate
+    python3 -I tools/boot-menu/tests/test_menu.py -v
+
+The [offline test](../tools/boot-menu/tests/test_menu.py) builds in a temporary directory and checks the header and the blank settings.
+It runs the C menu with AddressSanitizer and UndefinedBehaviorSanitizer on simulated key presses, a mock power chip and synthetic
+device trees. It checks the actual counter after six starts. No device, original boot image or system setting is involved.
+The short press uses a timer, so an overloaded host can miss it. The arm64 entry point is compiled but does not run in this test.
+
+To keep a local build for inspection, run `PYTHON=python3 bash tools/boot-menu/start/build.sh`. Set `LLVM_BIN` to the directory
+of Homebrew's LLVM tools and `LD_LLD` to the linker executable if they live outside the default Apple silicon prefix.
+Keep `start/gen/`, `stage0.bin` and any ELF output private.
+
+### Additional tests in the lab
+
+These older checks use the private packaging tools and copies of the tablet's files. They are included here as a record of the tests performed.
 
     cd work/drivers/deploy
     start/build.sh
@@ -276,15 +299,15 @@ requests at once could mix, one failed look at the chip was final, the mark coun
 | the two bytes (PMK8850 `sdam@b600`, `0xb0` and `0xb1`) before the first use | zero, like everything around them; Android uses byte `0x50` of that memory |
 | written by Android, then a restart forced with the power key, macOS twice, fastboot, the new stage0 from RAM | still there; the menu chose Android and nobody pressed |
 | written by macOS (day115), then its ordinary restart | found by Android, which took it away |
-| **from the flash: Android, macOS, Android, nobody touches anything** | **4 of 4.** Android answers 88 to 90 s after the request, most of it macOS shutting down. The power chip's log has four lost supplies from this time |
+| **from the flash: Android, macOS, Android, nobody touches anything** | **4 of 4.** Android answers 88 to 90 s after the request, including a minute waiting for the confirmation dialog. The power chip's log has four lost supplies from this time |
 
 `tests/roundtrip.sh` does the last one. The image was written over the second version after a rehearsal on a copy (write, undo, write, an interrupted write and undo) and read back right.
 
 The mark also helps on the way out of Android: before `tools/to-fastboot.sh` restarts the tablet it sets the mark, because the loader sometimes misses the request for fastboot (three of five
 that afternoon, the last start after a hard reset). Then Android comes back by itself and the script can try again.
 
-**17:30: day116**, the same with the menu item, written over it after the same rehearsal; two more round trips, both good (88 and 89 s). Not tried yet: the menu item with a finger. The code of kernels 160 to 162 and of this stage0 comes to
-this repository with the next push of `src/`; what is there now still has the word in RAM alone.
+**17:30, day116** added the menu item. The update followed the same rehearsal. Both additional scripted round trips worked
+(88 and 89 s). The menu item still needs a test by hand.
 
 **12:53: the second write**, with that change. First from RAM with the owner: held on macOS, macOS starts at once. Then rehearsed as an update on a copy, then written over the first version, read back right. From the flash the owner chose Android with a short press
 and held the key: **good**, Android answered 31 s after the restart was asked for.
