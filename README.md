@@ -25,7 +25,7 @@
 </p>
 <p align="center"><sub>自己做的屏幕键盘。左：打字时整个桌面连同程序坞一起上移，输入的位置不会被挡住；中：也可以变成浮动小键盘；右：竖着拿时桌面跟着转成竖屏。点图可放大。</sub></p>
 
-<p align="center"><img src="docs/images/start-menu.png" width="60%" alt="开机时选择 macOS 或安卓的菜单"></p>
+<p align="center"><img src="docs/images/start-menu.png" width="75%" alt="开机时选择 macOS 或安卓的菜单"></p>
 <p align="center"><sub>自己做的开机菜单：短按音量上键切换，长按立即启动。图是菜单程序自己的画面。</sub></p>
 
 ### 功能状态

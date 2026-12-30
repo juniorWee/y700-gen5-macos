@@ -25,7 +25,7 @@ As of 30 December 2026, macOS starts, logs in by itself and shows the desktop at
 </p>
 <p align="center"><sub>Our own on-screen keyboard. Left: while you type the whole desktop moves up, Dock included, and the place you write in stays in view. Middle: it can float as a small keyboard. Right: held upright, the desktop turns with the tablet. Click a picture to enlarge it.</sub></p>
 
-<p align="center"><img src="docs/images/start-menu.png" width="60%" alt="The menu that starts macOS or Android"></p>
+<p align="center"><img src="docs/images/start-menu.png" width="75%" alt="The menu that starts macOS or Android"></p>
 <p align="center"><sub>Our own start menu: a short press of Volume Up switches, a long one starts at once. The picture is the menu program's own output.</sub></p>
 
 ### Status
