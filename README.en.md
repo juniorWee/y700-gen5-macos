@@ -72,7 +72,7 @@ As of 30 December 2026, macOS starts, logs in by itself and shows the desktop at
 | Microphones | Partly | Both record; their level in a quiet room is plausible, nobody has judged a recording yet |
 | Cameras | Partly | One front and one rear sensor, about 30 frames a second; Photo Booth shows the picture (used by hand). Colour and exposure are simple so far |
 | microSD | Partly | The driver runs; no card has been tried yet |
-| Start menu (macOS / Android) | Verified | Volume Up chooses the system at power-on; after 8 s without a press macOS starts, with no text on the screen up to the Apple logo. It is in the flash: no computer is needed, and macOS is there about 50 s after a restart. The Y700 menu in macOS restarts straight into Android ([docs/boot-menu.md](docs/boot-menu.md)) |
+| Start menu (macOS / Android) | Verified | Volume Up chooses the system at power-on; after 8 s without a press macOS starts, with no text on the screen up to the Apple logo. It is in the flash: no computer is needed, and macOS is there about 50 s after a restart. From macOS to Android: restart from the Apple menu and choose Android in the start menu ([docs/boot-menu.md](docs/boot-menu.md)) |
 
 ### Known problems
 

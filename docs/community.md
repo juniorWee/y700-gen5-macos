@@ -468,6 +468,41 @@ monitor), ttals141 (no licence). Nothing to take from the others now. juniorWee/
 Not reached: Melo-ops-7. Nothing for us in: a414339491, UniXNU-babylon, UniXNU-fuxi, deanu, chashaochang, zhangxucheng018, fxxx23333, mzakamin's iceland-gpu-userland (one commit), AppleKeyStoreState, GopFramebuffer (`799f355`, `9c23b50`:
 ours is held at `53f49cd`), Adreno740 (`561839f`).
 
+## What is new, 2026-12-30
+
+Since the look of 29 December. The base stays: UniXNU's `main` only moved its NativeMetal, by commits of an author whose licence keeps us from reading them.
+
+### Taken: kernel 159, day113
+
+Tried on the tablet on 30 December, over ssh with pretended presses and then by the owner with the real buttons: the picture is taken. The owner also found a fault of ours: afterwards
+Shift and Command counted as held, so a click in the Dock showed the program in the Finder instead of opening it. Corrected in kernel 160 (day114, not run on the tablet yet;
+`baldur-platform.md`). Not tried yet: Control twice for Dictation, and Activity Monitor's own window. The code comes to this repository with the next push of `src/`.
+
+| What | From | Here |
+|---|---|---|
+| **Power and volume down together take a picture of the screen** | yzddmr6/onepluspad-2pro-macos `99d2b9a`, BSD-2-Clause-Patent: when the two count as pressed together (`KeyCombo.h`) | The rule adapted, with corrections found in review. The rest is ours: the buttons' report has a bit for it, the keyboard program reads that and types Shift-Command-3, so what happens then is macOS's and its settings'. `baldur-platform.md` |
+| **A modifier tapped twice on the on-screen keyboard is pressed twice** | The idea: yzddmr6 `292fbec` | It only locked before, and macOS saw one press; Control twice for Dictation needs two |
+| **Activity Monitor sees the GPU** | The fact that macOS reads it from the driver: MiaM1ku `ae81666`, fxxx23333 `cd32f9c`; no code | Our own (`GpuUse.cpp`), after what a Mac with an Apple GPU shows in `ioreg`. `baldur-gpu-display.md` |
+
+GPT-6.3 Astra reviewed both parts twice; its nine findings are corrected.
+
+### xqy272/AsterPad: new, this tablet with 12 GB, BSD-2-Clause-Patent
+
+Nine patches on MiaM1ku's port, with host tests. Good, careful work; compared one by one as far as the table goes, and nothing has to be taken:
+
+| Patch | Ours |
+|---|---|
+| 01 quiet samples are lost by rounding toward zero | Our volume is computed in floating point and dithered (`ShengAudioVolume.h`) |
+| 02 a finished storage command is looked for before a timeout is declared; less stack in the interrupt | Our driver looks at the doorbell first and at the clock after it (`TransferPoll.h`). The stack: another design |
+| 04 only the changed part of a GPU page table is written back | Our GPU reads the tables through the processors' caches: nothing is written back |
+| 03, 05 to 09: storage and USB asleep, USB's idle polling (32 to 10 a second; its author saw no saving of power) | Not compared in depth; to be read when sleep is worked on |
+
+### Worth taking next
+
+1. yzddmr6 `c457af4`: **a higher GPU clock while a program waits for short pieces of work** and no picture is due (571 instead of 323 pieces a second in its model). Large programs work like that. Behind a word, and measured here first.
+2. yzddmr6 `ab1b60a` (stmtc233): Night Shift's colours computed in linear light. Only with Night Shift, which is off here.
+3. yzddmr6 `b8dd03f`: every queued picture is programmed, against a pointer that stays behind. Not seen here.
+
 ## Requests to this repository, 29 December, afternoon
 
 carlosqwqqwq sent two, both merged as their own commits (kernel 153): **8**, following the sensor could miss a turn at the moment it is switched on (`PanelTurn.cpp`), and **10**, a restart of the GPU could begin while the clock thread talks to the GMU

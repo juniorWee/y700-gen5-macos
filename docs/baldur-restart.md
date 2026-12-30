@@ -203,6 +203,10 @@ Not checked: no kernel was linked with them, and neither ran on the tablet.
 
 - ~~`pon105.txt`: did the supply fail, how often, and was there a warm reset in between?~~ Read on 27 December: at least seven times, no warm reset (the section above).
 - Why a full battery does not carry the system across the lost input after a hard reset: the battery's path or the charger's power path. Needs the voltages, not logs.
-- Does the firmware offer `SYSTEM_RESET2`? The first start with 0001 and 0002 answers it.
+- Does the firmware offer `SYSTEM_RESET2`? It says so: `poweroff: warm reset offered (0)`, every start since kernel 118. Tried on 30 December
+  (round 248, `baldur-reset=1`): the tablet restarted as usual, and the power chip noted a hard reset like all others (`logs/pon248.txt`). It brings nothing here; no argument uses it.
 - What keeps the tablet busy for 35 s and 18 s between the port losses. In test 55 the owner saw it vibrate and light up every few seconds.
 - Whether it also happens with the battery below 100 % or without a charger. No restart with a battery reading in its log was made that way.
+- **30 December, again:** a restart out of macOS during which the owner felt the tablet vibrate many times. The power chip's log (`pon249`): at least five starts by `SMPL`, each after
+  `UVLO`, four of them with `USB_CHARGER` as a second trigger. Battery 100 %, 4.53 V, charger and computer attached; Android came up at the end. That afternoon two tries to reach fastboot out
+  of Android also ended in macOS. Not known: whether it happens with nothing attached.

@@ -131,6 +131,16 @@ in test 45). For that `tune.sh` once sets loginwindow's preference `PowerButtonS
 and an earlier release asks for sleep. `baldur-power-report=<ms>` (420 to 3000) sets how long macOS sees a press at least. Sleep stays impossible (`sleep-disabled = 1`, no
 wake source). The PMIC's own long-press reset is not touched.
 
+**Power and volume down together** (kernel 159, 30 December 2026; `KeyCombo.h`, from yzddmr6/onepluspad-2pro-macos `99d2b9a`): pressed within 150 ms of each other on a lit
+screen and let go before the power key's long press (0.9 s), they take a picture of the screen, as on Android. The driver sets bit 3 of its report once;
+`baldur-osk` reads it and types Shift-Command-3, not while the screen is locked. Held longer the two are the power key's long press. In the dark the power key only turns the screen on.
+The price: volume down pressed alone is told 150 ms later. `baldur-power-shot=0` switches it off. For a test without hands `sysctl debug.baldur_press=5` presses both, 2 volume
+up, 4 volume down; reading it says how often the two were pressed. The power key alone cannot be pressed that way. Host test: `tests/key_combo.cpp`.
+
+macOS keeps the flags of the last keyboard event for the clicks that follow. The keyboard program sent Shift-Command-3 with the flags and nothing after it, so both stayed down until the next
+key. The same happened, unnoticed, after a capital letter and after the Copy and Paste keys of the on-screen keyboard. Since kernel 160 every modifier that went out with a key is taken back
+after it, and `osk_look.m` checks after each of its steps that nothing stays down (the old code fails it).
+
 ## SysCfg and thermal levels
 
 SysCfg: 24 bytes 0xff, "nothing recorded". Without the service each sandboxed process that uses MobileGestalt waits 5 s (says upstream; not measured

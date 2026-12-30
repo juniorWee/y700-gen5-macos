@@ -254,6 +254,26 @@ right. Then the write itself: read back from the flash, the hash is the image's.
 | the owner's hands: power off and on, the countdown, a short press | **good** |
 | a long press | **not good**: see "The key and the countdown" for what was changed |
 
+**The word in RAM often does not live through the restart** (seen the same afternoon). The kernel's log says each time that it was written; of about 17 restarts that asked for Android,
+stage0 found it in roughly every fifth. What the power chip's own log says about two of those afternoons' restarts:
+
+- `pon248`: eight starts in a row by an ordinary hard reset, no lost supply among them, and the word was gone all the same after one of them. So a hard reset alone can lose it.
+- `pon249`: a restart out of macOS after which the owner felt the tablet vibrate again and again: at least five times the supply failed and the tablet started anew by itself (`SMPL`,
+  `UVLO`, battery full at 4.53 V, charger and computer attached). RAM cannot live through that. The cause of the failing supply is open (`baldur-restart.md`).
+
+So "Restart into Android…" was a request, not a promise, and it is gone from the Y700 menu (day114): restart from the Apple menu and choose Android in the start menu. The counter of
+unfinished starts lies in the same line of RAM and forgets as well. A warm reset, which would keep the supply on, was tried once (round 248, `baldur-reset=1`): macOS came again, and the power
+chip noted a hard reset like all others. The firmware offers the call and does not do what its name says.
+
+**The mark (kernel 161, a new stage0; built and tested on the Mac, not yet run on the tablet).** The same request also goes into two spare bytes of a small memory in the power chip, the kind
+of memory in which the chip's own log lived through those failures. stage0 only reads it, and shows its usual menu with Android chosen, so there is a way past it; without a usable key it does
+not count. Whichever system comes up takes it away: macOS's kernel, or a script in Android (`next-android.sh`). A second failure in the middle of a start therefore finds it again. The code
+is `BaldurLab/NextStart.h` and `start/menu.c`. GPT-6.3 Astra reviewed it and found five faults, all corrected: taking the request back could report success while the mark stayed, two
+requests at once could mix, one failed look at the chip was final, the mark counted without a key, and the image builder took an old stage0. Still to be shown on the tablet: that the two
+bytes are free, and that they last.
+
+Until then `tools/lab-run.sh` asks the macOS that comes up instead of Android again, over ssh.
+
 **12:53: the second write**, with that change. First from RAM with the owner: held on macOS, macOS starts at once. Then rehearsed as an update on a copy, then written over the first version, read back right. From the flash the owner chose Android with a short press
 and held the key: **good**, Android answered 31 s after the restart was asked for.
 

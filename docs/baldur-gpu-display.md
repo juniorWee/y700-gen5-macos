@@ -96,6 +96,13 @@ piece of work, everything else goes on (`patches/nm/0002-lost-fence.patch` in th
 
 Test 40 with level 2: the hang was noticed after 1.4 s and the GPU ran again 22 ms after that. WindowServer, the programs and the video decoder went on.
 
+## How busy the GPU is
+
+Since kernel 159 the driver says so where every Mac's does: `PerformanceStatistics` on the accelerator (`Device Utilization %` and its two companions, all three the same number here)
+and `AppUsage` on each program's connection (nanoseconds of GPU time since it was opened). Activity Monitor and similar programs read these. The times are those the driver takes of every finished job
+anyway; they are told once a second while there are jobs, and nothing runs without them. A job counts when it ends. `baldur-gpu-use=0` switches it off.
+Source `package/adreno840/GpuUse.cpp`, host test `tests/gpu_use.cpp`.
+
 ## Page tables
 
 Every program has a GPU address space of its own. `baldur-gpu-aperture` (default 1) asks the secure world once to let the GPU write its own page table
