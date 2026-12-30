@@ -16,7 +16,7 @@ This is a hobby experiment, still in development. Read [Risks and limits](#risks
 
 ## Progress
 
-As of 29 December 2026, macOS starts, logs in by itself and shows the desktop at the panel's own resolution and 165 Hz, drawn by the GPU. Touch, our own on-screen keyboard (Chinese and English), Wi-Fi, Bluetooth, AirDrop, speakers, microphones, cameras, hardware video decoding, the power and volume keys, battery, clock, brightness, automatic rotation and a 4K monitor work.
+As of 30 December 2026, macOS starts, logs in by itself and shows the desktop at the panel's own resolution and 165 Hz, drawn by the GPU. Touch, our own on-screen keyboard (Chinese and English), Wi-Fi, Bluetooth, AirDrop, speakers, microphones, cameras, hardware video decoding, the power and volume keys, battery, clock, brightness, automatic rotation and a 4K monitor work.
 
 <p align="center">
 <img src="docs/images/keyboard-lift.png" width="40%" alt="The whole picture moves up while typing, so the keyboard never covers the insertion point">
@@ -24,6 +24,9 @@ As of 29 December 2026, macOS starts, logs in by itself and shows the desktop at
 <img src="docs/images/portrait.png" width="15.7%" alt="The desktop held upright, with the keyboard">
 </p>
 <p align="center"><sub>Our own on-screen keyboard. Left: while you type the whole desktop moves up, Dock included, and the place you write in stays in view. Middle: it can float as a small keyboard. Right: held upright, the desktop turns with the tablet. Click a picture to enlarge it.</sub></p>
+
+<p align="center"><img src="docs/images/start-menu.png" width="60%" alt="The menu that starts macOS or Android"></p>
+<p align="center"><sub>Our own start menu: a short press of Volume Up switches, a long one starts at once. The picture is the menu program's own output.</sub></p>
 
 ### Status
 
@@ -69,7 +72,7 @@ As of 29 December 2026, macOS starts, logs in by itself and shows the desktop at
 | Microphones | Partly | Both record; their level in a quiet room is plausible, nobody has judged a recording yet |
 | Cameras | Partly | One front and one rear sensor, about 30 frames a second; Photo Booth shows the picture (used by hand). Colour and exposure are simple so far |
 | microSD | Partly | The driver runs; no card has been tried yet |
-| Starting without a computer | Not yet | Every start needs `fastboot boot`. A menu on the tablet that starts macOS or Android is being made ([docs/boot-menu.md](docs/boot-menu.md)) |
+| Start menu (macOS / Android) | Partly | Volume Up chooses the system at power-on; after 8 s without a press macOS starts, with no text on the screen up to the Apple logo. Tried by hand from RAM, both systems start. It is not in the flash yet, so every start still needs a computer and `fastboot boot` ([docs/boot-menu.md](docs/boot-menu.md)) |
 
 ### Known problems
 
