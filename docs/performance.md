@@ -2815,3 +2815,9 @@ monitor and on the panel, and the pretended finger the same window; not run yet.
 
 **Since then** (rounds 229 to 233): it is the mouse's reports, and kernel 155 plays them out evenly (`docs/baldur-mouse.md`). On the pretended monitor the spread of a window's steps fell from 39 to 51 % to 25 to 30 %, the level of a mouse of
 1000 reports a second. The owner's own mouse has not been tried yet.
+
+## The candidate day112 (30 December, round 244)
+
+day111 on kernel 157, with the quiet start (`docs/boot-menu.md`, "A quiet start") and the restart into Android from the Y700 menu. One unattended check of ten minutes: no kernel panic, no GPU hang beyond
+what every start prints, the same counts of messages as day111's check (round 236), the extra memory there, one crash report and it is macOS's CacheDeleteExtension, as in every round. The desktop came up
+and stood to the end. Speed was not measured again: nothing between the two touches drawing. It is the image prepared for the flash. Still open: a night of everyday use.

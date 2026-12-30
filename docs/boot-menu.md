@@ -1,7 +1,7 @@
 # The start menu: macOS or Android at power-on (Y700 Gen 5)
 
-Status 2026-12-30: **works on the tablet, started from RAM** (`fastboot boot`). The menu, the key, both systems and the quiet start after it were tried by hand. The write to
-the flash, after which no computer is needed, is prepared and rehearsed, not done.
+Status 2026-12-30: **in the flash (`boot_b`): the tablet starts macOS by itself, no computer needed.** macOS answers the network 43 to 50 s after the restart. The menu, the key, both systems and the
+quiet start after it were tried by hand from RAM; from the flash macOS came twice by the countdown, and Android once by macOS's own request.
 
 ![The start menu](images/start-menu.png)
 
@@ -80,7 +80,7 @@ Android as well. The log says `BALDUR Lab: next start: Android`.
 
 What it cannot do:
 
-- **It needs RAM that keeps its content over a restart**, as the counter does. That has not been seen on the tablet yet: test R5 below, before the write to `boot_b`.
+- **It needs RAM that keeps its content over a restart**, as the counter does. It does: seen on 30 December, with the menu in the flash (R5 below).
 - A restart that ends in the firmware's charger mode: Android's charging screen, no adb. The word stays where it is until the next ordinary start, if the RAM keeps it.
 - A macOS that dies before the lab driver starts has not asked: the menu and the day's macOS follow, three times at most, then Android by the counter. With
   `--limit 0` there is no such end: somebody has to press Volume Up.
@@ -240,6 +240,18 @@ right about the script: undo would have put the old backup over a newer Android;
 block; a full `/data` could stop the rescue. Corrected, with a test for each. In the start code the splash memory is now cleaned from the caches before the first pixel, and
 the charger check reads only inside its bounds and wants the whole word. 38 tests; both systems started from RAM again afterwards (Android's kernel 22 s after the OKAY).
 
+**30 December 2026, 12:2x: the write.** The first try wrote nothing: the tablet's own `dd` (toybox) does not know `conv=nocreat` and stopped at the first block, which the script noticed by
+reading back (`boot_b` still Android's, byte for byte). Neither the tests on the Mac, whose `dd` was a stand-in, nor the dry run could show that. The word is gone, the stand-in is now as strict as the
+tablet's, and the real script was run on the tablet against a copy of the partition behind a loop device: write, undo, write, and an undo after the write had been killed half way, each read back
+right. Then the write itself: read back from the flash, the hash is the image's.
+
+| from the flash | result |
+|---|---|
+| restart out of Android, nobody presses | **macOS**, on the network 50 s after the restart was asked for |
+| **R5**: `sysctl debug.baldur_next_android=1` in macOS, then its ordinary restart | **good**: Android without a menu, with root, `Kernel code` at `cc210000`: from stage0. The RAM keeps the word |
+| fastboot out of Android | still reachable, as before: the way back in an emergency |
+| restart out of fastboot | macOS again, 43 s |
+
 ## A quiet start
 
 White text used to run over the panel between the menu and the desktop. It had four sources, and each needed its own answer:
@@ -257,7 +269,8 @@ From the OKAY to a macOS that answers the network it took 62 s with 10 s of menu
 ## Limits
 
 - **One key.** Volume Down and Power are on the power chip, behind another bus, and are not read. No touch.
-- **Not seen on the tablet yet:** a start in charger mode through stage0, the long press, the request (R5).
+- **Not seen on the tablet yet:** a start in charger mode through stage0, a start from power-off, the long press.
+- **Android's updates**: one that writes `boot_b` removes the menu. This tablet gets none.
 - **The watchdog.** The firmware hands over a running 30 s watchdog (`board.toml` at `uefi-watchdog=1`, `BootReset.c`). We know of nothing that feeds it before
   macOS's kernel does, so the menu's time comes out of these 30 s: 8 s as a rule, 15 s at most. How much of it the rest of the way needs has not been measured.
   `BootReset.c` writes `last-ping=N ms` into the `[reset]` part of the start log's report; none of the lab's saved logs holds that part so far.
