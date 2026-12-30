@@ -480,7 +480,7 @@ Shift and Command counted as held, so a click in the Dock showed the program in 
 
 | What | From | Here |
 |---|---|---|
-| **Power and volume down together take a picture of the screen** | yzddmr6/onepluspad-2pro-macos `99d2b9a`, BSD-2-Clause-Patent: when the two count as pressed together (`KeyCombo.h`) | The rule adapted, with corrections found in review. The rest is ours: the buttons' report has a bit for it, the keyboard program reads that and types Shift-Command-3, so what happens then is macOS's and its settings'. `baldur-platform.md` |
+| **Power and volume down together take a picture of the screen** | yzddmr6/onepluspad-2pro-macos [`99d2b9a`](https://github.com/yzddmr6/onepluspad-2pro-macos/commit/99d2b9a), based on [Diagebulandu’s PR 940](https://github.com/yzddmr6/onepluspad-2pro-macos/pull/940), BSD-2-Clause-Patent. The rule for recognizing a chord (`KeyCombo.h`) | The rule adapted, with corrections found in review. The rest is ours: the buttons' report has a bit for it, the keyboard program reads that and types Shift-Command-3, so what happens then is macOS's and its settings'. `baldur-platform.md` |
 | **A modifier tapped twice on the on-screen keyboard is pressed twice** | The idea: yzddmr6 `292fbec` | It only locked before, and macOS saw one press; Control twice for Dictation needs two |
 | **Activity Monitor sees the GPU** | The fact that macOS reads it from the driver: MiaM1ku `ae81666`, fxxx23333 `cd32f9c`; no code | Our own (`GpuUse.cpp`), after what a Mac with an Apple GPU shows in `ioreg`. `baldur-gpu-display.md` |
 
@@ -513,3 +513,41 @@ The 13 corrections of the community round are **not** taken as they are: with th
 
 **11** (simonpham, evening, merged as their own commit): the two test cases request 3's review had asked for, a CLOSE nobody answers and a second film that plays on while the
 first one hangs. Only `stream_host.cpp` changes, so no round on the tablet. Three faults put into the driver on purpose: the new tests catch all three, the old ones only one.
+
+## December 30 evening review
+
+The 19:16 UTC+8 check covered 66 public repositories, including their default and development branches and latest releases.
+One older repository name now points to the Uke port. Two repositories did not answer the public API. This repository had no open pull requests.
+The following are local changes under test. The tablet still runs day116 while these checks proceed.
+
+| Project and reference | What matters on the TB323FU | Evidence and limits |
+| --- | --- | --- |
+| [yzddmr6, OnePlus Pad 2 Pro, c457af4](https://github.com/yzddmr6/onepluspad-2pro-macos/commit/c457af4) | Separate short GPU jobs from steady display updates. This board already scales clocks aggressively. A local experiment adds a bounded floor after both displays go quiet. | Off by default. Kernel 163 linked. Host checks cover the decision, real switch, lab order and Metal results. The other board’s throughput figures do not predict performance here. |
+| [M1nt-Ch0c0, OPPO Pad Mini, d54abbecc](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release/commit/d54abbecc) | A wildcard alongside named networks can still cause a wide scan during an AirDrop transfer. The local guard requires a recent actual transfer and a fresh survey. | Off by default. Kernel 164 excludes the connected access point from proof of freshness and invalidates in-flight cache updates on disconnect. The host tests pass. Transfer and discovery with a peer remain open. |
+| [Songyt1110, OPPO Pad Mini, 6ad2c18](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release/commit/6ad2c18) | Report the connected channel’s width to System Information. The local worker can read the actual mac80211 channel context. | Kernel 164 linked. Simulated disconnects, expired updates and the Apple80211 flags pass. The behavior of System Information on the tablet still needs confirmation. |
+| [TongHuaQWQ, Uke, 423539226](https://github.com/TongHuaQWQ/UniXNU-uke-macOS/commit/423539226) | This port already sends event 55 and provides channel information. A missing or unsupported frequency could still yield a bogus channel number. | The local conversion now rejects missing frequencies and guards the 4900–4999 MHz range. Host checks cover the boundaries and valid round trips. |
+| [MiaM1ku, Y700 Gen 5, v0.2.26](https://github.com/MiaM1ku/Y700-5th-Gen-macOS/commit/9a65b2831) | Passing a const object to an IOKit property setter could select the Boolean overload and stall WindowServer. | Reviewed the two comparable DisplayPort property writes here. Their objects are mutable. No matching failure found. |
+| [lenzhang, Xiaomi Pad 8 Pro, 7524d6c](https://github.com/lenzhang/UniXNU-xiaomipad8pro/commit/7524d6c36) | That port extended the initial GPU hold to 128 ms. The TB323FU already holds a qualifying series of frames for 260 ms. | Retained the local duration. A change needs local frame times and power readings. |
+| [lenzhang, f76f262](https://github.com/lenzhang/UniXNU-xiaomipad8pro/commit/f76f262e9) | Avoid duplicate AppKit calls for identical keyboard geometry. The lifted keyboard needs an exact comparison. | A hidden panel test passed in three layouts. |
+| [lenzhang, bf78f15](https://github.com/lenzhang/UniXNU-xiaomipad8pro/commit/bf78f15a4) | Renew a touch hint on movement. Here the existing driver already renewed every report, even with a stationary finger. | Optional mode 3 keeps the 200 ms interval and limits renewals to once every 64 ms. Host tests only. |
+| [OPPO Pad Mini, 9c67c72](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release/commit/9c67c72a3) | The number of busy CPU cores affects the efficient clock on SM8845P. | No table changes here. The voltage and power measurements are specific to that SoC. |
+| [yzddmr6, 34fcef15](https://github.com/yzddmr6/onepluspad-2pro-macos/commit/34fcef15) | End a high voltage charging session before restarting. The TB323FU firmware owns that negotiation. | Eleven kernel logs show normal channel closure. The input voltage at the instant of reset is unknown. No charger change. |
+
+The baseline stays pinned. A change for Adreno 740 alone is insufficient reason to move the Adreno 840 userspace stack.
+The tests cover code paths individually. No result in this table establishes a speedup on the tablet.
+
+### More TB323FU reports
+
+[simonpham’s port for this tablet](https://github.com/simonpham/legion-y700-gen5-macos/commit/f787acacc)
+reports stale data when copying a newly cleared render target with a row pitch of 1,028 bytes.
+In our day116 sources, the large buffer copy already orders the command processor against the caches.
+The unaligned linear texture copy, small buffer copies and the edges of a larger 2D copy could miss part of that sequence.
+Of 20 local command-stream checks, 15 detected missing ordering in the original build. All 20 passed with a local
+experiment using the existing bulk-copy sequence, also with bulk DMA disabled. These checks examine commands.
+Pixel comparisons on the tablet are still pending. The same report’s findings about texture views and surface locks
+need separate tests.
+
+[izhyvaiev’s draft for Ath12kWifi](https://github.com/UniXNU/Ath12kWifi/pull/34) enables optional station power saving.
+The measurement came from a WCN7850 laptop. Our WCN7860 advertises the capability too. Leave it off here until
+multicast reception and wake behavior can be checked, including the concern raised in
+[PR 27](https://github.com/UniXNU/Ath12kWifi/pull/27).
