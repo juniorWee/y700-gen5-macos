@@ -208,5 +208,4 @@ Not checked: no kernel was linked with them, and neither ran on the tablet.
 - What keeps the tablet busy for 35 s and 18 s between the port losses. In test 55 the owner saw it vibrate and light up every few seconds.
 - Whether it also happens with the battery below 100 % or without a charger. No restart with a battery reading in its log was made that way.
 - **30 December, again:** a restart out of macOS during which the owner felt the tablet vibrate many times. The power chip's log (`pon249`): at least five starts by `SMPL`, each after
-  `UVLO`, four of them with `USB_CHARGER` as a second trigger. Battery 100 %, 4.53 V, charger and computer attached; Android came up at the end. That afternoon two tries to reach fastboot out
-  of Android also ended in macOS. Not known: whether it happens with nothing attached.
+  `UVLO`, four of them with `USB_CHARGER` as a second trigger. Battery 100 %, 4.53 V, charger and computer attached; Android came up at the end. Not known: whether it happens with nothing attached.

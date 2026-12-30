@@ -475,7 +475,7 @@ Since the look of 29 December. The base stays: UniXNU's `main` only moved its Na
 ### Taken: kernel 159, day113
 
 Tried on the tablet on 30 December, over ssh with pretended presses and then by the owner with the real buttons: the picture is taken. The owner also found a fault of ours: afterwards
-Shift and Command counted as held, so a click in the Dock showed the program in the Finder instead of opening it. Corrected in kernel 160 (day114, not run on the tablet yet;
+Shift and Command counted as held, so a click in the Dock showed the program in the Finder instead of opening it. Corrected in kernel 160 and confirmed by the owner on day115 (
 `baldur-platform.md`). Not tried yet: Control twice for Dictation, and Activity Monitor's own window. The code comes to this repository with the next push of `src/`.
 
 | What | From | Here |

@@ -1,7 +1,7 @@
 # The start menu: macOS or Android at power-on (Y700 Gen 5)
 
 Status 2026-12-30: **in the flash (`boot_b`): the tablet starts macOS by itself, no computer needed.** macOS answers the network 43 to 50 s after the restart. The menu, the key, both systems and the
-quiet start after it were tried by hand from RAM; from the flash macOS came twice by the countdown, and Android once by macOS's own request.
+quiet start after it were tried by hand from RAM; from the flash macOS comes by the countdown, and Android by macOS's own request, 6 of 6 since that request lies in the power chip ("The mark" below).
 
 ![The start menu](images/start-menu.png)
 
@@ -261,18 +261,30 @@ stage0 found it in roughly every fifth. What the power chip's own log says about
 - `pon249`: a restart out of macOS after which the owner felt the tablet vibrate again and again: at least five times the supply failed and the tablet started anew by itself (`SMPL`,
   `UVLO`, battery full at 4.53 V, charger and computer attached). RAM cannot live through that. The cause of the failing supply is open (`baldur-restart.md`).
 
-So "Restart into Android…" was a request, not a promise, and it is gone from the Y700 menu (day114): restart from the Apple menu and choose Android in the start menu. The counter of
+So "Restart into Android…" was a request, not a promise, and it left the Y700 menu for an afternoon (day114). With the mark below it is back (kernel 162, day116). The counter of
 unfinished starts lies in the same line of RAM and forgets as well. A warm reset, which would keep the supply on, was tried once (round 248, `baldur-reset=1`): macOS came again, and the power
 chip noted a hard reset like all others. The firmware offers the call and does not do what its name says.
 
-**The mark (kernel 161, a new stage0; built and tested on the Mac, not yet run on the tablet).** The same request also goes into two spare bytes of a small memory in the power chip, the kind
+**The mark (kernel 161, a new stage0): in the flash since 16:55, and it works.** The same request also goes into two spare bytes of a small memory in the power chip, the kind
 of memory in which the chip's own log lived through those failures. stage0 only reads it, and shows its usual menu with Android chosen, so there is a way past it; without a usable key it does
 not count. Whichever system comes up takes it away: macOS's kernel, or a script in Android (`next-android.sh`). A second failure in the middle of a start therefore finds it again. The code
 is `BaldurLab/NextStart.h` and `start/menu.c`. GPT-6.3 Astra reviewed it and found five faults, all corrected: taking the request back could report success while the mark stayed, two
-requests at once could mix, one failed look at the chip was final, the mark counted without a key, and the image builder took an old stage0. Still to be shown on the tablet: that the two
-bytes are free, and that they last.
+requests at once could mix, one failed look at the chip was final, the mark counted without a key, and the image builder took an old stage0.
 
-Until then `tools/lab-run.sh` asks the macOS that comes up instead of Android again, over ssh.
+| on the tablet, 30 December | result |
+|---|---|
+| the two bytes (PMK8850 `sdam@b600`, `0xb0` and `0xb1`) before the first use | zero, like everything around them; Android uses byte `0x50` of that memory |
+| written by Android, then a restart forced with the power key, macOS twice, fastboot, the new stage0 from RAM | still there; the menu chose Android and nobody pressed |
+| written by macOS (day115), then its ordinary restart | found by Android, which took it away |
+| **from the flash: Android, macOS, Android, nobody touches anything** | **4 of 4.** Android answers 88 to 90 s after the request, most of it macOS shutting down. The power chip's log has four lost supplies from this time |
+
+`tests/roundtrip.sh` does the last one. The image was written over the second version after a rehearsal on a copy (write, undo, write, an interrupted write and undo) and read back right.
+
+The mark also helps on the way out of Android: before `tools/to-fastboot.sh` restarts the tablet it sets the mark, because the loader sometimes misses the request for fastboot (three of five
+that afternoon, the last start after a hard reset). Then Android comes back by itself and the script can try again.
+
+**17:30: day116**, the same with the menu item, written over it after the same rehearsal; two more round trips, both good (88 and 89 s). Not tried yet: the menu item with a finger. The code of kernels 160 to 162 and of this stage0 comes to
+this repository with the next push of `src/`; what is there now still has the word in RAM alone.
 
 **12:53: the second write**, with that change. First from RAM with the owner: held on macOS, macOS starts at once. Then rehearsed as an update on a copy, then written over the first version, read back right. From the flash the owner chose Android with a short press
 and held the key: **good**, Android answered 31 s after the restart was asked for.
