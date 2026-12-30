@@ -1,0 +1,104 @@
+AIR: read typed-pointer stores and skip instruction debug annotations
+
+twhicewind-ctrl reported FUNCTION_BLOCK records 35 and 24 with Resolve:
+https://github.com/UniXNU/NativeMetal/issues/161
+
+A legacy STORE takes the stored type from its pointer, including when
+the value is a forward reference. Consume the value alone in this case.
+Preserve the pointer, value, alignment and volatile flag. Reject alignments
+that cannot fit the instruction. The debug records listed in LLVMBitCodes.h
+do not declare SSA values. BLOCKADDR_USERS (60) remains unsupported.
+
+Tested on generated typed-pointer bitcode and three local Metal entry
+points with and without compiler line tables. Application testing pending.
+
+--- a/cpp/air-to-nir/src/bitcode_reader.cpp
++++ b/cpp/air-to-nir/src/bitcode_reader.cpp
+@@ -110,12 +110,15 @@
+     FN_INST_PHI = 16,
+     FN_INST_ALLOCA = 19,
+     FN_INST_LOAD = 20,
++    FN_INST_STORE_OLD = 24,
+     FN_INST_EXTRACTVAL = 26,
+     FN_INST_INSERTVAL = 27,
+     FN_INST_CMP2 = 28,
+     FN_INST_VSELECT = 29,
+     FN_INST_INBOUNDS_GEP_OLD = 30,
++    FN_DEBUG_LOC_AGAIN = 33,
+     FN_INST_CALL = 34,
++    FN_DEBUG_LOC = 35,
+     FN_INST_FENCE = 36,
+     FN_INST_CMPXCHG_OLD = 37,
+     FN_INST_ATOMICRMW_OLD = 38,
+@@ -127,6 +130,12 @@
+     FN_INST_UNOP = 56,
+     FN_INST_FREEZE = 58,
+     FN_INST_ATOMICRMW = 59,
++    FN_DEBUG_RECORD_VALUE = 61,
++    FN_DEBUG_RECORD_DECLARE = 62,
++    FN_DEBUG_RECORD_ASSIGN = 63,
++    FN_DEBUG_RECORD_VALUE_SIMPLE = 64,
++    FN_DEBUG_RECORD_LABEL = 65,
++    FN_DEBUG_RECORD_DECLARE_VALUE = 66,
+ };
+ 
+ enum MetadataCode : uint32_t {
+@@ -1415,14 +1424,28 @@
+                         inst.operands = {ptr};
+                         return emit_inst(std::move(inst), true, false);
+                     }
++                    case FN_INST_STORE_OLD:
+                     case FN_INST_STORE: {
+                         size_t idx = 0;
+                         uint32_t ptr = 0, ptr_tid = 0, val = 0, val_tid = 0;
+-                        if (!pop_val_and_type(rec.vals, idx, cur_vid, ptr, ptr_tid) ||
+-                            !pop_val_and_type(rec.vals, idx, cur_vid, val, val_tid)) {
+-                            e = "INST_STORE malformed"; return false;
+-                        }
+-                        const uint32_t align_enc = idx < rec.vals.size() ? static_cast<uint32_t>(rec.vals[idx++]) : 0;
++                        if (!pop_val_and_type(rec.vals, idx, cur_vid, ptr, ptr_tid)) {
++                            e = "INST_STORE missing pointer"; return false;
++                        }
++                        if (rec.code == FN_INST_STORE_OLD) {
++                            // Typed pointers supply the stored type. Even a forward
++                            // reference to the value occupies just one field.
++                            if (rec.vals.size() - idx != 3) {
++                                e = "INST_STORE_OLD expects a value, alignment and volatile flag"; return false;
++                            }
++                            bool forward = false;
++                            val = resolve_rel_val(cur_vid, rec.vals[idx++], forward);
++                        } else if (!pop_val_and_type(rec.vals, idx, cur_vid, val, val_tid)) {
++                            e = "INST_STORE missing value"; return false;
++                        }
++                        const uint64_t align_enc = idx < rec.vals.size() ? rec.vals[idx++] : 0;
++                        if (align_enc > std::numeric_limits<uint32_t>::digits) {
++                            e = "INST_STORE alignment is not representable"; return false;
++                        }
+                         const bool is_vol = idx < rec.vals.size() ? (rec.vals[idx++] != 0) : false;
+                         AirInst inst;
+                         inst.kind = InstKind::Store;
+@@ -1692,11 +1715,20 @@
+                         inst.operands = {ptr, cmp, nw};
+                         return emit_inst(std::move(inst), true, false);
+                     }
++                    // Debug information attaches to instructions. It uses
++                    // neither a value ID nor a slot in the executable block.
++                    case FN_DEBUG_LOC:
++                    case FN_DEBUG_LOC_AGAIN:
++                    case FN_DEBUG_RECORD_VALUE:
++                    case FN_DEBUG_RECORD_DECLARE:
++                    case FN_DEBUG_RECORD_ASSIGN:
++                    case FN_DEBUG_RECORD_VALUE_SIMPLE:
++                    case FN_DEBUG_RECORD_LABEL:
++                    case FN_DEBUG_RECORD_DECLARE_VALUE:
++                        return true;
+                     default:
+-                        // Debug / annotation records inside FUNCTION_BLOCK (e.g. DEBUG_LOC=32, DEBUG_LOC_AGAIN=33)
+-                        if (rec.code == 32 || rec.code == 33 || rec.code == 45 || rec.code == 55) {
+-                            return true;
+-                        }
++                        // Preserve the pre-existing treatment of unrelated records.
++                        if (rec.code == 32 || rec.code == 45 || rec.code == 55) return true;
+                         e = "unsupported LLVM FUNCTION_BLOCK record code " + std::to_string(rec.code) +
+                             " in function " + fn->name;
+                         return false;

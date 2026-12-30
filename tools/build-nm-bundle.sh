@@ -84,8 +84,20 @@ git -C nm checkout -q FETCH_HEAD
 [ "$(git -C nm rev-parse HEAD)" = "$NM_COMMIT" ]
 git -C nm -c user.name=ci -c user.email=ci@invalid -c commit.gpgsign=false am -q "$W"/ci/patches/nativemetal-nm/*.patch
 echo "NativeMetal $NM_COMMIT + $(git -C nm rev-list --count "$NM_COMMIT"..HEAD) patches"
-# Our own changes, if any (kept as patches so that they can be read and dropped one by one).
-for p in "$P"/*.patch; do [ -f "$p" ] || continue; echo "local: $(basename "$p")"; patch -s -d nm -p1 < "$p"; done
+# Add changes to the AIR compiler to the inputs of nm-build-tag.py after
+# git am. The exact 0009 paired with Mesa 0023 already shipped with day116's
+# tag. Keep that one build reproducible, even if its patch is renamed.
+day116_air=2d927e46a3dcee2f9030c7a1dec68a24e14ca7298e4b8cde8da9ba28fede69ff
+for p in "$P"/*.patch; do
+  [ -f "$p" ] || continue
+  echo "local: $(basename "$p")"
+  patch -s -d nm -p1 < "$p"
+  if LC_ALL=C grep -Eq '^(\+\+\+|---)[[:space:]]+[^/]+/cpp/air-to-nir/' "$p"; then
+    if [ "$(shasum -a 256 < "$p" | cut -d' ' -f1)" != "$day116_air" ]; then
+      cp "$p" "ci/patches/nativemetal-nm/9-local-${p##*/}"
+    fi
+  fi
+done
 ux=$(python3 -I -c "import json;print(json.load(open('ci/pins/inputs.json'))['unixnu']['commit'])")
 if [ ! -f "ux/$ux" ]; then
   [ "${NM_OFFLINE:-0}" != 1 ] || { echo "UniXNU $ux missing offline"; exit 1; }
