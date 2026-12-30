@@ -23,12 +23,12 @@ drawn by `art.py`; both marks belong to their owners, and neither the generated 
 | you do | it does |
 |---|---|
 | nothing | the chosen system starts after 8 s |
-| press Volume Up (50 ms or longer) | the other card is chosen, the 8 s begin again |
-| hold Volume Up for 1.5 s | the chosen system starts at once |
+| press Volume Up (50 ms or longer) and let go | the other card is chosen, the 8 s begin again |
+| hold Volume Up for 1.5 s | the system that is chosen starts at once |
 | keep pressing | 15 s after stage0 began the chosen system starts, whatever the key does |
 
-- The highlight moves when the key goes down, also at the beginning of a long press. So from the normal menu a long press starts Android; a short press and then
-  a long one starts macOS.
+- The highlight moves when the key is let go, so a long press starts the card one sees chosen. Until the afternoon of 30 December it moved when the key went down: holding it on macOS
+  started Android, and the line below the cards did not say which key to hold. The owner stumbled over both. **The flash still holds that first version** until its next write.
 - The 15 s are there because of the watchdog (see Limits). The countdown on the screen knows them: a press after 12 s shows 3 s, not 8.
 - A press that begins just before the end of the 8 s still counts; at the end of the 15 s it does not. Contact breaks shorter than 20 ms do not end a press; pulses shorter than 50 ms are not one.
 - No menu and no waiting: when the tablet is only being charged (Android's kernel starts, for its charging screen), in the test image that always starts
