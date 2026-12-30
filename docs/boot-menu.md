@@ -28,7 +28,7 @@ drawn by `art.py`; both marks belong to their owners, and neither the generated 
 | keep pressing | 15 s after stage0 began the chosen system starts, whatever the key does |
 
 - The highlight moves when the key is let go, so a long press starts the card one sees chosen. Until the afternoon of 30 December it moved when the key went down: holding it on macOS
-  started Android, and the line below the cards did not say which key to hold. The owner stumbled over both. **The flash still holds that first version** until its next write.
+  started Android, and the line below the cards did not say which key to hold.
 - The 15 s are there because of the watchdog (see Limits). The countdown on the screen knows them: a press after 12 s shows 3 s, not 8.
 - A press that begins just before the end of the 8 s still counts; at the end of the 15 s it does not. Contact breaks shorter than 20 ms do not end a press; pulses shorter than 50 ms are not one.
 - No menu and no waiting: when the tablet is only being charged (Android's kernel starts, for its charging screen), in the test image that always starts
@@ -251,6 +251,11 @@ right. Then the write itself: read back from the flash, the hash is the image's.
 | **R5**: `sysctl debug.baldur_next_android=1` in macOS, then its ordinary restart | **good**: Android without a menu, with root, `Kernel code` at `cc210000`: from stage0. The RAM keeps the word |
 | fastboot out of Android | still reachable, as before: the way back in an emergency |
 | restart out of fastboot | macOS again, 43 s |
+| the owner's hands: power off and on, the countdown, a short press | **good** |
+| a long press | **not good**: see "The key and the countdown" for what was changed |
+
+**12:53: the second write**, with that change. First from RAM with the owner: held on macOS, macOS starts at once. Then rehearsed as an update on a copy, then written over the first version, read back right. From the flash the owner chose Android with a short press
+and held the key: **good**, Android answered 31 s after the restart was asked for.
 
 ## A quiet start
 
@@ -269,7 +274,7 @@ From the OKAY to a macOS that answers the network it took 62 s with 10 s of menu
 ## Limits
 
 - **One key.** Volume Down and Power are on the power chip, behind another bus, and are not read. No touch.
-- **Not seen on the tablet yet:** a start in charger mode through stage0, a start from power-off, the long press.
+- **Not seen on the tablet yet:** a start in charger mode through stage0.
 - **Android's updates**: one that writes `boot_b` removes the menu. This tablet gets none.
 - **The watchdog.** The firmware hands over a running 30 s watchdog (`board.toml` at `uefi-watchdog=1`, `BootReset.c`). We know of nothing that feeds it before
   macOS's kernel does, so the menu's time comes out of these 30 s: 8 s as a rule, 15 s at most. How much of it the rest of the way needs has not been measured.
