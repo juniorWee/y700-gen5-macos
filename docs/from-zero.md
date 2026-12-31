@@ -186,7 +186,8 @@ The build script replaces the sources and outputs in that directory. Run these c
     export BALDUR_NM_BUNDLE="$PWD/work/nmread/out/NMAdrenoMetal.bundle"
 
 Use the complete `nmread` directory once. It includes the first fourteen `nmdayg` patches, the Mesa compiler option in
-`mesa/0023` and the [surface readback change](readback.md) in 0015. The matching NativeMetal base is `e6fc48081f8c`.
+`mesa/0023`, the [surface readback change](readback.md) in 0015, and the [sample count fix](https://github.com/MiaM1ku/Y700-5th-Gen-macOS/pull/77)
+for small linear textures in 0016. The matching NativeMetal base is `e6fc48081f8c`.
 The expected shader cache tag is `c390c9c40f02` in `work/nmread/build-tag.txt`. The tag identifies the compiler inputs and
 does not certify the whole plug-in. The day116 image also selects `nm-fbf-gmem=4` and `nm-read=1`.
 

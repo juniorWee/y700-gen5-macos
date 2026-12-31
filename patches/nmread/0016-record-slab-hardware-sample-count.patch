@@ -1,0 +1,126 @@
+BSD-2-Clause-Patent. Adapted from the upstream patch by 1997shp.
+https://github.com/MiaM1ku/Y700-5th-Gen-macOS/pull/77
+
+Record the hardware sample count for slab-backed linear textures
+
+When MSAA is lowered to one hardware sample, the small linear texture
+slab path leaves _hwSampleCount unset. The render pass then reads the
+requested count from the descriptor and can reject a valid R8 and
+stencil attachment pair as a hardware sample mismatch.
+
+Record the effective count in the slab texture, as the ordinary texture
+allocation path does. Keep the requested sample count visible through
+the Metal descriptor and preserve the real mismatch guard.
+
+Backport the slab assignment from UniXNU/NativeMetal#73 (e82098e7).
+https://github.com/UniXNU/NativeMetal/commit/e82098e75482d1cfc76b7f04241c258767a0adfb
+
+Regression by 1997shp in MiaM1ku/Y700-5th-Gen-macOS#77 (9f43b352). It covers Stencil8 and Depth32Float_Stencil8
+pairs on both sides of the 64 KiB slab limit and rejects a true backing
+sample-count mismatch.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -37007,6 +37007,7 @@
+                 tex->_layerSizeBytes = 0u;
+                 tex->_bufferOffset = 0;
+                 tex->_nmPixelFormat = fmt;
++                tex->_hwSampleCount = (uint32_t)sampleCount;
+                 nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
+                 return tex;
+             }
+--- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+@@ -3275,6 +3275,84 @@
+     printf("PASS: test_r5_unload_shader_caches_and_iosurface_lru\n");
+ }
+
++static void test_small_linear_texture_lowered_samples(id<MTLDevice> dev) {
++    const char *previousEnv = getenv("NATIVE_METAL_SINGLE_SAMPLE");
++    const bool hadPreviousEnv = previousEnv != nullptr;
++    const std::string savedEnv = previousEnv ? previousEnv : "";
++    setenv("NATIVE_METAL_SINGLE_SAMPLE", "1", 1);
++
++    const auto makeTexture = [&](MTLPixelFormat format, NSUInteger width, NSUInteger height, NSUInteger samples) {
++        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
++                                                                                          width:width
++                                                                                         height:height
++                                                                                      mipmapped:NO];
++        desc.textureType = samples > 1 ? MTLTextureType2DMultisample : MTLTextureType2D;
++        desc.sampleCount = samples;
++        desc.storageMode = MTLStorageModePrivate;
++        desc.usage = MTLTextureUsageRenderTarget;
++        return [dev newTextureWithDescriptor:desc];
++    };
++    const auto makePass = [](id<MTLTexture> color, id<MTLTexture> stencil) {
++        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
++        pass.colorAttachments[0].texture = color;
++        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
++        pass.colorAttachments[0].storeAction = MTLStoreActionDontCare;
++        pass.stencilAttachment.texture = stencil;
++        pass.stencilAttachment.loadAction = MTLLoadActionClear;
++        pass.stencilAttachment.storeAction = MTLStoreActionDontCare;
++        if (stencil.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
++            pass.depthAttachment.texture = stencil;
++            pass.depthAttachment.loadAction = MTLLoadActionClear;
++            pass.depthAttachment.storeAction = MTLStoreActionDontCare;
++        }
++        return pass;
++    };
++
++    id<MTLCommandQueue> queue = [dev newCommandQueue];
++    assert(queue != nil);
++    const struct { NSUInteger width, height; bool slab; } cases[] = {
++        {8, 8, true}, {256, 252, true}, {256, 256, true}, {256, 257, false},
++    };
++    const MTLPixelFormat stencilFormats[] = {MTLPixelFormatStencil8, MTLPixelFormatDepth32Float_Stencil8};
++    for (const auto &test : cases) {
++        @autoreleasepool {
++            id<MTLTexture> color = makeTexture(MTLPixelFormatR8Unorm, test.width, test.height, 4);
++            assert(color != nil && color.sampleCount == 4);
++            assert(nm_v2_host_test_texture_layout(color) == NM_LAYOUT_LINEAR);
++            Ivar slab = class_getInstanceVariable(object_getClass(color), "_smallSlab");
++            assert(slab != nullptr && (object_getIvar(color, slab) != nil) == test.slab);
++            for (MTLPixelFormat format : stencilFormats) {
++                id<MTLTexture> stencil = makeTexture(format, test.width, test.height, 4);
++                assert(stencil != nil && stencil.sampleCount == 4);
++                assert(nm_v2_host_test_texture_hw_sample_count(stencil) == 1u);
++                id<MTLCommandBuffer> cb = [queue commandBuffer];
++                id<MTLRenderCommandEncoder> encoder = [cb renderCommandEncoderWithDescriptor:makePass(color, stencil)];
++                if (!encoder) {
++                    fprintf(stderr, "R8/stencil %lux%lu (slab=%d): %s\n", (unsigned long)test.width,
++                            (unsigned long)test.height, test.slab, cb.error.localizedDescription.UTF8String ?: "no encoder");
++                }
++                assert(encoder != nil && cb.error == nil);
++                assert(nm_v2_host_test_texture_hw_sample_count(color) == 1u);
++                [encoder endEncoding];
++            }
++        }
++    }
++
++    id<MTLTexture> lowered = makeTexture(MTLPixelFormatR8Unorm, 256, 257, 4);
++    assert(lowered != nil && nm_v2_host_test_texture_hw_sample_count(lowered) == 1u);
++    setenv("NATIVE_METAL_SINGLE_SAMPLE", "0", 1);
++    id<MTLTexture> real = makeTexture(MTLPixelFormatStencil8, 256, 257, 4);
++    assert(real != nil && nm_v2_host_test_texture_hw_sample_count(real) == 4u);
++    id<MTLCommandBuffer> mismatched = [queue commandBuffer];
++    assert([mismatched renderCommandEncoderWithDescriptor:makePass(lowered, real)] == nil);
++    assert([mismatched.error.localizedDescription isEqualToString:
++        @"stencil attachment hardware sampleCount must match render pass sampleCount"]);
++
++    if (hadPreviousEnv) setenv("NATIVE_METAL_SINGLE_SAMPLE", savedEnv.c_str(), 1);
++    else unsetenv("NATIVE_METAL_SINGLE_SAMPLE");
++    printf("PASS: lowered 4x linear textures match stencil backing on both sides of the slab limit\n");
++}
++
+ static void test_r7_single_sample_and_staging_pool(id<MTLDevice> dev) {
+     const char *origEnv = getenv("NATIVE_METAL_SINGLE_SAMPLE");
+     std::string savedEnv = origEnv ? std::string(origEnv) : std::string();
+@@ -6151,6 +6229,7 @@
+         NMV2_RUN_TEST(test_cpu_error_preserves_shared_desc_arena, dev);
+         NMV2_RUN_TEST(test_r4_purgeable_memory_chrome_and_gl_apis, dev);
+         NMV2_RUN_TEST(test_r5_unload_shader_caches_and_iosurface_lru, dev);
++        NMV2_RUN_TEST(test_small_linear_texture_lowered_samples, dev);
+         NMV2_RUN_TEST(test_r7_single_sample_and_staging_pool, dev);
+         NMV2_RUN_TEST(test_gbo_memory_pressure_trims_idle_bo_pools, dev);
+         NMV2_RUN_TEST(test_prst_pool_reinit_zeroes_recycled_textures, dev);
