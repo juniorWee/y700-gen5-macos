@@ -43,8 +43,52 @@ extern "C" void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2]
 extern "C" volatile uint32_t iceland_pm_lpm;           // macOS's Low Power Mode (BaldurPlatform; else the GPU driver's stand-in, 0)
 extern "C" processor_t cpu_to_processor(int cpu);
 extern "C" processor_t thread_bind(processor_t processor);
+extern "C" uint32_t y700_gpu_percent(void);
+extern "C" void iceland_gpu_telemetry(uint32_t *) __attribute__((weak_import));
+extern "C" int32_t baldur_platform_battery_temp_deci(void) __attribute__((weak_import));
 
 namespace {
+uint32_t limits[2] = {100, 100};
+int32_t temps[2] = {-1000, -1000};
+struct sysctl_oid controls[7];
+int control(struct sysctl_oid *, void *, int i, struct sysctl_req *r)
+{
+    if (i >= 2) {
+        int32_t v = -1000;
+        if (i < 4) v = __atomic_load_n(&temps[i - 2], __ATOMIC_RELAXED);
+        if ((i == 4 || i == 5) && iceland_gpu_telemetry) {
+            uint32_t data[6] = {};
+            iceland_gpu_telemetry(data);
+            v = (int32_t)data[i == 4 ? 3 : 0];
+        }
+        if (i == 6 && baldur_platform_battery_temp_deci) v = baldur_platform_battery_temp_deci();
+        return SYSCTL_OUT(r, &v, sizeof(v));
+    }
+    int changed = 0;
+    uint32_t v = __atomic_load_n(&limits[i], __ATOMIC_RELAXED);
+    const int e = sysctl_io_number(r, v, sizeof v, &v, &changed);
+    if (e || !changed) return e;
+    if (v < 50 || v > 100) return EINVAL;
+    __atomic_store_n(&limits[i], v, __ATOMIC_RELAXED);
+    return 0;
+}
+void registerControls()
+{
+    static const char *const names[] = {"y700_cpu_cap", "y700_gpu_cap", "y700_cpu0", "y700_cpu1", "y700_gpu", "y700_mhz", "y700_battery"};
+    for (int i = 0; i < 7; ++i) {
+        auto &o = controls[i];
+        o.oid_parent = &sysctl__debug_children;
+        o.oid_number = OID_AUTO;
+        o.oid_kind = CTLTYPE_INT | (i < 2 ? CTLFLAG_RW : CTLFLAG_RD) | CTLFLAG_LOCKED | CTLFLAG_OID2;
+        o.oid_name = names[i];
+        o.oid_arg2 = i;
+        o.oid_handler = control;
+        o.oid_fmt = "I";
+        o.oid_descr = "Y700 performance level ceiling (%), temperature (0.1 C) or GPU MHz";
+        o.oid_version = SYSCTL_OID_VERSION;
+        sysctl_register_oid(&o);
+    }
+}
 
 constexpr uint32_t kTx = 0x100;                          // request area in the shared memory
 constexpr uint32_t kDoorbell = 0x104;                    // mailbox channel 0, command word
@@ -411,6 +455,7 @@ void worker(void *, wait_result_t)
             if (want > warm && want > low) want = warm > low ? warm : low;
             if (const uint32_t cap = top[d] * kSaving[d] / 100; __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) && want > cap) want = cap;
             if (rest && want > low) want = low;
+            __atomic_store_n(&temps[d], t, __ATOMIC_RELAXED);
             lastTemp[d] = t;
             now[d] = want;
             gHeat.look(d, {ms, t, set[d], want, baldur_heat::without(ceiling[d], warm, low, __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) ? top[d] * kSaving[d] / 100 : top[d], rest), top[d]});
@@ -444,6 +489,8 @@ void worker(void *, wait_result_t)
             else if (load && gLoads.known && gLoads.governed)                       // too soon after the last look: as it is, but never above what is allowed
                 for (unsigned d = 0; d < 2; ++d) want[d] = set[d] < now[d] ? set[d] : now[d];
             for (unsigned d = 0; d < 2; ++d) {
+                const uint32_t maxUser = top[d] * __atomic_load_n(&limits[0], __ATOMIC_RELAXED) / 100;
+                if (maxUser && want[d] > maxUser) want[d] = maxUser;
                 if (!top[d] || want[d] == set[d]) continue;
                 if (setLevel(d, want[d])) {
                     set[d] = want[d];
@@ -510,6 +557,8 @@ void baldur_cpu_moved(void)
 
 bool baldur_load_follows(void) { return !gLoadAb || gLoads.governed; }
 
+uint32_t y700_gpu_percent(void) { return __atomic_load_n(&limits[1], __ATOMIC_RELAXED); }
+
 void baldur_cpufreq_start(void)
 {
     (void)PE_parse_boot_argn("baldur-cpu", &gPercent, sizeof(gPercent));
@@ -530,6 +579,7 @@ void baldur_cpufreq_start(void)
     gBoostOid.oid_descr = "BaldurCpuFreq: 1 the highest clocks allowed while a finger or pictures are there";
     gBoostOid.oid_version = SYSCTL_OID_VERSION;                // without it the kernel drops an OID2 entry: "unknown oid" (round 71)
     sysctl_register_oid(&gBoostOid);
+    registerControls();
     gAsTouchedOid = gBoostOid;
     gAsTouchedOid.oid_link = {};
     gAsTouchedOid.oid_number = OID_AUTO;

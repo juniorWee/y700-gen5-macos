@@ -1373,6 +1373,7 @@ static uint32_t gpuDcvsLevelFor(uint64_t hz, uint32_t top) {
     return l;
 }
 extern "C" void iceland_gpu_activity_notify(uint32_t busyPct) __attribute__((weak_import));
+extern "C" uint32_t y700_gpu_percent(void);
 extern "C" bool baldur_load_follows(void) __attribute__((weak_import));   // BaldurPower: false in the other half of baldur-cpu-ab's comparison
 extern "C" int32_t iceland_soc_max_temp_deci(void) __attribute__((weak_import));
 extern "C" int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
@@ -1710,6 +1711,9 @@ static void gpuDcvsThread(void *, wait_result_t) {
                            (__atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) != 0u);
         uint32_t top = (thermalTop < topMax) ? thermalTop : topMax;
         if (lpmOn && uiFloorLvl < top) top = uiFloorLvl;
+        const uint32_t userLevel = topMax * y700_gpu_percent() / 100;
+        const uint32_t capLevel = userLevel < minLevel ? minLevel : userLevel;
+        if (top > capLevel) top = capLevel;
         const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
         const bool uiActive = inputActive || uiBurstActive;
         uint32_t floor = minLevel;
