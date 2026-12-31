@@ -28,6 +28,9 @@ As of 30 December 2026, macOS starts, logs in by itself and shows the desktop at
 <p align="center"><img src="docs/images/start-menu.png" width="75%" alt="The menu that starts macOS or Android"></p>
 <p align="center"><sub>Our own start menu: a short press of Volume Up switches, a long one starts at once. The picture is the menu program's own output.</sub></p>
 
+<p align="center"><img src="docs/images/y700-menu.png" width="75%" alt="The Y700 menu in English, with the light ring, battery, torch, sound effect and orientation submenus"></p>
+<p align="center"><sub>Our own Y700 menu in the menu bar. Left: the whole menu. Right: its submenus for the light ring, battery, torch, sound effect and orientation. It follows the system's language, English or Chinese. Taken from the panel on 31 December 2026 and arranged into one picture; what has been tried of it is in the table below.</sub></p>
+
 ### Status
 
 "Verified" means it ran on this tablet. "Partly" means some of it did, see the notes. "Not tried yet" means the code is in the image and nobody has used it. Every driver has a page of its own (`docs/baldur-*.md`): boot arguments, log lines, what is verified.
