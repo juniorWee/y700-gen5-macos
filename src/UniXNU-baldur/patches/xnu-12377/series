@@ -62,3 +62,5 @@
 0134-baldur-video-plugin-view.patch
 # Memory: 133 of the 892 MiB of RAM below macOS's window, tested page by page first (boot argument baldur-more-memory, off).
 0135-baldur-more-memory.patch
+# Measuring: who waits how long for the lock of a driver's connection (boot argument baldur-gpu-calls, off).
+0136-baldur-connection-lock-times.patch

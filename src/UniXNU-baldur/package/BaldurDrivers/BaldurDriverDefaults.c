@@ -9,6 +9,8 @@ STAND_IN(clock)
 STAND_IN(backlight)
 STAND_IN(platform)
 STAND_IN(usb)
+STAND_IN(pointer)
+STAND_IN(mouse)
 __attribute__((weak, visibility("hidden"))) void baldur_platform_early(void) { }
 __attribute__((weak, visibility("hidden"))) void baldur_bluetooth_early(void) { }
 STAND_IN(bluetooth)
@@ -21,6 +23,9 @@ STAND_IN(camera)
 STAND_IN(sd)
 STAND_IN(video)
 STAND_IN(torch)
+STAND_IN(ring)
+__attribute__((weak, visibility("hidden"))) void baldur_ring_panel(void) { }
+__attribute__((weak, visibility("hidden"))) void baldur_ring_battery(void) { }
 __attribute__((weak, visibility("hidden"))) bool baldur_sd_shutdown(void) { return true; }
 __attribute__((weak, visibility("hidden"))) _Bool baldur_haptics_click(unsigned kind) { (void)kind; return 0; }
 __attribute__((weak, visibility("hidden"))) _Bool baldur_audio_effect(unsigned which) { (void)which; return 0; }
@@ -37,3 +42,4 @@ __attribute__((weak, visibility("hidden"))) void baldur_sensors_service(unsigned
 __attribute__((weak, visibility("hidden"))) unsigned baldur_sensors_pace(unsigned ms) { return ms; }
 __attribute__((weak, visibility("hidden"))) bool baldur_wifi_ethernet_start(void) { return false; }
 __attribute__((weak, visibility("hidden"))) int baldur_platform_battery_temp_deci(void) { return -1000; }   // "not known"
+__attribute__((weak, visibility("hidden"))) int baldur_platform_battery_charge(void) { return -1; }         // the same

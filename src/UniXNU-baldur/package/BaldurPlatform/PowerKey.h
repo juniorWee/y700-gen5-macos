@@ -51,6 +51,7 @@ public:
         return Act::None;
     }
     void tap(uint64_t now) {if (state_ == Up) state_ = Tap, since_ = now;}
+    void forget() {if (state_ == Held) state_ = Up;}                    // the press was something else's (KeyCombo.h)
     bool reported() const {return state_ == Long || state_ == Tap;}     // the key as macOS sees it
     bool busy() const {return state_ != Up;}
 };

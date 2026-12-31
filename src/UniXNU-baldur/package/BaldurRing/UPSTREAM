@@ -1,0 +1,14 @@
+BaldurRing was written for the TB323FU (baldur). Licence: BSD-2-Clause-Patent (LICENSE). What it builds on:
+
+- joonhoekim/tb323fu-linux, kernel/patches/0048-leds-rgb-add-Awinic-AW22127-driver.patch and
+  0154-leds-rgb-aw22127-Add-color-effects-and-zones-set-the.patch (Joonhoe Kim, GPL-2.0, tested on this tablet by its author): facts only, no code:
+  the registers and the values they are given, their order, how a command goes through the mailbox, the layout of the two commands, the codes of
+  the currents, that the current register takes writes only while the chip works, 30 mA as the most that Lenovo's software uses, how long the ring
+  is dark for a command. The author names Awinic's GPL driver leds-aw22xxx.c and Lenovo's effect files as his sources; neither was read here.
+- Read from this tablet's device tree: aw22xxx_led@6a on i2c@a94000 with its neighbours, GPIO 52 and 53, the reset pin (PMH0110 with address 3,
+  GPIO 11, led_reset_ctrl_default), the vendor's settings (imax 3, brightness 0x80).
+- package/BaldurDp/BaldurDpSwitch.h: how the two pins are taken and given back on this bus. The I2C master is package/BaldurBacklight/BitI2c.h.
+- package/BaldurTorch/TorchSpmi.h: the way to the PMIC. package/BaldurUsb/BaldurUsbRails.h: what a PMIC pin of this kind says of itself.
+- Linux, drivers/pinctrl/qcom/pinctrl-spmi-gpio.c (GPL-2.0): facts only, no code: what the PMIC pin's subtype and registers 0x40 to 0x46 mean.
+- package/BaldurHaptics: the form of the service.
+- The looks, colours, borders, the 10 mA, the list of allowed writes and the reading back are our own.

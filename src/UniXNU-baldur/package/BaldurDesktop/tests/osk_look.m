@@ -8,6 +8,8 @@
 static NSMutableString *sent;
 static bool secretNow, lockedNow, visible;
 static int failures;
+static CGEventFlags lastFlags;      // what the next click would have
+static int shifts;                 // Shift goes out around its key: counted, not written down
 static NSRect screenAll;
 
 static void record(CGEventRef e) {
@@ -22,6 +24,8 @@ static void record(CGEventRef e) {
     CGEventKeyboardGetUnicodeString(e, 20, &n, text);
     const int code = (int)CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
     @synchronized(sent) {
+        lastFlags = f;
+        if (code == 0x38) { shifts += type == kCGEventFlagsChanged ? f & kCGEventFlagMaskShift ? 1 : -1 : 1000; return; }
         if (type == kCGEventFlagsChanged) [sent appendFormat:@"[%@]", mods];
         if (type != kCGEventKeyDown) return;
         NSDictionary *named = @{@0x33: @"<del>", @0x24: @"<ret>", @0x35: @"<esc>", @0x30: @"<tab>", @0x7b: @"<left>", @0x7c: @"<right>", @0x7d: @"<down>", @0x7e: @"<up>", @0x31: @" "};
@@ -130,6 +134,13 @@ static void expect(const char *what, NSString *text) {
     failures += !ok;
     printf("%s %-46s %s\n", ok ? "ok  " : "FAIL", what, got.UTF8String);
     if (!ok) printf("     expected %s\n", text.UTF8String);
+    const CGEventFlags down = lastFlags & (kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand);
+    if (shifts || (down && !osk_mods(gMods))) { ++failures; printf("FAIL %s: a modifier stays down for the next click, %#llx, Shift %d\n", what, down, shifts); shifts = 0; }
+}
+static void check(const char *what, bool ok);
+static void twoButtons(void) {     // the tablet's two buttons
+    baldurKeysPicture();
+    expect("both buttons", @"[@]+@#14[]");
 }
 static void check(const char *what, bool ok) { failures += !ok; printf("%s %s\n", ok ? "ok  " : "FAIL", what); }
 static bool quiet(void) {       // nothing held, nothing on
@@ -204,6 +215,7 @@ static void play(void) {
     check("shown at the bottom", there() && baldurKeysShown() && !dockedAtTop());
     language(false, false);
     type("hello"); type(" "); expect("English", @"hello ");
+    twoButtons();
     tap(find(OskModifier, NULL, OskShift)); type("ab"); expect("Shift for one letter", @"Ab");
     down(1, find(OskModifier, NULL, OskShift)); type("ab"); idle(0.55); up(1); type("c"); expect("Shift held", @"ABc");
     down(0, find(OskText, "h", 0)); down(1, find(OskText, "i", 0)); up(0); up(1); expect("two fingers overlapping", @"hi");
@@ -212,7 +224,7 @@ static void play(void) {
     down(0, q); palm(0); expect("a palm", @"");
     tap(find(OskModifier, NULL, OskCommand)); type("a"); type("b"); expect("Command, then a", @"[@]@#00[]b");
     down(1, find(OskModifier, NULL, OskControl)); type("cc"); idle(0.55); up(1); expect("Control held", @"[^]^#08^#08[]");
-    tap(find(OskCopy, NULL, -1)); tap(find(OskPaste, NULL, -1)); tap(find(OskEscape, NULL, -1)); tap(find(OskTab, NULL, -1)); expect("helpers", @"@#08@#09<esc><tab>");
+    tap(find(OskCopy, NULL, -1)); tap(find(OskPaste, NULL, -1)); tap(find(OskEscape, NULL, -1)); tap(find(OskTab, NULL, -1)); expect("helpers", @"[@]@#08[][@]@#09[]<esc><tab>");
     down(0, find(OskDelete, NULL, -1)); idle(0.75); up(0); idle(0.2); settle();
     @synchronized(sent) { printf("     delete held 0.75 s: %lu times\n", sent.length / 5); check("delete repeats and stops", sent.length >= 20 && sent.length <= 30); [sent setString:@""]; }
     tap(find(OskPage, NULL, OskNumbers)); type("1"); tap(find(OskText, "@", 0)); type(" "); check("space leads back to the letters", gMode.page == OskLetters); expect("numbers", @"1@ ");

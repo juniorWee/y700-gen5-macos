@@ -133,7 +133,7 @@ struct Tracker {
     }
 
     // One reading of the controller. mayDraw false (the screen is dark): the pen leaves, and one that was near then says nothing until it has gone.
-    void feed(const uint8_t *p, uint64_t ms, uint32_t turn, bool mayDraw, Reports &r)
+    Kind feed(const uint8_t *p, uint64_t ms, uint32_t turn, bool mayDraw, Reports &r)
     {
         bool same = true;
         for (unsigned i = 0; i < kBlock; ++i) same = same && block[i] == p[i], block[i] = p[i];
@@ -144,20 +144,20 @@ struct Tracker {
         if (kind == Kind::Data && !same) ++blocks;
         if (kind != Kind::Data || still) {
             quiet(ms, turn, kind == Kind::Away, r);
-            return;
+            return kind;
         }
         if (same && ms - blockMs >= kStillMs) {
             still = true;
             leave(ms, turn, r);
-            return;
+            return kind;
         }
         dataMs = ms;
         if (!mayDraw) gagged = true;
         if (gagged) {
             leave(ms, turn, r);
-            return;
+            return kind;
         }
-        if (same && here) return;                       // nothing new
+        if (same && here) return kind;                       // nothing new
         // The second button makes the pen an eraser. macOS asks which end it is when the pen comes near and not again: so it leaves and comes back.
         if (here && s.second != inverted) leave(ms, turn, r);
         const bool touching = s.pressure > 0;
@@ -171,6 +171,7 @@ struct Tracker {
         here = true;
         tip = touching;
         put(r, uint8_t(flags | (touching ? kTip : 0)), turn);
+        return kind;
     }
 
     // Nothing from the pen this time (away: the controller says that there is none), or the controller could not be read.

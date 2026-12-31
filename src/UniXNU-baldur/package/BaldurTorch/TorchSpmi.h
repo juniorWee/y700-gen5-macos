@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The way to the flash LED block: the PMIC arbiter (version 8), its bus 0. Reads go through the block's observer channel, which cannot write;
+// The way to one block of a PMIC, for the torch the flash LED block: the PMIC arbiter (version 8), its bus 0. package/BaldurRing uses this file for
+// a PMIC pin. Reads go through the block's observer channel, which cannot write;
 // writes through the block's own channel, which is mapped only when the arbiter's table gives the block to us (execution environment 0). Both
 // channels belong to this one block, so no lock with the other users of the arbiter is needed. Windows and commands are those that
 // package/BaldurClock (reads), package/BaldurCamera and package/BaldurWifi (writes) use on this tablet.
@@ -8,7 +9,9 @@
 #include <IOKit/IOLib.h>
 #include "TorchHw.h"
 
+#ifndef BT_LOG                                  // a driver that borrows this file names itself
 #define BT_LOG(format, ...) IOLog("BALDUR Torch: " format "\n", ##__VA_ARGS__)
+#endif
 
 namespace baldur_torch {
 
@@ -50,6 +53,14 @@ struct Window {
 #endif
 };
 
+struct Block {
+    uint32_t peripheral;                        // PMIC address << 8 | peripheral
+    uint8_t type;
+    int subtype;                                // -1: any
+    const char *name;
+};
+constexpr Block kFlashLed = {kPeripheral, kType, kSubtype, "the flash LED block"};
+
 class Bus {
     // live.dts arbiter@c400000 "core", "chnl_map", "chnls", "obsrvr" (qcom,ee = 0) and its bus 0, spmi@c426000 "chnl_owner". The other bus,
     // spmi@c437000, has channels and a table of its own behind those of bus 0; the PMH0101 is not on it.
@@ -58,6 +69,7 @@ class Bus {
     static constexpr uint32_t kDone = 1u << 0, kErrors = 0x3e;          // failed, denied, dropped; version 8.5 uses two bits more
 
     Window observer_, own_;
+    const Block block_;
 
     // One byte, or a negative error.
     static int transfer(const Window &channel, uint32_t command)
@@ -85,6 +97,8 @@ class Bus {
     }
 
 public:
+    constexpr explicit Bus(const Block &block = kFlashLed) : block_(block) {}
+
     uint32_t errors = 0;
     int last = 0;                               // the last error
 
@@ -100,9 +114,9 @@ public:
             count = core.get(4) & 0x1fff;       // of bus 0, whose channels come first
             for (uint32_t n = 0; version >> 28 == 8 && n < count && n < 0x2000; ++n) {
                 const uint32_t word = map.get(4 * n);
-                if (!word || (word & 0x1fff) != kPeripheral) continue;
+                if (!word || (word & 0x1fff) != block_.peripheral) continue;
                 const uint32_t who = owners.get(4 * n) & 7;
-                BT_LOG("channel %u of bus 0 (entry %08x) is for peripheral %03x and belongs to execution environment %u%s", n, word, kPeripheral, who,
+                BT_LOG("channel %u of bus 0 (entry %08x) is for peripheral %03x and belongs to execution environment %u%s", n, word, block_.peripheral, who,
                        who ? "" : ", ours");
                 if (channel >= 0 && (who || !owner)) continue;          // the first one, unless a later one is ours
                 channel = int(n), entry = word, owner = who;
@@ -110,7 +124,8 @@ public:
         }
         core.close(), map.close(), owners.close();
         if (channel < 0) {
-            BT_LOG("PMIC arbiter %08x, %u channels on bus 0: %s", version, count, version >> 28 == 8 ? "none is for the flash LED block" : "not the version 8 that these addresses belong to");
+            if (version >> 28 == 8) BT_LOG("PMIC arbiter %08x, %u channels on bus 0: none is for %s", version, count, block_.name);
+            else BT_LOG("PMIC arbiter %08x, %u channels on bus 0: not the version 8 that these addresses belong to", version, count);
             return false;
         }
         BT_LOG("PMIC arbiter %08x, %u channels on bus 0: using channel %d (entry %08x, owner %u)", version, count, channel, entry, owner);
@@ -121,15 +136,21 @@ public:
     }
 
     // The channel that writes, and only after the block at its other end has said through it that it is the one the observer sees.
-    bool openOwn()
+    // anyType: for a memory of the PMIC (SDAM), where both channels have to say the same type and nothing more is known.
+    bool openOwn(bool anyType = false)
     {
         if (!own_.open(kOwn + 0x200 * uint64_t(channel_), 0x200)) return false;
         const int type = steady(own_, Type), subtype = steady(own_, Subtype);
-        if (type == kType && subtype == kSubtype) return true;
-        BT_LOG("our own channel says type %x.%x, not %x.%x: nothing is written", type, subtype, kType, kSubtype);
+        if (anyType && type > 0 && type < 0xff && type == steady(observer_, Type) && subtype >= 0 && subtype == steady(observer_, Subtype)) {
+            BT_LOG("%s: type %x.%x", block_.name, type, subtype);
+            return true;
+        }
+        if (!anyType && type == block_.type && subtype >= 0 && (block_.subtype < 0 || subtype == block_.subtype)) return true;
+        BT_LOG("our own channel says type %x.%x, not %x.%x: nothing is written", type, subtype, block_.type, block_.subtype);
         own_.close();
         return false;
     }
+    void close() {observer_.close(), own_.close();}
     bool writable() const {return own_.va != nullptr;}
 
     bool read(uint8_t reg, uint8_t *value)

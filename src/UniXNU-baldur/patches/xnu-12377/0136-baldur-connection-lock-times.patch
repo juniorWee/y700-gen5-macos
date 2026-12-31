@@ -1,0 +1,124 @@
+Subject: [PATCH] IOKit: tell how long a connection's lock was waited for and held (boot argument baldur-gpu-calls)
+
+A connection's calls hold its lock together, mapping memory takes it alone and so waits for every call under way. The clock is read before the
+lock is asked for, when it is there and before it is left; package/adreno840/LockTimes.cpp is told afterwards. The pointer is NULL without the word:
+then nothing is measured. The lock is taken and left exactly as before.
+
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -599,6 +599,33 @@
+ 	kIPCLockWrite = 2
+ };
+ 
++/*
++ * baldur: who waits how long for a connection's lock, and who holds it meanwhile. Set by package/adreno840/LockTimes.cpp (boot argument
++ * baldur-gpu-calls=1); NULL, the default: nothing is measured. Told by the same thread once it has left the lock. what: an external
++ * method's selector, or one of the numbers below; input: the method's, which may name another method in it; times: mach_absolute_time.
++ */
++extern "C" void (*baldur_connection_lock_told)(const void * client, uint32_t what, bool alone, const void * input, uint32_t bytes,
++    uint64_t asked, uint64_t got, uint64_t left);
++void (*baldur_connection_lock_told)(const void *, uint32_t, bool, const void *, uint32_t, uint64_t, uint64_t, uint64_t) = NULL;
++enum {
++	kBaldurLockMap    = 0x80000001,
++	kBaldurLockUnmap  = 0x80000002,
++	kBaldurLockShared = 0x80000003
++};
++static inline uint64_t
++baldurLockTime(void)
++{
++	return __improbable(__atomic_load_n(&baldur_connection_lock_told, __ATOMIC_RELAXED) != NULL) ? mach_absolute_time() : 0;
++}
++static inline void
++baldurLockTold(const void * client, uint32_t what, int locking, const void * input, uint32_t bytes, uint64_t asked, uint64_t got, uint64_t left)
++{
++	void (*told)(const void *, uint32_t, bool, const void *, uint32_t, uint64_t, uint64_t, uint64_t) = __atomic_load_n(&baldur_connection_lock_told, __ATOMIC_ACQUIRE);
++	if (__improbable(told != NULL && asked && got && left && locking != kIPCLockNone)) {
++		told(client, what, locking == kIPCLockWrite, input, bytes, asked, got, left);
++	}
++}
++
+ void
+ IOUserClient::ipcEnter(int locking)
+ {
+@@ -5242,7 +5269,10 @@
+ 
+ 	IOStatisticsClientCall();
+ 
++	const int baldurLocking = client->defaultLocking ? kIPCLockWrite : kIPCLockNone;
++	const uint64_t baldurAsked = baldurLockTime();
+ 	client->ipcEnter(client->defaultLocking ? kIPCLockWrite : kIPCLockNone);
++	const uint64_t baldurGot = baldurLockTime();
+ 
+ 	err = client->clientMemoryForType(memory_type, &options, &memory );
+ 
+@@ -5297,7 +5327,9 @@
+ 		err = kIOReturnSuccess;
+ 	}
+ 
++	const uint64_t baldurLeft = baldurLockTime();
+ 	client->ipcExit(client->defaultLocking ? kIPCLockWrite : kIPCLockNone);
++	baldurLockTold(client, kBaldurLockShared, baldurLocking, NULL, 0, baldurAsked, baldurGot, baldurLeft);
+ 
+ 	return err;
+ }
+@@ -5324,7 +5356,10 @@
+ 
+ 	IOStatisticsClientCall();
+ 
++	const int baldurLocking = client->defaultLocking ? kIPCLockWrite : kIPCLockNone;
++	const uint64_t baldurAsked = baldurLockTime();
+ 	client->ipcEnter(client->defaultLocking ? kIPCLockWrite : kIPCLockNone);
++	const uint64_t baldurGot = baldurLockTime();
+ 	map = client->mapClientMemory64( memory_type, into_task, flags, *address );
+ 
+ 	if (map) {
+@@ -5358,7 +5393,9 @@
+ 		err = kIOReturnBadArgument;
+ 	}
+ 
++	const uint64_t baldurLeft = baldurLockTime();
+ 	client->ipcExit(client->defaultLocking ? kIPCLockWrite : kIPCLockNone);
++	baldurLockTold(client, kBaldurLockMap, baldurLocking, NULL, 0, baldurAsked, baldurGot, baldurLeft);
+ 
+ 	return err;
+ }
+@@ -5437,7 +5474,10 @@
+ 
+ 	IOStatisticsClientCall();
+ 
++	const int baldurLocking = client->defaultLocking ? kIPCLockWrite : kIPCLockNone;
++	const uint64_t baldurAsked = baldurLockTime();
+ 	client->ipcEnter(client->defaultLocking ? kIPCLockWrite : kIPCLockNone);
++	const uint64_t baldurGot = baldurLockTime();
+ 	err = client->clientMemoryForType((UInt32) memory_type, &options, &memory );
+ 
+ 	if (memory && (kIOReturnSuccess == err)) {
+@@ -5475,7 +5515,9 @@
+ 		}
+ 	}
+ 
++	const uint64_t baldurLeft = baldurLockTime();
+ 	client->ipcExit(client->defaultLocking ? kIPCLockWrite : kIPCLockNone);
++	baldurLockTold(client, kBaldurLockUnmap, baldurLocking, NULL, 0, baldurAsked, baldurGot, baldurLeft);
+ 
+ 	return err;
+ }
+@@ -7157,13 +7199,18 @@
+ {
+ 	IOReturn ret;
+ 
++	const int baldurLocking = defaultLocking ? (defaultLockingSingleThreadExternalMethod ? kIPCLockWrite : kIPCLockRead) : kIPCLockNone;
++	const uint64_t baldurAsked = baldurLockTime();
+ 	ipcEnter(defaultLocking ? (defaultLockingSingleThreadExternalMethod ? kIPCLockWrite : kIPCLockRead) : kIPCLockNone);
++	const uint64_t baldurGot = baldurLockTime();
+ 	if (uc2022) {
+ 		ret = ((IOUserClient2022 *) this)->externalMethod(selector, (IOExternalMethodArgumentsOpaque *) args);
+ 	} else {
+ 		ret = externalMethod(selector, args);
+ 	}
++	const uint64_t baldurLeft = baldurLockTime();
+ 	ipcExit(defaultLocking ? (defaultLockingSingleThreadExternalMethod ? kIPCLockWrite : kIPCLockRead) : kIPCLockNone);
++	baldurLockTold(this, selector & 0x7fffffff, baldurLocking, args ? args->structureInput : NULL, args ? args->structureInputSize : 0, baldurAsked, baldurGot, baldurLeft);
+ 	unixnu_note_uc_call(this, selector, args, ret);
+ 
+ 	return ret;

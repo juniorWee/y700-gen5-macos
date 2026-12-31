@@ -214,7 +214,13 @@ static inline void osk_mod_down(OskSticky s[OskMods], int m, double now, OskModC
         s[m].on = true;
         s[m].since = now;
         if (changed) changed(context, (OskMod)m, true);
-    } else if (!s[m].locked && !s[m].used && now - s[m].since < 0.4) s[m].locked = true;
+    } else if (s[m].fingers == 1 && !s[m].locked && !s[m].used && now - s[m].since < 0.4) {
+        s[m].locked = true;
+        s[m].on = false;                // pressed twice for macOS, too: it counts them (Control twice for Dictation; yzddmr6 292fbec)
+        if (changed) changed(context, (OskMod)m, false);
+        s[m].on = true;
+        if (changed) changed(context, (OskMod)m, true);
+    }
     else if (s[m].fingers == 1) osk_mod_off(s, m, changed, context);
 }
 static inline void osk_mod_up(OskSticky s[OskMods], int m, double now, OskModChanged changed, void *context) {

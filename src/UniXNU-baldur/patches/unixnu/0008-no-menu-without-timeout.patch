@@ -1,0 +1,23 @@
+Subject: [PATCH] UniXNULib: with timeout = 0 no menu is drawn
+
+This tablet's firmware has no button driver, so UniXNU's menu stood there for its three seconds and nobody could use it. The start menu in front
+of the firmware (docs/boot-menu.md) has the choice. When the entry fails, the menu with the error appears as before.
+---
+--- a/package/UniXNUPkg/Library/UniXNULib/Menu.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Menu.c
+@@ -119,6 +119,15 @@ UniXNUMenuRun (
+     RemainingMs = Config->Timeout * 1000;
+   }
+ 
++  //
++  // timeout = 0: the default starts and nobody can choose, so nothing is drawn and the picture on the screen stays.
++  // When an entry has failed, Countdown is FALSE and the menu with its message appears as always.
++  //
++  if (Countdown && (RemainingMs == 0)) {
++    UniXNULog ("menu: timeout 0, booting default without a menu");
++    return Config->DefaultIndex;
++  }
++
+   RotateMs = Config->RotateSeconds * 1000;
+   if (!HasInput && (RotateMs == 0)) {
+     RotateMs = DEFAULT_ROTATE_SEC * 1000;

@@ -8,8 +8,10 @@
 #include <notify.h>
 #include <sys/sysctl.h>
 #include "HardwareGpu.h"
+#include "MenuIcons.h"
 #include "PanelLiftMessage.h"
 #include "PanelProfile.h"
+#include "RingMenu.h"
 #include "TorchSwitch.h"
 #include "rotate/Portrait.h"
 
@@ -151,8 +153,25 @@ static NSPanel *keyboardButton(void (^pressed)(void)) {
     return panel;
 }
 
+// The light ring's service (package/BaldurRing), or 0: not in this kernel, not asked for (baldur-ring), or ended after a fault.
+static io_service_t ringService(void) {
+    const io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("BaldurRing"));
+    id ready = service ? CFBridgingRelease(IORegistryEntryCreateCFProperty(service, CFSTR("BaldurRingReady"), kCFAllocatorDefault, 0)) : nil;
+    if ([ready isEqual:@YES]) return service;
+    if (service) IOObjectRelease(service);
+    return 0;
+}
+static BOOL tellRing(NSDictionary *wish) {
+    const io_service_t service = ringService();
+    const kern_return_t result = service ? IORegistryEntrySetCFProperties(service, (__bridge CFDictionaryRef)wish) : KERN_FAILURE;
+    if (service && result) NSLog(@"BaldurMenu: ring -> %x", result);
+    if (service) IOObjectRelease(service);
+    return result == KERN_SUCCESS;
+}
+
 // The kernel drivers of this board listen at the backlight's service (package/BaldurBacklight).
 static BOOL tellKernel(NSString *name, id value) {
+    if ([name hasPrefix:@"BaldurRing"]) return tellRing(@{name: value});
     if ([name isEqual:@"BaldurClick"] || [name isEqual:@"BaldurHapticStrength"]) {     // package/BaldurHaptics has a service of its own
         const io_service_t motors = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("BaldurHaptics"));
         const kern_return_t result = motors ? IORegistryEntrySetCFProperties(motors, (__bridge CFDictionaryRef)@{name: value}) : KERN_FAILURE;
@@ -211,12 +230,12 @@ static BOOL somethingPlays(void) {
 @interface BaldurMenu : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong) NSStatusItem *item;
 @property(strong) NSMenu *angles;
-@property(strong) NSMenuItem *automatic, *floating, *apple, *lift, *bySensor, *portrait, *white, *torch;
-@property(strong) NSMenu *sounds, *clicks;
+@property(strong) NSMenuItem *automatic, *floating, *apple, *lift, *bySensor, *portrait, *white, *torch, *ring, *ringOnCable;
+@property(strong) NSMenu *sounds, *clicks, *ringColours;
 @property(strong) NSMenuItem *charge, *chargeState, *rest;
 @property(strong) NSMenu *minutes;
 @property(strong) NSTimer *watch;
-@property BOOL dark, told, clicksTold;
+@property BOOL dark, told, clicksTold, ringTold;
 @property(strong) NSPanel *button;
 @end
 
@@ -272,6 +291,7 @@ static BOOL somethingPlays(void) {
     const double idle = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType);
     const NSInteger minutes = self.darkAfter;
     if (!self.clicksTold) self.clicksTold = tellKernel(@"BaldurHapticStrength", @(self.click));
+    if (!self.ringTold) self.ringTold = tellRing(self.ringWish);
     if (!self.told) {
         [self sensor:nil];
         if (self.told && !self.whiteIsD65) tellKernel(@"BaldurWhiteD65", @NO);
@@ -351,11 +371,75 @@ static BOOL somethingPlays(void) {
     self.torch.state = level > 0 ? NSControlStateValueOn : NSControlStateValueOff;
     for (NSMenuItem *entry in self.torch.submenu.itemArray) entry.state = entry.tag == level ? NSControlStateValueOn : NSControlStateValueOff;
 }
+// The light ring around the rear camera (package/BaldurRing): off until somebody chooses; kept.
+- (NSDictionary *)ringWish {
+    NSUserDefaults *own = NSUserDefaults.standardUserDefaults;
+    return ring_wish([own objectForKey:@"RingMode"], [own objectForKey:@"RingColour"], [own objectForKey:@"RingOnlyOnCable"]);
+}
+- (void)tellRingChoice {
+    self.ringTold = tellRing(self.ringWish);
+    [self keep];
+}
+- (void)chooseRing:(NSMenuItem *)sender { [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:@"RingMode"]; [self tellRingChoice]; }
+- (void)chooseRingColour:(NSMenuItem *)sender {
+    [NSUserDefaults.standardUserDefaults setInteger:sender.tag forKey:@"RingColour"];
+    [NSUserDefaults.standardUserDefaults setInteger:kRingOne forKey:@"RingMode"];
+    [self tellRingChoice];
+}
+- (void)ringOnCable:(id)sender {
+    (void)sender;
+    [NSUserDefaults.standardUserDefaults setBool:self.ringOnCable.state != NSControlStateValueOn forKey:@"RingOnlyOnCable"];
+    [self tellRingChoice];
+}
+- (void)showRing {
+    const io_service_t service = ringService();
+    self.ring.hidden = !service;
+    if (service) IOObjectRelease(service);
+    NSDictionary *wish = self.ringWish;
+    const NSInteger mode = [wish[@"BaldurRingMode"] integerValue], colour = [wish[@"BaldurRingColour"] integerValue];
+    self.ring.state = mode ? NSControlStateValueOn : NSControlStateValueOff;
+    for (NSMenuItem *entry in self.ring.submenu.itemArray)
+        if (entry != self.ringOnCable) entry.state = !entry.separatorItem && entry.tag == mode ? NSControlStateValueOn : NSControlStateValueOff;
+    for (NSMenuItem *entry in self.ringColours.itemArray) entry.state = mode == kRingOne && entry.tag == colour ? NSControlStateValueOn : NSControlStateValueOff;
+    self.ringOnCable.state = [wish[@"BaldurRingOnlyOnCable"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+}
+// Restarts the tablet and leaves the start menu a mark that Android is wanted: in the power chip, so that it outlives a lost supply (BaldurLab/NextStart.h).
+// An app may stop a restart (an unsaved text): then the mark goes again, or the next ordinary restart would surprise somebody.
+static BOOL androidNext(int on) { return !sysctlbyname("debug.baldur_next_android", NULL, NULL, &on, sizeof on); }
+- (void)toAndroid:(id)sender {
+    (void)sender;
+    NSAlert *ask = [NSAlert new];
+    ask.messageText = say(@"Restart into Android?", @"重启到 Android？");
+    ask.informativeText = say(@"macOS closes all apps and restarts. The start menu then chooses Android by itself, this one time; it takes about a minute and a half.",
+                              @"macOS 会关闭所有 App 并重启。开机菜单会自动选 Android，只有这一次，之后照常。大约需要一分半钟。");
+    [ask addButtonWithTitle:say(@"Restart", @"重启")];
+    [ask addButtonWithTitle:say(@"Cancel", @"取消")];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([ask runModal] != NSAlertFirstButtonReturn) return;
+    NSError *error = nil;
+    if (androidNext(1)) {
+        NSAppleEventDescriptor *to = [NSAppleEventDescriptor descriptorWithBundleIdentifier:@"com.apple.loginwindow"];
+        NSAppleEventDescriptor *event = [NSAppleEventDescriptor appleEventWithEventClass:kCoreEventClass eventID:kAERestart targetDescriptor:to
+                                                                               returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+        [event sendEventWithOptions:NSAppleEventSendWaitForReply | NSAppleEventSendNeverInteract timeout:10 error:&error];
+        if (!error) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ androidNext(0); });
+            return;
+        }
+        NSLog(@"Y700: the restart was refused: %ld", (long)error.code);
+        androidNext(0);
+    }
+    NSAlert *no = [NSAlert new];
+    no.messageText = say(@"The restart did not work", @"没能重启");
+    no.informativeText = say(@"Restart from the Apple menu and choose Android with Volume Up in the start menu.", @"请从苹果菜单重启，在开机菜单里按音量上键选择 Android。");
+    [no runModal];
+}
 - (void)pair:(id)sender { (void)sender; [self run:@"baldur-bt-pair" args:@[]]; }
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     (void)menu;
     [self showCharge];
     [self showTorch];
+    [self showRing];
     self.automatic.state = self.keyboardIsAutomatic ? NSControlStateValueOn : NSControlStateValueOff;
     self.apple.state = self.keyboardIsApple ? NSControlStateValueOn : NSControlStateValueOff;
     self.lift.hidden = liftIsStandard() < 0 || self.keyboardIsApple;
@@ -374,6 +458,7 @@ static BOOL somethingPlays(void) {
     for (NSMenuItem *entry in self.angles.itemArray) {
         entry.state = entry.tag == shown ? NSControlStateValueOn : NSControlStateValueOff;
         BOOL landscape = (entry.tag % 180 == 0) == wide;
+        entry.image = menu_icon(landscape ? kIconLandscape : kIconPortrait);
         entry.title = [NSString stringWithFormat:@"%@ %ld°", landscape ? say(@"Landscape", @"横屏") : say(@"Portrait", @"竖屏"), (long)entry.tag];
     }
 }
@@ -389,11 +474,13 @@ static BOOL somethingPlays(void) {
         entry.target = self;
         entry.tag = angle;
     }
-    [menu addItemWithTitle:say(@"Screen Orientation", @"屏幕方向") action:nil keyEquivalent:@""].submenu = self.angles;
-    [menu addItemWithTitle:say(@"Turn the Picture Upside Down", @"画面翻转 180°") action:@selector(turnOver:) keyEquivalent:@""].target = self;
+    with_icon([menu addItemWithTitle:say(@"Screen Orientation", @"屏幕方向") action:nil keyEquivalent:@""], kIconAngles).submenu = self.angles;
+    with_icon([menu addItemWithTitle:say(@"Turn the Picture Upside Down", @"画面翻转 180°") action:@selector(turnOver:) keyEquivalent:@""], kIconTurnOver).target = self;
     self.bySensor = [menu addItemWithTitle:say(@"Lock Screen Orientation", @"锁定屏幕方向") action:@selector(sensor:) keyEquivalent:@""];
+    self.bySensor.image = menu_icon(kIconLock);
     self.bySensor.target = self;
     self.portrait = [menu addItemWithTitle:say(@"Allow Portrait", @"允许竖屏") action:@selector(portrait:) keyEquivalent:@""];
+    self.portrait.image = menu_icon(kIconPortrait);
     self.portrait.target = self;
     self.minutes = [NSMenu new];
     for (NSNumber *n in @[@1, @2, @5, @10, @30, @0]) {
@@ -402,17 +489,20 @@ static BOOL somethingPlays(void) {
         entry.target = self;
         entry.tag = n.intValue;
     }
-    [menu addItemWithTitle:say(@"Screen Off When Idle", @"闲置时熄屏") action:nil keyEquivalent:@""].submenu = self.minutes;
+    with_icon([menu addItemWithTitle:say(@"Screen Off When Idle", @"闲置时熄屏") action:nil keyEquivalent:@""], kIconIdle).submenu = self.minutes;
     self.white = [menu addItemWithTitle:say(@"Standard White (D65)", @"标准白色（D65，偏暖更准）") action:@selector(white:) keyEquivalent:@""];
+    self.white.image = menu_icon(kIconWhite);
     self.white.target = self;
     self.sounds = [NSMenu new];
     NSArray<NSString *> *names = @[say(@"Off", @"关闭（原声）"), say(@"Speaker Correction Only", @"仅喇叭校正"), say(@"Music", @"音乐"), say(@"Film and Voices", @"影院（人声更清楚，声场更宽）")];
     for (NSInteger i = 0; i < 4; ++i) {
         NSMenuItem *entry = [self.sounds addItemWithTitle:names[i] action:@selector(chooseSound:) keyEquivalent:@""];
+        entry.image = menu_icon(kSoundIcons[i]);
         entry.tag = i;
         entry.target = self;
     }
-    [menu addItemWithTitle:say(@"Sound Effect", @"音效") action:nil keyEquivalent:@""].submenu = self.sounds;
+    [menu addItem:NSMenuItem.separatorItem];
+    with_icon([menu addItemWithTitle:say(@"Sound Effect", @"音效") action:nil keyEquivalent:@""], kIconSound).submenu = self.sounds;
     NSMenu *levels = [NSMenu new];
     NSArray<NSString *> *lights = @[say(@"Off", @"关闭"), say(@"Low", @"弱"), say(@"Middle", @"中"), say(@"High", @"强")];
     for (NSInteger i = 0; i < kTorchLevels; ++i) {
@@ -421,22 +511,56 @@ static BOOL somethingPlays(void) {
         entry.target = self;
     }
     self.torch = [menu addItemWithTitle:say(@"Torch", @"手电筒") action:nil keyEquivalent:@""];
+    self.torch.image = menu_icon(kIconTorch);
     self.torch.submenu = levels;
+    NSMenu *ring = [NSMenu new];
+    NSArray<NSString *> *looks = @[say(@"Off", @"关闭"), say(@"One Colour", @"单色"), say(@"Battery (Breathes While Charging)", @"电量（充电时呼吸）"),
+                                   say(@"Temperature", @"温度（由冷到热）"), say(@"Slow Colour Cycle", @"缓慢变色"), say(@"Rotating Colours", @"旋转彩色")];
+    self.ringColours = [NSMenu new];
+    for (int i = 0; i < kRingColourCount; ++i) {
+        NSMenuItem *entry = [self.ringColours addItemWithTitle:say(kRingColours[i].en, kRingColours[i].zh) action:@selector(chooseRingColour:) keyEquivalent:@""];
+        entry.image = menu_colour(kRingColours[i].rgb);
+        entry.tag = kRingColours[i].rgb;
+        entry.target = self;
+    }
+    for (NSInteger i = 0; i < kRingModes; ++i) {
+        NSMenuItem *entry = [ring addItemWithTitle:looks[i] action:i == kRingOne ? nil : @selector(chooseRing:) keyEquivalent:@""];
+        entry.image = menu_icon(kRingIcons[i]);
+        entry.tag = i;
+        entry.target = self;
+        if (i == kRingOne) entry.submenu = self.ringColours;
+    }
+    [ring addItem:NSMenuItem.separatorItem];
+    self.ringOnCable = [ring addItemWithTitle:say(@"Only While Charging", @"仅充电时亮") action:@selector(ringOnCable:) keyEquivalent:@""];
+    self.ringOnCable.image = menu_icon(kIconRest);
+    self.ringOnCable.target = self;
+    self.ring = [menu addItemWithTitle:say(@"Camera Light Ring", @"摄像头灯环") action:nil keyEquivalent:@""];
+    self.ring.image = menu_icon(kIconRing);
+    self.ring.submenu = ring;
     NSMenu *charge = [NSMenu new];
     self.chargeState = [charge addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    self.chargeState.image = menu_icon(@"bolt");
     self.rest = [charge addItemWithTitle:say(@"Rest the Battery at This Charge", @"旁路供电（电池停在当前电量）") action:@selector(restBattery:) keyEquivalent:@""];
+    self.rest.image = menu_icon(kIconRest);
     self.rest.target = self;
-    [charge addItemWithTitle:say(@"Charge Limit…", @"充电上限…") action:@selector(chargeLimit:) keyEquivalent:@""].target = self;
+    with_icon([charge addItemWithTitle:say(@"Charge Limit…", @"充电上限…") action:@selector(chargeLimit:) keyEquivalent:@""], kIconLimit).target = self;
+    [menu addItem:NSMenuItem.separatorItem];
     self.charge = [menu addItemWithTitle:say(@"Battery", @"电池") action:nil keyEquivalent:@""];
+    self.charge.image = menu_icon(kIconCharge);
     self.charge.submenu = charge;
-    [menu addItemWithTitle:say(@"Show or Hide Keyboard", @"显示/隐藏屏幕键盘") action:@selector(keyboard:) keyEquivalent:@""].target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+    with_icon([menu addItemWithTitle:say(@"Show or Hide Keyboard", @"显示/隐藏屏幕键盘") action:@selector(keyboard:) keyEquivalent:@""], kIconKeyboard).target = self;
     self.automatic = [menu addItemWithTitle:say(@"Keyboard Opens in Text Fields", @"点输入框时自动弹出键盘") action:@selector(automatic:) keyEquivalent:@""];
+    self.automatic.image = menu_icon(kIconAutomatic);
     self.automatic.target = self;
     self.lift = [menu addItemWithTitle:say(@"Lift the Picture above the Keyboard", @"键盘弹出时整个画面上移") action:@selector(lift:) keyEquivalent:@""];
+    self.lift.image = menu_icon(kIconLift);
     self.lift.target = self;
     self.apple = [menu addItemWithTitle:say(@"Use Apple's Accessibility Keyboard", @"使用苹果的辅助功能键盘") action:@selector(apple:) keyEquivalent:@""];
+    self.apple.image = menu_icon(kIconApple);
     self.apple.target = self;
     self.floating = [menu addItemWithTitle:say(@"Keyboard Button on the Screen", @"屏幕上的键盘按钮") action:@selector(floating:) keyEquivalent:@""];
+    self.floating.image = menu_icon(kIconFloating);
     self.floating.target = self;
     self.clicks = [NSMenu new];
     NSArray<NSString *> *strengths = @[say(@"Off", @"关闭"), say(@"Light", @"轻"), say(@"Medium", @"中"), say(@"Strong", @"强")];
@@ -445,8 +569,21 @@ static BOOL somethingPlays(void) {
         entry.tag = i;
         entry.target = self;
     }
-    [menu addItemWithTitle:say(@"Keyboard Vibration", @"键盘振动") action:nil keyEquivalent:@""].submenu = self.clicks;
-    [menu addItemWithTitle:say(@"Pair Bluetooth Keyboard/Mouse", @"配对蓝牙键盘/鼠标") action:@selector(pair:) keyEquivalent:@""].target = self;
+    with_icon([menu addItemWithTitle:say(@"Keyboard Vibration", @"键盘振动") action:nil keyEquivalent:@""], kIconClick).submenu = self.clicks;
+    [menu addItem:NSMenuItem.separatorItem];
+    with_icon([menu addItemWithTitle:say(@"Pair Bluetooth Keyboard/Mouse", @"配对蓝牙键盘/鼠标") action:@selector(pair:) keyEquivalent:@""], kIconPair).target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+    int next = 0;
+    size_t nextBytes = sizeof next;
+    if (!sysctlbyname("debug.baldur_next_android", &next, &nextBytes, NULL, 0)) {
+        with_icon([menu addItemWithTitle:say(@"Restart into Android…", @"重启到 Android…") action:@selector(toAndroid:) keyEquivalent:@""], kIconAndroid).target = self;
+        [menu addItem:NSMenuItem.separatorItem];
+    }
+    char words[4096] = "";
+    size_t bytes = sizeof words - 1;
+    if (sysctlbyname("kern.bootargs", words, &bytes, NULL, 0)) words[0] = 0;
+    with_icon([menu addItemWithTitle:menu_version(say(@"Version", @"版本"), menu_build(@(words))) action:nil keyEquivalent:@""], kIconVersion);
+    menu_show_icons(menu);
     self.item.menu = menu;
     [self showButton];
     panelProfile();

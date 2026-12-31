@@ -313,7 +313,12 @@ def main():
         a840_dir / 'NativeAdrenoRing.cpp',
         a840_dir / 'IcelandGpuPower.cpp',
         a840_dir / 'GpuCalls.cpp',
+        a840_dir / 'GpuQueue.cpp',
+        a840_dir / 'LockTimes.cpp',
+        a840_dir / 'DriverLock.cpp',
+        a840_dir / 'ImportSteps.cpp',
         a840_dir / 'GpuFree.cpp',
+        a840_dir / 'GpuUse.cpp',
     ]
     # A connection the driver refuses stayed attached to the accelerator for ever: a restart then waited 30 s for it (m3-log19).
     publish = (adreno_dir / 'NativeAdrenoPublish.cpp').read_text()
@@ -348,12 +353,78 @@ def main():
                       '        while(status==kIOReturnTimeout && --tries && baldurClosePause() && live_ && space_);\n')):
         require(publish.count(old) == 1, f'NativeAdrenoPublish.cpp changed: {old!r}')
         publish = publish.replace(old, new)
+    # baldur-gpu-calls=1 notes who waits for the driver's lock and who holds it (DriverLock.inc). The macros there stand for every use of the lock behind them.
+    require(publish.index('} g;\n') < publish.index('(g.lock'), 'NativeAdrenoPublish.cpp changed: the lock is used before g is there')
+    for old, new in (('} g;\n', '} g;\n#include "DriverLock.h"\n#include "DriverLock.inc"\n'),
+                     ('enum {LockWaited,LockHeld,LockSince,LockClockWords};\n', 'enum {LockWaited,LockHeld,LockSince,LockMethod,LockClockWords};\n'),
+                     ('    uint64_t lockClock[LockClockWords]={};\n', '    uint64_t lockClock[LockClockWords]={};\n    lockClock[LockMethod]=method;\n'),
+                     ('    if(!clock) {IOLockLock(g.lock);return;}\n', '    if(!clock) {IOLockLock(g.lock);return;}\n    const uint64_t asked=baldurLockAsk();\n'),
+                     ('        clock[LockWaited]+=mach_absolute_time()-began;\n', '        clock[LockWaited]+=mach_absolute_time()-began;\n        baldurLockAsked(asked);\n'),
+                     ('    clock[LockSince]=mach_absolute_time();\n', '    clock[LockSince]=mach_absolute_time();\n    baldurLockMethod(clock[LockMethod]);\n')):
+        require(publish.count(old) == 1, f'NativeAdrenoPublish.cpp changed: {old!r}')
+        publish = publish.replace(old, new)
+    # baldur-gpu-calls=2 reads the clock between the parts of an import and a map (ImportSteps.inc). Readings only: no line of the driver is changed or moved.
+    for old, new in (('    const uint64_t entered=mach_absolute_time();\n    const IOReturn status=runTimed(method,input,input_size,output,output_size,lockClock);\n',
+                      '    const uint64_t entered=mach_absolute_time();\n'
+                      '    BaldurSteps baldurSteps(method==NativeAdrenoMethodBoImport?StepImport:method==NativeAdrenoMethodBoMap?StepMap:0);\n    baldurSteps.at(0);\n'
+                      '    const IOReturn status=runTimed(method,input,input_size,output,output_size,lockClock);\n    baldurSteps.leave(lockClock[LockWaited],uint32_t(status),lockClock+LockBooks);\n'),
+                     ('enum {LockWaited,LockHeld,LockSince,LockMethod,LockClockWords};\n', 'enum {LockWaited,LockHeld,LockSince,LockMethod,LockBooks,LockClockWords=LockBooks+4};\n'),
+                     ('        const IOReturn status=live_?core_->importBo(&request,current_task(),&reply,&prepared):kIOReturnNotReady;\n',
+                      '        uint64_t *const baldurBooks=lockWait?lockWait+LockBooks:nullptr;baldurStepsBooks(baldurBooks,0);\n'
+                      '        const IOReturn status=live_?core_->importBo(&request,current_task(),&reply,&prepared):kIOReturnNotReady;\n        baldurStepsBooks(baldurBooks,1);\n'),
+                     ('} g;\n#include "DriverLock.h"\n', '} g;\n#include "ImportSteps.inc"\n#include "DriverLock.h"\n')):
+        require(publish.count(old) == 1, f'NativeAdrenoPublish.cpp changed: {old!r}')
+        publish = publish.replace(old, new)
+    steps = {
+        'NativeAdrenoMemory.cpp': (
+            ('#include "NativeAdrenoPool.h"\n', '#include "NativeAdrenoPool.h"\n#include <mach/mach_time.h>\n#include "ImportSteps.inc"\n'),
+            ('    uint8_t pkind=0;\n    IOMemoryDescriptor *desc=importRangeRaw(address,bytes,kIODirectionInOut,task,&pkind);\n    out->stage=14;\n',
+             '    uint8_t pkind=0;\n    BaldurSteps baldurSteps(StepPages);baldurSteps.at(0);\n'
+             '    IOMemoryDescriptor *desc=importRangeRaw(address,bytes,kIODirectionInOut,task,&pkind);\n    baldurSteps.at(1);\n    out->stage=14;\n'),
+            ('        desc->release();desc=nullptr;\n        pkind=0;\n', '        baldurSteps.how(1);\n        desc->release();desc=nullptr;\n        pkind=0;\n'),
+            ('    out->stage=16;\n', '    baldurSteps.at(2);\n    out->stage=16;\n'),
+            ('    size_t count=0;\n    for(size_t offset=0;offset<bytes;) {\n        IOByteCount length=0;\n        const addr64_t physical=desc->getPhysicalSegment(',
+             '    size_t count=0;\n    baldurSteps.at(3);\n    for(size_t offset=0;offset<bytes;) {\n        IOByteCount length=0;\n        baldurSteps.ask();\n        const addr64_t physical=desc->getPhysicalSegment('),
+            ('    out->stage=19;\n    out->owner_uncached=NativeAdrenoPagesUncached(spans,count);\n',
+             '    out->stage=19;\n    baldurSteps.at(4);\n    out->owner_uncached=NativeAdrenoPagesUncached(spans,count);\n    baldurSteps.at(5);\n'),
+            ('    out->read_only=read_only;out->status=kIOReturnSuccess;\n    return kIOReturnSuccess;\n',
+             '    out->read_only=read_only;out->status=kIOReturnSuccess;\n    if(out->owner_uncached)baldurSteps.how(2);\n    baldurSteps.tell(bytes,count);\n    return kIOReturnSuccess;\n')),
+        'NativeAdrenoVm.cpp': (
+            ('namespace {\nstruct PhaseClock {\n', '#include <mach/mach_time.h>\n#include "ImportSteps.inc"\nnamespace {\nstruct PhaseClock {\n    BaldurSteps steps{StepTables};\n'),
+            ('    void lap(unsigned row,unsigned slot) {\n',
+             '    void lap(unsigned row,unsigned slot) {\n        static constexpr uint8_t places[6]={0,2,4,5,6,1};\n        if(!row && slot<6)steps.at(places[slot]);\n'),
+            ('    const bool owns_any=memory && memory->imported() && memory->backed() && memory->spanCount() &&\n',
+             '    clock.steps.at(0);\n    const bool owns_any=memory && memory->imported() && memory->backed() && memory->spanCount() &&\n'),
+            ('    clock.lap(0,4);clock.done(0,memory->bytes());\n',
+             '    clock.lap(0,4);clock.done(0,memory->bytes());\n'
+             '    if(clock.steps.on())clock.steps.how(uint8_t((memory->imported()?1:0)|(permissions&ArmSmmu4KWrite?2:0)|(exclusive?4:0)|(coherentMapping(writeback)?8:0)));\n'
+             '    if(clock.steps.on())clock.steps.tell(memory->bytes(),spans);\n'),
+            ('    if(coherentMapping(writeback))native_adreno_coherent_skips[0]=', '    clock.steps.at(3);\n    if(coherentMapping(writeback))native_adreno_coherent_skips[0]='),
+            ('        checked=memory->publishForDevice(0,memory->bytes(),permissions&ArmSmmu4KWrite,distrust_write_combined_);\n',
+             '        clock.steps.how(16);\n        checked=memory->publishForDevice(0,memory->bytes(),permissions&ArmSmmu4KWrite,distrust_write_combined_);\n')),
+    }
+    # How long the GPU worked for each connection, for Activity Monitor (GpuUse.cpp).
+    for old, new in (('extern "C" {volatile uint32_t native_adreno_freed_outside;',
+                      'extern "C" {void baldur_gpu_use_open(IOService *connection,uint64_t queue);void baldur_gpu_use_close(IOService *connection);}\n'
+                      'extern "C" {volatile uint32_t native_adreno_freed_outside;'),
+                     ('row_=row;kernel_=kernel;live_=true;ok=true;\n', 'row_=row;kernel_=kernel;live_=true;ok=true;\n            if(!kernel)baldur_gpu_use_open(this,base);\n'),
+                     ('IOReturn AGXDeviceUserClient::clientClose()\n{\n', 'IOReturn AGXDeviceUserClient::clientClose()\n{\n    baldur_gpu_use_close(this);\n')):
+        require(publish.count(old) == 1, f'NativeAdrenoPublish.cpp changed: {old!r}')
+        publish = publish.replace(old, new)
     # baldur-gpu-turn: the display lets the GPU turn its pictures. Needs that file's globals, so it is compiled as its end.
     publish += '\n#include "BaldurGpuTurn.inc"\n'
     patched = objs_dir / 'patched/NativeAdrenoPublish.cpp'
     patched.parent.mkdir(exist_ok=True)
     patched.write_text(publish)
     cpp_sources = [patched if src.name == patched.name else src for src in cpp_sources]
+    for name, edits in steps.items():
+        text = (adreno_dir / name).read_text()
+        for old, new in edits:
+            require(text.count(old) == 1, f'{name} changed: {old!r}')
+            text = text.replace(old, new)
+        copy = objs_dir / 'patched' / name
+        copy.write_text(text)
+        cpp_sources = [copy if src.name == name else src for src in cpp_sources]
 
     # baldur: a hang that the GPU recovery cannot replay is thrown away, and the restart writes its fence word so
     # that everything behind it still runs: the process that submitted it would otherwise be told its work was
@@ -361,6 +432,9 @@ def main():
     # command buffer (patches/nm/0002-lost-fence.patch).
     submit = (adreno_dir / 'NativeAdrenoSubmit.cpp').read_text()
     submit_edits = (
+        # A finished job's time, for its connection (GpuUse.cpp).
+        ('void NativeAdrenoSubmit::noteJobTime(const Job &job,', 'extern "C" void baldur_gpu_use_job(uint64_t queue,uint64_t us,uint64_t age);\nvoid NativeAdrenoSubmit::noteJobTime(const Job &job,'),
+        ('    if(!source)return;\n    const uint32_t n=native_adreno_job_time[0];\n', '    if(!source)return;\n    baldur_gpu_use_job(job.queue,us,now>job.submit_us && job.submit_us?now-job.submit_us:0);\n    const uint32_t n=native_adreno_job_time[0];\n'),
         ('extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n',
          'extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n'
          '/* baldur: the fences a GPU recovery threw away; wait() answers kIOReturnAborted for them. */\n'

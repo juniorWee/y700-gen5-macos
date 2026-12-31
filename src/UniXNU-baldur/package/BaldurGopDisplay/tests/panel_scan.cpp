@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <cstdlib>
 #include "../PanelScan.cpp"
+#include "../../BaldurDp/BaldurDpDirect.h"                            // the DisplayPort driver's table, as the monitor's stream has it (log 195)
 
 static const char *gCase = "";
 static unsigned long checks;
@@ -357,10 +358,105 @@ static void crowd()                                                 // several p
     CHECK(native_legacy_refresh_hz() == hz[baldur_scan_mode()] && become(hz[baldur_scan_mode()], 100) && !controller.wrong && !gRefused);
 }
 
+// ---- the apps SMMU at the panel's start ------------------------------------------------------------------------------------------------------
+// The display's stream 0x800 in entry 2 (match 0x80020800). As the boot loader leaves it: routed to bank 2 with translation off. Once the monitor was
+// plugged with baldur-dp-direct: routed to bank 77, on (control 0x127 as this SMMU keeps it), with the DisplayPort driver's table (log 195); the monitor
+// can be plugged before this start (log 162: the monitor up at 123.7 s, the panel at 126.1 s; a monitor attached at boot), so that is what a start sees.
+constexpr uint32_t kSmmuPage = 0x1000, kFirstBank = 128;
+static uint64_t smmuBank(uint32_t bank) { return kSmmu + uint64_t(kFirstBank + bank) * kSmmuPage; }
+static void smmuAsFound(uint32_t bank, uint32_t control)
+{
+    ml_io_map(kSmmu, kSmmuPage);
+    ml_io_map(kSmmu + kSmmuPage, kSmmuPage);
+    ml_io_map(smmuBank(bank), kSmmuPage);
+    reg(kSmmu, 0x20) = 0xf800067a, reg(kSmmu, 0x24) = 0x60000051;   // 122 entries, 81 banks of 4 KiB pages from page 128
+    reg(kSmmu, 0x800 + 4 * 2) = 0x80020800, reg(kSmmu, 0xc00 + 4 * 2) = bank;
+    reg(smmuBank(bank), 0) = control;
+    reg(smmuBank(bank), 0x58) = 0x400;
+}
+static uint64_t *tableWords;
+static void smmuTranslating(uint64_t tablePa, uint32_t tcr = 0x803520, bool wide = true, uint32_t cbar = 0x1f000)
+{
+    smmuAsFound(77, 0x127);
+    reg(kSmmu + kSmmuPage, 4 * 77) = cbar;
+    reg(kSmmu + kSmmuPage, 0x800 + 4 * 77) = wide;
+    reg(smmuBank(77), 0x30) = tcr, reg(smmuBank(77), 0x34) = 0x38002;
+    reg(smmuBank(77), 0x20) = uint32_t(tablePa), reg(smmuBank(77), 0x24) = uint32_t(tablePa >> 32) | 78u << 16;
+    reg(smmuBank(77), 0x38) = 0x44;
+    regions[tablePa] = reinterpret_cast<uint8_t *>(tableWords);    // what the driver maps at the table's address
+}
+static uint64_t *directTable()                                      // the DisplayPort driver's table, built as on the tablet, one window in use
+{
+    using namespace baldur_dp_direct;
+    void *memory = nullptr;
+    CHECK(!posix_memalign(&memory, kPage, uint64_t(kTablePages) * kPage));
+    Table t = {static_cast<uint64_t *>(memory), 0x8ea0cb000ull};
+    t.build();
+    uint64_t pages[8100];
+    for (unsigned i = 0; i < 8100; ++i) pages[i] = 0x8c1234000ull + uint64_t(i) * kPage;
+    CHECK(t.fill(0, pages, 8100) && t.walk(0xfc800000u) == 0xfc800000u && t.walk(0x40000000u) == 0x8c1234000ull);
+    return t.word;
+}
+static void asBooted()                                              // the boot loader's SMMU: three buffers, as always
+{
+    smmuAsFound(2, 0xe0);
+    begin("the SMMU as the boot loader leaves it");
+    CHECK(gFlips && baldur_scan_modes(nullptr, 0) == 1 && baldur_scan_choose(0) && !controller.wrong);
+}
+static void monitorFirst()                                          // the monitor plugged before the panel's start: the display's own bank is accepted
+{
+    tableWords = directTable();
+    smmuTranslating(0x8ea0cb000ull);
+    begin("the monitor's stream translating at the start");
+    CHECK(gFlips && baldur_scan_modes(nullptr, 0) == 1 && baldur_scan_choose(0) && !controller.wrong);
+}
+static void otherTable()                                            // a translating bank whose table is not the display driver's: one buffer, as before
+{
+    using namespace baldur_dp_direct;
+    tableWords = directTable();
+    tableWords[3] = (0x8c0000000ull | kBits | 1);                   // 0xc0000000 mapped elsewhere: the panel's buffer would not reach itself
+    smmuTranslating(0x8ea0cb000ull);
+    begin("a translating bank with another table");
+    CHECK(!gFlips && baldur_scan_modes(nullptr, 0) == 1 && baldur_scan_choose(0) && !controller.wrong);
+    const auto fine = [] { return oneToOneBelow4G(reinterpret_cast<volatile uint8_t *>(regions[smmuBank(77)]), kSmmuPage, 77); };
+    tableWords = directTable();
+    smmuTranslating(0x8ea0cb000ull);
+    CHECK(fine());
+    smmuTranslating(0x8ea0cb000ull, 0x803520, false);               // 32-bit table registers: not read as a 64-bit table
+    CHECK(!fine());
+    smmuTranslating(0x8ea0cb000ull, 0x803520, true, 0x1f000 & ~(3u << 16));   // a stage-2 bank: its table means something else
+    CHECK(!fine());
+    smmuTranslating(0x8ea0cb000ull, 0x803520, true, 0x1f000 | 3u << 16);      // stage 1 followed by stage 2: the output is not the physical address
+    CHECK(!fine());
+    smmuTranslating(0x8ea0cb000ull, 0x803521);                      // T0SZ 33: 0x80000000 is out of the table's reach
+    CHECK(!fine());
+    smmuTranslating(0x8ea0cb000ull, 0x803518);                      // T0SZ 24: a five-level layout, not the display driver's
+    CHECK(!fine());
+    smmuTranslating(0x8ea0cb000ull, 0x8035a0);                      // EPD0: the table is not walked
+    CHECK(!fine());
+    smmuTranslating(0x8ea0cb000ull, 0x807520);                      // a 16 KiB granule
+    CHECK(!fine());
+    smmuTranslating(0x8ea0cb010ull);                                // a table address that is not aligned for four entries
+    CHECK(!fine());
+    for (const uint64_t word : {0xc0000000ull | 3, 0ull, (0xc0000000ull | kBits | 1) & ~(1ull << 10), (0xc0000000ull | kBits | 1) & ~(1ull << 6)}) {
+        tableWords = directTable();                                 // a table descriptor at an identity-looking address; nothing; no access flag; no read for all
+        tableWords[3] = word;
+        smmuTranslating(0x8ea0cb000ull);
+        CHECK(!fine());
+    }
+    tableWords = directTable();
+    tableWords[2] = 0;                                              // the first gigabyte's block gone, the second intact
+    smmuTranslating(0x8ea0cb000ull);
+    CHECK(!fine());
+    tableWords = directTable();
+    smmuTranslating(0x8ea0cb000ull);
+    CHECK(fine());
+}
+
 int main(int count, char **)
 {
     verbose = count > 1;
-    void (*const all[])() = {single, choices, slowing, refused, slowStart, lower, asFound, unknown, crowd};
+    void (*const all[])() = {single, choices, slowing, refused, slowStart, lower, asFound, unknown, crowd, asBooted, monitorFirst, otherTable};
     bool good = true;
     for (void (*one)() : all) {
         int result = 2;

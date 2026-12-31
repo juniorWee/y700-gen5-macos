@@ -10,6 +10,8 @@ while [ ! -e /dev/baldurlab.report ]; do
     sleep 2
 done
 exec 3</dev/baldurlab || exit 0
+early_told=/private/var/tmp/baldur-early-told      # there once dmesg-early.txt is written: whoever opens the report's device ends the report that is being written
+rm -f "$early_told"
 
 limited() {   # seconds, command...: a tool that hangs must not hold up the rest
     seconds=$1
@@ -229,6 +231,14 @@ collect() {
     [ "$lab" -gt 900 ] && last=8m
     [ "$lab" -eq 0 ] && last=6m
     report log.txt.gz 100 "log show --last $last --info --debug --style compact | gzip -1"
+    slow_jobs report
+}
+
+# With nm-fbf-gmem=5 the Metal plug-in says of every GPU job of 20 ms and more, in every program, which of its passes, draws or copies took the time (docs/slow-gpu-jobs.md).
+# Read by work/drivers/slow-jobs/tools/read_slow.py of the lab. WindowServer's lines are in the kernel's log as well (stderr-log=1). Any other image leaves this out.
+slow_jobs() {   # report or step
+    sysctl -n kern.bootargs | grep -q 'nm-fbf-gmem=5' || return
+    $1 slow-jobs.txt 40 "log show --last boot --info --style compact --predicate 'subsystem == \"org.unixnu.nativemetal\" && eventMessage BEGINSWITH \"nmv2-slow\"' | cut -c1-330 | head -4000; echo that was all"
 }
 
 # The power key as if held for a while: macOS's window with Restart, Sleep and Shut Down has to come, for the pictures and in
@@ -469,6 +479,46 @@ glass_pass() {
     for app in "System Settings" TextEdit Safari; do pkill -x "$app"; done
 }
 
+# baldur-lab=610: a window of a program's own dragged by its title bar by the mouse the kernel pretends (baldur-mouse=1; docs/baldur-mouse.md) on the
+# pretended monitor (baldur-dp-pretend=60), as fast as a hand does it (ten counts a report), at the times of a real wireless mouse and at even ones; with a
+# mouse's movement handed on evenly (debug.baldur_pointer_smooth 8, package/BaldurTouch/BaldurPointer.cpp), as it comes (0), and spread less (5); the two
+# take turns, 0 8 8 0, so that what the start does falls on both alike. Then a gaming mouse's 1000 a second, and the panel. The window's place is asked of
+# WindowServer every millisecond. The raw records go with each account. Ten minutes, nobody there; three apps behind the window.
+mouse_round() {
+    desktop_there && console_user || return
+    as_user="launchctl asuser $uid sudo -H -u $user"
+    for i in $(seq 1 60); do [ -c /dev/baldurmouse ] && break; sleep 2; done      # the drivers start one after another, this one at 34 s; the desktop is there at 7 s (round 228)
+    [ -c /dev/baldurmouse ] || { report mouse-first.txt 5 'echo no /dev/baldurmouse: the image needs baldur-mouse=1'; return; }
+    drag="launchctl asuser $uid /private/var/ngpu/bin/baldur-mousedrag --user $uid --watch 1"
+    caffeinate -d -i -u -t "$((restart + 10))" 3<&- &
+    for app in "System Settings" TextEdit Safari; do $as_user open -a "$app"; sleep 6; done      # behind the window, as in the other drag tests
+    for i in $(seq 1 60); do [ "$($as_user /private/var/ngpu/bin/baldur-screens --list 2>/dev/null | grep -c '^screen')" -ge 2 ] && break; sleep 2; done   # the pretended monitor comes 60 s after the display driver's start
+    sleep 5
+    report mouse-screens.txt 20 "$as_user /private/var/ngpu/bin/baldur-screens --list; sysctl debug.baldur_mouse debug.baldur_pointer_smooth"
+    n=0
+    for what in "0 uneven --screen 2 --uneven 1" "3 uneven --screen 2 --uneven 1" "3 uneven --screen 2 --uneven 1" "0 uneven --screen 2 --uneven 1" "6 uneven --screen 2 --uneven 1" \
+                "0 even --screen 2" "3 even --screen 2" "3 even --screen 2" "0 even --screen 2" "0 slow --screen 2 --step16 32 --amplitude 175" "3 slow --screen 2 --step16 32 --amplitude 175" \
+                "0 panel --screen 1 --uneven 1 --amplitude 300" "3 panel --screen 1 --uneven 1 --amplitude 300" \
+                "3 uneven --screen 2 --uneven 1" "0 uneven --screen 2 --uneven 1" \
+                "0 three --screen 2 --step16 48 --amplitude 175" "3 three --screen 2 --step16 48 --amplitude 175" \
+                "0 fast --screen 2 --rate 1000 --step16 20" "3 fast --screen 2 --rate 1000 --step16 20" "3 afterfast --screen 2 --uneven 1"; do
+        set -- $what
+        spread=$1; name=$2; shift 2
+        n=$((n + 1))
+        sysctl debug.baldur_pointer_smooth="$spread" >/dev/null 2>&1
+        sysctl -n debug.baldur_pointer_seen >/dev/null 2>&1
+        step="--step16 160 --amplitude 500"
+        case "$*" in *step16*amplitude*) step="" ;; *step16*) step="--amplitude 500" ;; *amplitude*) step="--step16 160" ;; esac
+        report "mouse-$n-$name-$spread.txt" 60 "sysctl debug.baldur_pointer_smooth; $drag $step $* --raw /tmp/baldur-mouse-raw.txt; sysctl debug.baldur_pointer_seen"
+        report "mouse-$n-$name-$spread-raw.txt.gz" 10 "gzip -1c /tmp/baldur-mouse-raw.txt; rm -f /tmp/baldur-mouse-raw.txt"
+        sleep 2
+    done
+    sysctl debug.baldur_pointer_smooth=3 >/dev/null 2>&1
+    report mouse-kernel.txt 20 "dmesg | grep -a 'BALDUR Mouse: \|BALDUR Pointer: \|BALDUR HidDevice: \|BALDUR Dp: .*pretend' | tail -80 | cut -c1-300"
+    report dmesg.txt.gz 20 "dmesg | gzip -1"
+    for app in "System Settings" TextEdit Safari; do pkill -x "$app"; done
+}
+
 # baldur-lab=891: one change against how it is, in one start (docs/performance.md, "What the two rounds say"): the clocks' lower floors, debug.baldur_cpu_floors=1, which
 # the word baldur-cpu-floors=1 would set. Two starts of the same words differ by an eighth in a resize, so the two take turns inside one: eight minutes of a Safari
 # window resized, 0 1 1 0 0 1 1 0, so that what the heat of the minute before does falls on both alike. Every minute begins when a Load line of the kernel has been
@@ -564,6 +614,179 @@ frame_pairs() {
     done
     floors "${first:-0}"
     gpu_clock pairs 30
+}
+
+# baldur-lab=720: is a picture right that a program reads back from the GPU (docs/readback.md)? For an image with nm-read=1 on its boot line: the plug-in's waiting is
+# turned off and on inside the start by a notification, whose state is kept only as long as somebody holds the name. First baldur-readback and a page of canvases in Safari, off on on
+# off; then that page's window is resized, off on on off on off off on. Numbers only. Read by work/drivers/readback/tools/read_readback.py of the lab.
+readback_round() {
+    desktop_there && console_user || return
+    test=/private/var/ngpu/bin/baldur-readback
+    [ -x "$test" ] || { report readback-1-off.txt 5 'echo NOT MEASURED: no baldur-readback'; return; }
+    as_user="launchctl asuser $uid sudo -H -u $user"
+    smooth="launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid"
+    screens="$as_user /private/var/ngpu/bin/baldur-screens"
+    caffeinate -d -i -t "$((restart + 10))" 3<&- &
+    d=/Users/Shared/baldur-canvas
+    rm -rf "$d"
+    mkdir -p "$d"
+    chmod 777 "$d"
+    cat >"$d/page.html" <<'PAGE'
+<!doctype html><meta charset=utf-8><title>Y700 canvas</title>
+<style>
+body { margin: 0; font: 16px/1.5 -apple-system, sans-serif; color: #222; background: #f6f6f8 }
+main { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; padding: 24px }
+main div { background: #fff; border-radius: 12px; box-shadow: 0 2px 8px #0002; overflow: hidden }
+main p { margin: 8px 12px }
+main canvas { width: 100%; display: block; aspect-ratio: 8/5 }
+</style>
+<body><main></main>
+<script>
+// Paints canvases, reads each back at once and again half a second later, in the ways that pages use, and counts the pixels that differ or are black (no picture has a
+// dark one). Then how often a large canvas is painted a second. Numbers only.
+const name = 'BLOCK', said = [], pause = t => new Promise(f => setTimeout(f, t));
+let told = 0;
+const tell = async t => {                   // numbered, and again if nobody listened just then
+  const url = 'http://127.0.0.1:8099/t?' + encodeURIComponent(`${name}: #${++told} ${t}`);
+  for (let i = 0; i < 20; ++i) try { return await fetch(url, {mode: 'no-cors', cache: 'no-store'}) } catch { await pause(200) }
+};
+const mark = (x, w, h, i) => { x.fillStyle = `rgb(${40 + i * 15} 200 90)`, x.fillRect(w - 32, h - 32, 32, 32) };      // a known colour, drawn last: is a late reading this very picture?
+const paint = (x, w, h, i) => {
+  const g = x.createLinearGradient(0, 0, w, h);
+  g.addColorStop(0, `hsl(${i * 30} 70% 60%)`), g.addColorStop(1, `hsl(${i * 30 + 80} 70% 40%)`);
+  x.fillStyle = g, x.fillRect(0, 0, w, h), x.fillStyle = '#fff6';
+  for (let k = 0; k < 40; ++k) x.beginPath(), x.arc((k * 97 + i * 31) % w, (k * 61) % h, 8 + k % 30, 0, 7), x.fill();
+  mark(x, w, h, i);
+};
+const canvas = (w, h, how) => { const c = document.createElement('canvas'); c.width = w, c.height = h; return [c, c.getContext('2d', how)] };
+const pixels = async (url, w, h) => {       // on a canvas of the processor's own
+  const i = new Image();
+  i.src = url;
+  await i.decode();
+  const [, x] = canvas(w, h, {willReadFrequently: true});
+  x.drawImage(i, 0, 0);
+  return x.getImageData(0, 0, w, h).data;
+};
+const ways = {
+  png: c => c.toDataURL('image/png'),
+  jpeg: c => c.toDataURL('image/jpeg', 0.8),
+  blob: c => new Promise(f => c.toBlob(b => f(URL.createObjectURL(b)), 'image/png')),
+  data: (c, x) => x.getImageData(0, 0, c.width, c.height).data,
+};
+const main = document.querySelector('main');
+const run = async () => {
+  await pause(1500);
+  for (const [w, h, many] of [[640, 400, 12], [1600, 1000, 4]]) for (const way in ways) {
+    const all = [];
+    let took = 0;
+    for (let i = 0; i < many; ++i) {
+      const [c, x] = canvas(w, h);
+      paint(x, w, h, i);
+      const from = performance.now(), early = ways[way](c, x);
+      took += performance.now() - from;
+      all.push([c, x, early]);
+      if (way === 'jpeg' && w === 640) main.insertAdjacentHTML('beforeend', `<div><p><b>Card ${i + 1}</b></p><p>The quick brown fox jumps over the lazy dog, and nobody minds. 天地玄黄，宇宙洪荒。</p></div>`), main.lastChild.prepend(c);
+    }
+    await pause(500);
+    let wrong = 0, most = 0, last = -1, stays = 0;
+    for (const [i, [c, x, early]] of all.entries()) {
+      const get = async v => way === 'data' ? v : pixels(await v, w, h);
+      const a = await get(early);
+      mark(x, w, h, i);                     // so that nothing kept from the first reading is taken
+      x.getImageData(0, 0, 1, 1);
+      await pause(50);
+      const b = await get(ways[way](c, x)), at = ((h - 16) * w + w - 16) * 4;
+      let n = 0, row = -1, dark = Math.abs(b[at] - 40 - i * 15) > 8 || Math.abs(b[at + 1] - 200) > 8 || Math.abs(b[at + 2] - 90) > 8 ? 1 : 0;
+      for (let p = 0; p < a.length; p += 4) {
+        if (b[p] < 24 && b[p + 1] < 24 && b[p + 2] < 24) ++dark;
+        if (a[p] !== b[p] || a[p + 1] !== b[p + 1] || a[p + 2] !== b[p + 2] || a[p] < 24 && a[p + 1] < 24 && a[p + 2] < 24) ++n, row = p / 4 / w | 0;
+      }
+      if (n) ++wrong;
+      if (dark) ++stays;
+      if (n > most) most = n, last = row;
+    }
+    said.push(`${way} ${w}x${h}: canvases ${many}, wrong ${wrong}, stays ${stays}, most ${most} of ${w * h} pixels, down to row ${last}, ${(took / many).toFixed(2)} ms each`);
+  }
+  const [c, x] = canvas(1600, 1000);
+  c.style.cssText = 'position: fixed; right: 0; bottom: 0; width: 400px';
+  document.body.append(c);
+  let n = 0, first = 0, before = 0, most = 0;
+  await new Promise(done => {
+    const f = t => {
+      if (!n) first = t; else most = Math.max(most, t - before);
+      before = t;
+      if (t - first >= 4000) return done();
+      paint(x, 1600, 1000, n++ % 12);
+      requestAnimationFrame(f);
+    };
+    requestAnimationFrame(f);
+  });
+  c.remove();
+  said.push(`painted ${n} times in ${Math.round(before - first)} ms, longest gap ${Math.round(most)} ms`);
+  for (let i = 0; i < said.length; ++i) await tell(`${i + 1} of ${said.length}: ${said[i]}`), await pause(100);
+  document.title = 'done';
+};
+run().catch(e => tell(`NOT MEASURED: ${e}`));
+let m = 0, first = 0, last = 0, most = 0, timer;
+addEventListener('resize', () => {
+  const t = performance.now();
+  if (m++) most = Math.max(most, t - last); else first = t, most = 0;
+  last = t;
+  clearTimeout(timer), timer = setTimeout(() => {
+    if (m > 2) tell(`${m} sizes in ${Math.round(last - first)} ms, ${(1000 * (m - 1) / (last - first)).toFixed(1)} a second, longest gap ${Math.round(most)} ms`);
+    m = 0;
+  }, 500);
+});
+</script>
+PAGE
+    : >"$d/told.txt"
+    : >"$d/listening"
+    while [ -e "$d/listening" ]; do printf 'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n' | nc -l 127.0.0.1 8099 >>"$d/told.txt" || sleep 0.2; done 3<&- &
+    said="sed -n 's/^GET .t.\\([^ ]*\\) .*/    \\1/p' $d/told.txt | sed 's/%20/ /g; s/%2C/,/g; s/%3A/:/g; s/%23/#/g'; : >$d/told.txt"
+    notifyutil -w org.baldur.readwait >/dev/null 2>&1 3<&- &
+    holder=$!
+    sleep 1
+    turn() {        # off or on
+        [ "$1" = off ] && state=2 || state=1
+        notifyutil -s org.baldur.readwait "$state" -p org.baldur.readwait
+        sleep 1
+        is_set="[ \"\$(notifyutil -g org.baldur.readwait)\" = 'org.baldur.readwait $state' ] && echo 'switch $1' || echo 'NOT SET: $1 was asked for'"
+    }
+    now=$(date +%s)
+    part=0
+    for way in off on on off; do
+        part=$((part + 1))
+        turn "$way"
+        # Into a file first, and told when the kernel's early log is through: of two reports at once the later ends the other (rounds 205 and 214 lost half of part 1 that way).
+        limited 75 /bin/sh -c "date; $is_set; $as_user $test || echo 'NOT MEASURED'" >"$d/readback-$part.txt" 2>&1 || echo 'NOT MEASURED: ended by the clock' >>"$d/readback-$part.txt"
+        n=0
+        until [ -e "$early_told" ] || [ "$n" -ge 60 ]; do sleep 1; n=$((n + 1)); done
+        step "readback-$part-$way.txt" 10 "cat $d/readback-$part.txt"
+        # A folder of this start's own: Safari opens the last start's tab again before the page is there, and then refuses the same name for good (rounds 222, 223).
+        mkdir -p "$d/$now" && chmod 755 "$d/$now"
+        sed "s/BLOCK/part $part/" "$d/page.html" >"$d/$now/page-$part.html"
+        chmod 644 "$d/$now/page-$part.html"
+        $as_user open -a Safari "$d/$now/page-$part.html"
+        step "canvas-$part-$way.txt" 65 "$is_set; n=0
+            until grep -q 'part%20$part%3A%20%23[0-9]*%20\\(9%20of%209\\|NOT\\)' $d/told.txt || [ \$n -ge 55 ]; do sleep 1; n=\$((n + 1)); done
+            sleep 1; $said"
+    done
+    part=0
+    for way in off on on off on off off on; do
+        part=$((part + 1))
+        turn "$way"
+        step "resize-$part-$way.txt" 45 "$is_set; $screens --place com.apple.Safari 60 50 1240 780 || echo 'NOT PLACED'; $smooth --resize 2 || echo 'NOT MEASURED'; sleep 1; $said"
+    done
+    turn off        # the plug-in says its counts when the switch turns, at the next call that asks for it
+    limited 10 /bin/sh -c "$screens --place com.apple.Safari 60 50 1200 780" >/dev/null 2>&1
+    sleep 2
+    step plug-in.txt 45 "log show --last 14m --info --style compact --predicate 'subsystem == \"org.unixnu.nativemetal\" && eventMessage BEGINSWITH \"nmv2-read-wait\"' | cut -c1-260 | tail -400"
+    step dmesg.txt.gz 20 'dmesg | gzip -1'
+    pkill -x Safari
+    rm -f "$d/listening"
+    pkill -f 'nc -l 127.0.0.1 8099'
+    kill "$holder"
+    rm -rf "$d"
 }
 
 # baldur-lab=890: the owner's two reports of 28 December (docs/performance.md, "A window that is resized, and the first Apps window"): the Apps window, whose
@@ -739,7 +962,11 @@ PAGE
     # WebKit draws a page about 60 times a second and no more ("Prefer Page Rendering Updates near 60fps" among Safari's feature flags): on a screen of 165 Hz every
     # third refresh, 55. Safari is started twice in the same way, with the rule and without it, by the name under which Safari keeps that choice, for that start
     # only. The page says at rest how often it may draw: about 55 and then more than 100, or the word did not work.
+    # With nm-keep=1 the plug-in writes down what it imports, once it is quiet: a program that is ended before that takes it along, and what is given back near a movement's end
+    # may be found again 5 s later.
+    keeps=$(echo "$line_words" | grep -Eo '(^|[ "<])nm-keep=1([ ">]|$)' | head -1)
     for rule in "sixty YES" "every NO"; do
+        [ -z "$keeps" ] || sleep 9
         pkill -x Safari
         n=0
         while pgrep -x Safari >/dev/null && [ "$n" -lt 15 ]; do sleep 1; n=$((n + 1)); done        # one that still runs would not read the word
@@ -757,9 +984,126 @@ PAGE
     resized resize-text-clocks 2 "--whose 3"
     clocks
     plug_in plug-in.txt 14m
+    [ -z "$keeps" ] || step keep.txt.gz 100 "log show --last 14m --style compact --predicate 'subsystem == \"org.unixnu.nativemetal\" && eventMessage BEGINSWITH \"nmv2-keep\"' | gzip -1"
     step apps-late.txt 30 "$smooth --apps 2"
     step dmesg.txt.gz 20 "dmesg | gzip -1"
     frames_end 155
+}
+
+# baldur-lab=690: the first Apps window after the login (docs/performance.md, "Next: what the first Apps window waits for"), and what is done in it: by the kernel's
+# counters every 2 ms (baldur-watch), by stacks every 10 ms (spindump), and by a small film of the panel, which says whether a gap can be seen at all. Then once more as it is,
+# and six times with the program that draws it started anew: with everything, without the stacks, with nothing, and back, which shows what the looking itself costs.
+# Everything is measured into files and told afterwards: whoever opens the lab's device ends the report that is being written, and the kernel's early log comes just then.
+apps_look() {
+    desktop_there && console_user || return
+    [ -c /dev/baldurpace ] || { report look-first.txt 5 'echo no /dev/baldurpace: the image needs baldur-pace=1'; return; }
+    bin=/private/var/ngpu/bin
+    smooth="launchctl asuser $uid $bin/baldur-smooth --user $uid"
+    hers="Siri AI"                          # launchd: com.apple.campo
+    around="WindowServer Dock iconservicesagent lsd cfprefsd siriactionsd"
+    caffeinate -d -i -t "$((restart + 10))" 3<&- &
+    d=/private/var/tmp/baldur-look
+    rm -rf "$d"
+    mkdir -p "$d"
+    chmod 700 "$d"
+    opening() {     # name; looked at with: 2 counters, film and stacks, 1 counters and film, 0 nothing
+        rm -f "$d"/watch.txt "$d"/stacks.* "$d/film"
+        [ "$2" -ge 1 ] && { sysctl debug.baldur_film=1 >/dev/null 2>&1 || echo 'the film was not kept: it did not begin' >"$d/film"; }
+        began=$(date '+%F %T')
+        limited 90 /bin/sh -c "
+            [ $2 -ge 1 ] && { $bin/baldur-watch 9 '$hers' $around >$d/watch.txt 2>&1 & }
+            [ $2 -eq 2 ] && { { spindump '$hers' 8 10 -onlyTarget $(for p in $around; do printf -- '-proc %s ' "$p"; done) -noProcessingWhileSampling -timeline -timelimit 60 -o $d/stacks.txt >$d/stacks.log 2>&1; echo \"spindump ended with \$?\" >>$d/stacks.log; } & }
+            sleep 1
+            $smooth --apps 1 --times 1 || echo 'NOT MEASURED'
+            wait" >"$d/look.txt" 2>&1
+        ended=$(date '+%F %T')
+        if [ "$2" -ge 1 ]; then             # not while a report is open
+            tries=0
+            until sysctl debug.baldur_film=0 >/dev/null 2>&1; do
+                tries=$((tries + 1))
+                [ "$tries" -ge 5 ] && { echo 'the film was not kept' >"$d/film"; break; }
+                sleep 2
+            done
+        fi
+        report "look-$1.txt" 10 "echo 'from $began to $ended, looked at with $2'; cat $d/anew 2>/dev/null; cat $d/look.txt; cat $d/film $d/watch.txt 2>/dev/null; tail -5 $d/stacks.log 2>/dev/null; ls -l $d/stacks.txt 2>/dev/null"
+        [ "$2" -eq 2 ] || return 0
+        report "look-$1-stacks.txt.gz" 30 "gzip -1 <$d/stacks.txt"
+        echo "$1,$began,$ended" >>"$d/windows"
+    }
+    anew() {        # the program that draws the window, ended and there again; killed, because launchd leaves it alone when it ends well
+        was=$(pgrep -x "$hers")
+        pkill -9 -x "$hers"
+        sleep 8
+        pgrep -qx "$hers" || launchctl kickstart "gui/$uid/com.apple.campo" >/dev/null 2>&1
+        sleep 8
+        is=$(pgrep -x "$hers" | tr '\n' ' ')
+        if [ "$(echo "$is" | wc -w)" -eq 1 ] && ! echo "$was" | grep -qx "${is% }"; then echo "started anew: $was, now $is"; else echo "NOT ANEW: $was, now $is"; fi >"$d/anew"
+    }
+    opening first 2
+    opening again 2
+    turn=0
+    for how in 2 1 0 0 1 2; do
+        turn=$((turn + 1))
+        up=$(($(date +%s) - $(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\),.*/\1/')))
+        [ $((up + 160)) -gt $((restart - 40)) ] && { report "look-anew-$turn.txt" 5 "echo not tried: no time left"; continue; }      # 16 s, 90 at most, and the reports
+        anew
+        opening "anew-$turn" "$how"
+    done
+    # What the programs said themselves in those that were looked at with everything.
+    while IFS=, read -r name from to; do
+        step "look-$name-log.txt.gz" 40 "log show --start '$from' --end '$to' --info --debug --style compact --predicate 'process == \"$hers\" || process == \"WindowServer\" ||
+            process == \"Dock\" || process == \"iconservicesagent\" || process == \"siriactionsd\"' | tail -c 6000000 | gzip -1"
+    done <"$d/windows"
+    step dmesg.txt.gz 20 'dmesg | gzip -1'
+    rm -rf "$d"
+}
+
+queue_ms() { sysctl -n debug.baldur_queue 2>/dev/null; }      # the clock by which the lines of baldur-queue=1 say when a job was given
+
+# baldur-lab=390: who is ahead of the desktop on the GPU when a picture comes late (docs/desktop-queue.md)? For an image with baldur-queue=1 on its boot line, whose lines in the
+# kernel's log say it. The owner's steps of 29 December: the first Apps window after the login, Safari for the first time, its first full screen; then Safari ended and started
+# again, twice. Told afterwards from files, because the kernel's early log comes at 30 s and would end a report. Read by work/drivers/queue/tools/read_queue.py of the lab.
+desktop_queue() {
+    desktop_there && console_user || return
+    [ -c /dev/baldurpace ] && queue_ms >/dev/null || { report queue-apps.txt 5 'echo NOT MEASURED: the image needs baldur-pace=1 and baldur-queue=1'; return; }
+    as_user="launchctl asuser $uid sudo -H -u $user"
+    smooth="launchctl asuser $uid /private/var/ngpu/bin/baldur-smooth --user $uid"
+    screens="$as_user /private/var/ngpu/bin/baldur-screens"
+    caffeinate -d -i -t "$((restart + 10))" 3<&- &
+    d=/Users/Shared/baldur-queue
+    rm -rf "$d"
+    mkdir -p "$d"
+    chmod 777 "$d"
+    {
+        echo '<!doctype html><meta charset=utf-8><title>Y700</title><style>body { font: 17px/1.6 -apple-system; margin: 40px; columns: 3 } p { border-radius: 12px; padding: 12px;'
+        echo 'background: linear-gradient(120deg, #cde, #fed); box-shadow: 0 2px 10px #0003 }</style>'
+        i=0
+        while [ $i -lt 120 ]; do i=$((i + 1)); echo "<p>$i The quick brown fox jumps over the lazy dog. 天地玄黄，宇宙洪荒。日月盈昃，辰宿列张。"; done
+    } >"$d/page.html"
+    chmod 644 "$d/page.html"
+    said="grep -aoE 'BALDUR (Queue|Turn): .*|BALDUR Dp: .*waited for the GPU.*|BALDUR Gpu(Hang|Recover): .*|\[iceland-gpu\] live L.*' | cut -c1-600; echo that was all"
+    from=$(queue_ms)
+    limited 40 /bin/sh -c "date; $smooth --apps 2 || echo 'NOT MEASURED'; echo ended" >"$d/apps.txt" 2>&1
+    echo "from $from to $(queue_ms) ms" >>"$d/apps.txt"
+    sleep 12                                    # the kernel adds up every ten seconds
+    dmesg >"$d/kernel.txt" || echo 'NOT READ' >>"$d/apps.txt"
+    step queue-apps.txt 15 "cat $d/apps.txt; cat $d/kernel.txt | $said"
+    for turn in 1 2 3; do
+        pgrep -qx Safari && { report "queue-safari-$turn.txt" 5 'echo NOT A START: Safari is there already'; break; }
+        from=$(queue_ms)
+        limited 60 /bin/sh -c "date; $smooth --watch 9 & watch=\$!; sleep 1; $as_user open -a Safari $d/page.html || echo 'NOT OPENED'; wait \$watch || echo 'NOT WATCHED'
+            $screens --place com.apple.Safari 60 50 1240 780 || echo 'NOT PLACED'; sleep 1; $smooth --safari 1 || echo 'NOT MEASURED'; echo ended" >"$d/safari.txt" 2>&1
+        echo "from $from to $(queue_ms) ms" >>"$d/safari.txt"
+        sleep 12
+        dmesg >"$d/kernel.txt" || echo 'NOT READ' >>"$d/safari.txt"
+        step "queue-safari-$turn.txt" 15 "cat $d/safari.txt; cat $d/kernel.txt | $said"
+        pkill -U "$uid" -x Safari
+        for wait in 1 2 3 4 5 6 7 8 9 10; do pgrep -qx Safari || break; sleep 1; done
+        sleep 4
+    done
+    slow_jobs step
+    step dmesg.txt.gz 20 'dmesg | gzip -1'
+    rm -rf "$d"
 }
 
 # baldur-lab=500: what the kernel's own work costs, for the image with the kernel's checks off (validation_disables=, docs/performance.md, "The kernel's
@@ -990,7 +1334,7 @@ while read -r word value <&3; do
         started=$(date +%s)
         # The kernel's first lines (its checks, the hang rule, the lift, the cache, the memory test) at 30 s, while the ring of 1 MiB still has them:
         # by the end of a round of ten minutes it begins at 48 to 50 s and they are gone (rounds 130 and 141). In every mode, before any benchmark.
-        { sleep 30; report dmesg-early.txt 15 "dmesg | cut -c1-500"; } 3<&- &
+        { sleep 30; report dmesg-early.txt 15 "dmesg | cut -c1-500"; : >"$early_told"; } 3<&- &
         if [ "$work" -gt 0 ]; then
             workbench 3<&- &
             bench=$!
@@ -1007,8 +1351,16 @@ while read -r word value <&3; do
             memory_path 3<&- &
         elif [ "$value" -eq 480 ]; then
             glass_pass 3<&- &
+        elif [ "$value" -eq 610 ]; then
+            mouse_round 3<&- &
         elif [ "$value" -eq 890 ] || [ "$value" -eq 891 ] || [ "$value" -eq 2250 ]; then
             frame_drops 3<&- &
+        elif [ "$value" -eq 720 ]; then
+            readback_round 3<&- &
+        elif [ "$value" -eq 690 ]; then
+            apps_look 3<&- &
+        elif [ "$value" -eq 390 ]; then
+            desktop_queue 3<&- &
         elif [ "$value" -eq 500 ]; then
             kernel_costs 3<&- &
             bench=$!
@@ -1024,7 +1376,7 @@ while read -r word value <&3; do
     collect)
         [ -n "$bench" ] && wait "$bench"        # one report at a time, and nothing beside the benchmark
         began=$(date +%s)
-        [ "$lab" -eq 430 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 760 ] || [ "$lab" -eq 890 ] || [ "$lab" -eq 891 ] || [ "$lab" -eq 900 ] || [ "$lab" -eq 1750 ] || [ "$lab" -eq 1800 ] || [ "$lab" -eq 2250 ] && continue
+        [ "$lab" -eq 390 ] || [ "$lab" -eq 430 ] || [ "$lab" -eq 610 ] || [ "$lab" -eq 620 ] || [ "$lab" -eq 690 ] || [ "$lab" -eq 720 ] || [ "$lab" -eq 760 ] || [ "$lab" -eq 890 ] || [ "$lab" -eq 891 ] || [ "$lab" -eq 900 ] || [ "$lab" -eq 1750 ] || [ "$lab" -eq 1800 ] || [ "$lab" -eq 2250 ] && continue
         if [ "$lab" -eq 340 ]; then earlier; else collect; fi
         if [ "$lab" -gt 900 ] || [ "$lab" -eq 340 ]; then lock_screen $((lab - value)) "$began"
         elif [ "$lab" -gt 0 ]; then power_key $((lab - value)) "$began"; fi ;;

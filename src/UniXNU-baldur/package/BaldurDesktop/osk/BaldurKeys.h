@@ -20,6 +20,7 @@ void baldurKeysLayout(bool chinese, bool nine);             // the language and 
 bool baldurKeysWhere(const char *key, CGPoint *middle);     // for a test: where a key of the docked keyboard is on the glass, in the display's pixels
 void baldurKeysDigits(void);                                // shown for a code: it starts with the digits
 void baldurKeysHide(void);
+void baldurKeysPicture(void);                               // Shift-Command-3, as from a real keyboard: what it does stays the user's to set
 bool baldurKeysShown(void);
 bool baldurKeysAt(CGPoint p);
 // Every report, also while hidden: a finger that is down already when the keyboard appears must not type.

@@ -653,6 +653,28 @@ static bool openTouchScreen(void) {     // for our own keys, and to know where a
     IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
     return open = true;
 }
+// Power and volume down pressed together: bit 3 in the report of the tablet's buttons (package/BaldurPlatform/BaldurButtons.cpp), for one report.
+static void buttonReport(void *context, IOReturn result, void *sender, IOHIDReportType type, uint32_t id, uint8_t *report, CFIndex bytes) {
+    (void)context; (void)sender; (void)type; (void)id;
+    if (result != kIOReturnSuccess || bytes < 1 || !(report[0] & 1u << 3)) return;
+    note("power and volume down%s", baldurLocked() ? ": the screen is locked" : ": Shift-Command-3");
+    baldurKeysPicture();
+}
+static void buttonsFound(void *context, IOReturn result, void *sender, IOHIDDeviceRef device) {
+    (void)context; (void)result; (void)sender;
+    static uint8_t buffer[64];
+    CFRetain(device);           // there is one, for the life of the process
+    IOHIDDeviceRegisterInputReportCallback(device, buffer, sizeof buffer, buttonReport, NULL);
+    note("buttons: found");
+}
+static void openButtons(void) {
+    IOHIDManagerRef manager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);       // stays, for a device that comes later
+    IOHIDManagerSetDeviceMatching(manager, (__bridge CFDictionaryRef)@{@kIOHIDVendorIDKey: @0x1af4, @kIOHIDProductIDKey: @0x5042});
+    IOHIDManagerRegisterDeviceMatchingCallback(manager, buttonsFound, NULL);
+    IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
+    const IOReturn opened = IOHIDManagerOpen(manager, kIOHIDOptionsTypeNone);
+    if (opened != kIOReturnSuccess) note("buttons: open %#x", opened);
+}
 static bool follow(void) {
     const bool touch = openTouchScreen();
     if (!AXIsProcessTrusted()) {
@@ -853,6 +875,7 @@ int main(int argc, char **argv) {
         });
 
         gFollow = follow();
+        openButtons();
         // Else once, after the desktop has been turned (baldur-rotated, 15 s).
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             gRunning = true;

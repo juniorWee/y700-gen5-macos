@@ -148,7 +148,28 @@ void show(uint32_t physical)                                        // under gLo
 // ---- where the picture comes from ---------------------------------------------------------------------------------------------------
 
 // The controller's memory accesses go through the apps SMMU, stream 0x800. They must reach memory untranslated, as the boot loader's buffer does:
-// no entry for the stream, one that bypasses, or a context bank that is switched off.
+// no entry for the stream, one that bypasses, or a context bank that is switched off. A bank that translates is fine too when its table maps the two
+// gigabytes below 4 GiB one to one: that is the DisplayPort driver's table (BaldurDp/BaldurDpDirect.h), which the monitor's stream, sharing this entry,
+// takes at the monitor's first plug, and the plug can come before this start (a monitor attached at boot; log 162 had the monitor up before the panel).
+bool oneToOneBelow4G(volatile uint8_t *context, uint32_t page, uint32_t bank)
+{
+    volatile uint8_t *second = map(kSmmu + page, 0x1000);         // the second global page: CBAR and CBA2R
+    if (!second) return false;
+    const uint32_t cbar = get(second, 4 * bank), wide = get(second, 0x800 + 4 * bank) & 1;
+    if (((cbar >> 16) & 3) != 1 || !wide) return false;             // stage 1 with stage 2 bypassed, 64-bit registers: else the words below mean something else
+    const uint32_t tcr = get(context, 0x30), low = get(context, 0x20);
+    if ((tcr & 0x3f) != 32 || ((tcr >> 14) & 3) || (tcr & 0x80) || (low & 0x1f)) return false;   // T0SZ 32, 4 KiB granule, TTBR0 in use and aligned for its four entries
+    const uint64_t table = uint64_t(get(context, 0x24) & 0xffff) << 32 | low;
+    // The two words are read as the SMMU reads them, from memory: the display driver cleans its table to memory for the SMMU's sake, and these words are
+    // written once, when the table is built, before the stream is ever routed to the bank (the route moves last), so a reading cannot catch them changing.
+    volatile uint8_t *level1 = map(table, 0x1000);
+    if (!level1) return false;
+    for (uint32_t gb = 2; gb < 4; ++gb) {                           // 0x80000000 and 0xc0000000: one-gigabyte blocks mapping themselves, accessed, readable by all
+        const uint64_t d = uint64_t(get(level1, gb * 8 + 4)) << 32 | get(level1, gb * 8);
+        if ((d & 3) != 1 || (d & 0xffffc0000000ull) != uint64_t(gb) << 30 || !(d & (1ull << 10)) || !(d & (1ull << 6))) return false;
+    }
+    return true;
+}
 bool untranslated()
 {
     volatile uint8_t *global = map(kSmmu, 0x1000);
@@ -162,13 +183,19 @@ bool untranslated()
         if (!(smr >> 31) || ((smr ^ 0x800) & ~(smr >> 16) & 0x7fff)) continue;
         const uint32_t route = get(global, 0xc00 + 4 * i), kind = (route >> 16) & 3, bank = route & 0xff;
         uint32_t control = 0, fault = 0;
+        volatile uint8_t *context = nullptr;
         if (kind == 0) {
-            volatile uint8_t *context = map(kSmmu + uint64_t(firstBank + bank) * page, 0x1000);
+            context = map(kSmmu + uint64_t(firstBank + bank) * page, 0x1000);
             control = context ? get(context, 0) : 1;
             fault = context ? get(context, 0x58) : 0;
         }
         note("SMMU entry %u: match %#x route %#x bank control %#x fault %#x\n", i, smr, route, control, fault);
-        ok = ok && (kind == 1 || (kind == 0 && !(control & 1)));
+        bool fine = kind == 1 || (kind == 0 && !(control & 1));
+        if (!fine && kind == 0 && context && oneToOneBelow4G(context, page, bank)) {
+            note("SMMU entry %u: bank %u translates, the two gigabytes below 4 GiB one to one (the DisplayPort driver's table): fine\n", i, bank);
+            fine = true;
+        }
+        ok = ok && fine;
         ++seen;
     }
     if (!seen) note("SMMU has no entry for the display (global control %#x)\n", get(global, 0));

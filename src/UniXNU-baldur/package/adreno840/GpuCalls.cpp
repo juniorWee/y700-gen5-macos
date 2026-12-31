@@ -12,6 +12,8 @@ extern "C" {
 extern void *native_adreno_call_ring;                       // NativeAdrenoPublish.cpp; records nothing while null
 extern volatile uint32_t native_adreno_call_count;
 void baldur_gpu_calls_start(void);
+void baldur_lock_times_start(void);                         // LockTimes.cpp
+void baldur_import_steps_start(void);                       // ImportSteps.cpp
 }
 
 namespace {
@@ -56,4 +58,6 @@ void baldur_gpu_calls_start(void)
     gCallsOid.oid_version = SYSCTL_OID_VERSION;
     sysctl_register_oid(&gCallsOid);
     IOLog("BALDUR GpuCalls: every call is recorded\n");
+    baldur_lock_times_start();
+    if (on >= 2) baldur_import_steps_start();
 }

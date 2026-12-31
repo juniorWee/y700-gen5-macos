@@ -68,7 +68,7 @@ volume = "BALDUR"
 size_mib = 176
 loader = "firmware"
 title = "UniXNU"
-timeout = 3
+timeout = 0                                     # no second menu: work/drivers/deploy/start has the one with a working key
 tools = true
 skip_setup_tool = "scripts/seed-data-skip-setup.py"
 kernel_args = [
@@ -334,6 +334,8 @@ archives = [
   "build-baldur-haptics.py",
   # The rear camera's LED as a torch (docs/baldur-torch.md).
   "build-baldur-torch.py",
+  # The light ring around the rear camera (docs/baldur-ring.md).
+  "build-baldur-ring.py",
   # DisplayPort on the bottom connector (docs/baldur-dp.md); after the display, whose class description it uses.
   "build-baldur-dp.py",
   # Both cameras (docs/baldur-camera.md) and the microSD slot (docs/baldur-sd.md, after the source storage, whose classes it uses).

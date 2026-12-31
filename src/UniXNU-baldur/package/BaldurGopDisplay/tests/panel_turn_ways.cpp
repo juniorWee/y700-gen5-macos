@@ -17,7 +17,8 @@
 #include <vector>
 #include "../PanelTurn.cpp"
 #include "../PanelScan.h"
-extern "C" void baldur_lab_film(const void *, uint64_t, uint32_t, uint32_t) {}     // the recorder, not under test
+static uint32_t gFilmed, gFilmedStale;                 // the recorder: how often it is asked, and told that the caches are old
+extern "C" void baldur_lab_film(const void *picture, uint64_t, uint32_t, uint32_t, bool stale) { gFilmed += picture != nullptr, gFilmedStale += stale; }
 
 #define CHECK(ok) do { if (!(ok)) { printf("  FAILED line %d: %s\n", __LINE__, #ok); fflush(stdout); _exit(1); } } while (0)
 
@@ -409,7 +410,7 @@ static void still(World &w)
     baldur_panel_lift_end();
 }
 static const Scenario kScenarios[] = {
-    {"as today", {}, Good, [](World &w) { many(w); CHECK(!gGpuJobs && !gKnown && !gCount.compared && !gLift.used && !gZone); for (auto &m : w.memory) CHECK(m.held == 1); }},
+    {"as today", {}, Good, [](World &w) { many(w); CHECK(gFilmed >= gPaced && gFilmed && !gFilmedStale && !gGpuJobs && !gKnown && !gCount.compared && !gLift.used && !gZone); for (auto &m : w.memory) CHECK(m.held == 1); }},
     {"turned over while drawing", {}, Good, turning},
     {"a thread of its own", {{"baldur-turn-async", 1}}, Good, [](World &w) { many(w); CHECK(gPacedApart > 370 && gPaced > gPacedApart && !gGpuJobs); }},
     {"a thread of its own, turned over", {{"baldur-turn-async", 1}}, Good, [](World &w) { turning(w); CHECK(gPacedApart > 370); }},
@@ -436,6 +437,7 @@ static const Scenario kScenarios[] = {
     {"GPU and changed tiles", {{"baldur-gpu-turn", 2}, {"baldur-turn-diff", 1}}, Busy, [](World &w) { turning(w); CHECK(gGpuPictures > 60 && gCount.busy > 60 && gCount.compared && !gWrong); }},
     {"GPU always late", {{"baldur-gpu-turn", 1}}, Late, [](World &w) { many(w); CHECK(gGpuOff && gGpuLate == 3 && said("too late")); }},
     {"GPU ahead, late once", {{"baldur-gpu-turn", 2}}, LateOnce, [](World &w) { for (int i = 0; i < 200; ++i) w.frame(); CHECK(!gGpuOff && gGpuLate == 1 && gGpuPictures > 150); }},
+    {"GPU ahead, filmed", {{"baldur-gpu-turn", 2}}, Good, [](World &w) { many(w); CHECK(gFilmed >= gPaced && gFilmedStale > 100); }},
     {"GPU loses one", {{"baldur-gpu-turn", 2}}, Lost, [](World &w) { many(w); CHECK(gGpuOff && gGpuJobs == 9 && said("lost a picture")); }},
     {"GPU draws rubbish", {{"baldur-gpu-turn", 2}}, Wrong, [](World &w) { many(w); CHECK(gGpuOff && gGpuJobs == 6 && said("wrongly")); }},
     {"GPU turns the other way", {{"baldur-gpu-turn", 2}}, Reversed, [](World &w) { many(w); CHECK(!gGpuOff && gGpuOther && gGpuPictures > 300); }},

@@ -12,6 +12,7 @@ extern "C" {
 void baldur_backlight_lit(bool on) __attribute__((weak_import));        // package/BaldurBacklight
 void baldur_cpu_rest(bool on) __attribute__((weak_import));             // package/BaldurPower
 void baldur_idle_panel(void) __attribute__((weak_import));              // package/BaldurIdle: looks at baldur_screen_lit again
+void baldur_ring_panel(void) __attribute__((weak_import));              // package/BaldurRing: dark with the panel
 bool baldur_backlight_power(bool on);                                   // called by package/BaldurGopDisplay for macOS
 }
 
@@ -29,6 +30,7 @@ void change(uint32_t set, uint32_t clear, const char *who)
     if (baldur_cpu_rest) baldur_cpu_rest(after != 0);
     if (baldur_idle_panel) baldur_idle_panel();
     if (baldur_backlight_lit) baldur_backlight_lit(after == 0);
+    if (baldur_ring_panel) baldur_ring_panel();
     if (++gTold <= 40) BP_LOG("screen: %s by %s", after ? "off" : "on", who);
 }
 }  // namespace

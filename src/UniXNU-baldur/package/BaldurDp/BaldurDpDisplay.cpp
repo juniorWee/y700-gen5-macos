@@ -16,6 +16,7 @@
 #include "BaldurDpDirect.h"
 #include "BaldurDpDisplay.h"
 #include "BaldurDpModes.h"
+#include "BaldurDpClock.h"
 #include "BaldurDpWait.h"
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
@@ -131,6 +132,7 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
         IOMemoryDescriptor *memory;                                 // retained; none: black
         uint64_t offset, stride;
         uint32_t source[4], target[4], width, height, sent[2];
+        uint64_t handed;                                            // when the work loop took it from macOS's queue: how far apart the pictures come
         bool half, fence, dark;
     };
     struct View {IOMemoryDescriptor *memory; IOMemoryMap *map; uint32_t used;};
@@ -142,6 +144,8 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
     bool plugged, power, kicking, again, vsyncOn;
     IOTimerEventSource *vsync;
     uint64_t interval, nextVsync, swapTime;
+    uint64_t toldVsync, clockOff, clockMost;                        // work loop: the last refresh told, and how far the timer came from the monitor's (BaldurDpClock.h)
+    uint32_t clockCount, clockBlind;                                // refreshes told since the last line; without the line counter
     SwapInfo infos[kInfos];
     unsigned infoRead, infoWrite, refused, lost;
     uint32_t remap;
@@ -213,8 +217,13 @@ class BaldurDpDisplay : public IOMobileFramebufferLegacy {
     bool sleeps;                                                    // baldur-dp-wait=2
     baldur_dp_wait::Counts waits;                                   // copy thread only
     static constexpr unsigned kOutcome = baldur_dp_direct::kReasons;   // directCopied: why a picture was copied, then what the glue said
-    uint32_t directShown, directCopied[kOutcome + kDirectOutcomes], latchLate;   // baldur-dp-direct, copy thread only, since the last line
+    uint32_t directShown, directCopied[kOutcome + kDirectOutcomes];   // baldur-dp-direct, copy thread only, since the last line
+    uint32_t latchNext, latchSecond, latchLate;                     // taken up at the refresh after the flush, at the one after that, later
     uint64_t latchTicks, latchMax;                                  // from the flush to the controller reading the picture
+    uint64_t gpuTicks, gpuMax, mapTicks, mapMax;                    // the wait for the GPU to finish the picture; the mapping of its surface (log 195 lumped them)
+    uint32_t gpuOver, mapOver;                                      // pictures where each took more than a refresh
+    uint64_t lastHanded, second;                                    // when the picture before this one was handed over (0: none yet); a second in ticks
+    uint32_t gaps, pauses;                                          // hand-overs two refreshes or more but under a second apart; a second or more
 
     // ---- the family's calls ------------------------------------------------------------------------------------------------------------
 public:
@@ -456,6 +465,7 @@ public:
         IOLockLock(lock);
         if (!waiting && !copying) {
             if (j.memory) j.memory->retain();
+            j.handed = mach_absolute_time();
             job = j;
             waiting = true;
             flying = r;
@@ -495,6 +505,20 @@ public:
     static inline volatile uint32_t gCopyThreads = 4;
     static inline struct sysctl_oid gCopyOid = {};
     static inline bool gCopyRegistered = false;
+    // Whether macOS hears of the monitor's own refreshes (BaldurDpClock.h). Everybody may change it, not only root: it is there to compare by eye while a
+    // window is being dragged, and 0 and 1 are both harmless.
+    static inline volatile uint32_t gClock = 1;
+    static inline struct sysctl_oid gClockOid = {};
+    static int clockSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+    {
+        int changed = 0;
+        uint32_t wanted = gClock;
+        const int error = sysctl_io_number(request, wanted, sizeof wanted, &wanted, &changed);
+        if (error || !changed) return error;
+        if (wanted > 1) return EINVAL;
+        __atomic_store_n(&gClock, wanted, __ATOMIC_RELAXED);
+        return 0;
+    }
     static int copySysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
     {
         int changed = 0;
@@ -520,6 +544,17 @@ public:
         gCopyOid.oid_descr = "BaldurDp: how many threads copy a picture for the monitor, 1 to 4";
         gCopyOid.oid_version = SYSCTL_OID_VERSION;                  // without it the kernel drops the entry
         sysctl_register_oid(&gCopyOid);
+        uint32_t clock = 0;
+        if (PE_parse_boot_argn("baldur-dp-clock", &clock, sizeof clock) && clock <= 1) gClock = clock;
+        gClockOid.oid_parent = &sysctl__debug_children;
+        gClockOid.oid_number = OID_AUTO;
+        gClockOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED | CTLFLAG_OID2;
+        gClockOid.oid_name = "baldur_dp_clock";
+        gClockOid.oid_handler = clockSysctl;
+        gClockOid.oid_fmt = "IU";
+        gClockOid.oid_descr = "BaldurDp: 1 macOS hears of the monitor's own refreshes, 0 of a timer's";
+        gClockOid.oid_version = SYSCTL_OID_VERSION;
+        sysctl_register_oid(&gClockOid);
     }
 
     // ---- the copy thread -----------------------------------------------------------------------------------------------------------------
@@ -691,6 +726,8 @@ public:
         say("%u pictures: made in %llu us on average (the copy itself %llu), the longest %llu us, %u longer than a refresh of %llu us; a processor busy for %llu us each", madeCount,
             sum / 1000 / madeCount, copy / 1000 / madeCount, most / 1000, madeOver, refresh / 1000, ran / 1000 / madeCount);
         madeTicks = madeMax = copyTicks = ranTicks = 0, madeCount = madeOver = 0;
+        say("handed over: %u gaps of two refreshes or more within a second, %u pauses of a second or more", gaps, pauses);
+        gaps = pauses = 0;
         directLine();
         if (!sleeps) return;
         say("asleep: %u times for the GPU (%u times the clock found a finished picture, not an interrupt), %u for the refresh; awake %llu us after it on average, %u at most; "
@@ -711,12 +748,21 @@ public:
         absolutetime_to_nanoseconds(latchMax, &most);
         const uint32_t *c = directCopied;
         const char *why = baldur_dp_direct_why();
-        say("scanned directly: %u pictures, taken up %llu us after the flush on average, %llu at most, %u later than one and a half refreshes; copied: %u not whole, %u half float, "
-            "%u stride, %u too large, %u no window, %u pages, %u not translated, %u gone, %u late; %u surfaces mapped, %u SMMU faults%s%s", directShown,
-            wait / 1000 / (directShown ? directShown : 1), most / 1000, latchLate, c[dd::kNotWhole], c[dd::kHalf], c[dd::kStride], c[dd::kTooLarge], c[kOutcome + kDirectNoWindow],
-            c[kOutcome + kDirectNoPages], c[kOutcome + kDirectOff], c[kOutcome + kDirectGone], c[kOutcome + kDirectLate], mapped, faults, why ? "; the stream does not translate: " : "",
-            why ? why : "");
-        directShown = latchLate = 0, latchTicks = latchMax = 0;
+        say("scanned directly: %u pictures, taken up within a refresh and a quarter %u, within two and a quarter %u, later %u (%llu us after the flush on average, %llu at most); copied: %u not whole, "
+            "%u half float, %u stride, %u too large, %u no window, %u pages, %u not translated, %u gone, %u late; %u surfaces mapped, %u SMMU faults%s%s", directShown, latchNext,
+            latchSecond, latchLate, wait / 1000 / (directShown ? directShown : 1), most / 1000, c[dd::kNotWhole], c[dd::kHalf], c[dd::kStride], c[dd::kTooLarge],
+            c[kOutcome + kDirectNoWindow], c[kOutcome + kDirectNoPages], c[kOutcome + kDirectOff], c[kOutcome + kDirectGone], c[kOutcome + kDirectLate], mapped, faults,
+            why ? "; the stream does not translate: " : "", why ? why : "");
+        if (directShown) {
+            uint64_t gpu = 0, gpuMost = 0, mapping = 0, mapMost = 0;
+            absolutetime_to_nanoseconds(gpuTicks, &gpu);
+            absolutetime_to_nanoseconds(gpuMax, &gpuMost);
+            absolutetime_to_nanoseconds(mapTicks, &mapping);
+            absolutetime_to_nanoseconds(mapMax, &mapMost);
+            say("scanned directly: waited for the GPU %llu us a picture on average, %llu at most, %u pictures over a refresh; mapped and flushed in %llu us on average, %llu at most, "
+                "%u over a refresh (the pictures scanned directly only)", gpu / 1000 / directShown, gpuMost / 1000, gpuOver, mapping / 1000 / directShown, mapMost / 1000, mapOver);
+        }
+        directShown = latchNext = latchSecond = latchLate = gpuOver = mapOver = 0, latchTicks = latchMax = gpuTicks = gpuMax = mapTicks = mapMax = 0;
         memset(directCopied, 0, sizeof directCopied);
     }
     void told(const Job &j, uint64_t ticks, const char *how)        // the first picture after a plug, a new mode or a new size from macOS
@@ -740,7 +786,9 @@ public:
             ++directCopied[r];
             return 0;
         }
+        const uint64_t ready = mach_absolute_time();
         waitForGpu(j);
+        const uint64_t finished = mach_absolute_time();            // the GPU's wait, alone; then the mapping and the flush
         const int got = baldur_dp_direct_show(j.memory, j.offset, j.stride, j.width, j.height, level >= 2);
         if (got != kDirectShown) {
             ++directCopied[kOutcome + unsigned(got)];
@@ -758,13 +806,19 @@ public:
             ++directCopied[kOutcome + kDirectLate];
             return 0;
         }
-        const uint64_t now = mach_absolute_time(), made = drawn - began, wait = now - drawn;
+        const uint64_t now = mach_absolute_time(), made = drawn - began, wait = now - drawn, gpu = finished - ready, mapping = drawn - finished;
         ++frames, ++directShown;
-        madeTicks += made, ranTicks += thread_get_runtime_self() - ran, latchTicks += wait;
+        madeTicks += made, ranTicks += thread_get_runtime_self() - ran, latchTicks += wait, gpuTicks += gpu, mapTicks += mapping;
         if (made > madeMax) madeMax = made;
         if (wait > latchMax) latchMax = wait;
+        if (gpu > gpuMax) gpuMax = gpu;
+        if (mapping > mapMax) mapMax = mapping;
         if (made > interval) ++madeOver;
-        if (wait > interval + interval / 2) ++latchLate;
+        if (gpu > interval) ++gpuOver;
+        if (mapping > interval) ++mapOver;
+        if (wait <= interval + interval / 4) ++latchNext;           // within a refresh and a quarter (the quarter: the wake-up after the refresh), two and a quarter, later
+        else if (wait <= 2 * interval + interval / 4) ++latchSecond;
+        else ++latchLate;
         if (++madeCount == 300) madeLine();
         told(j, made, "scanned directly, pointed to");
         return now;
@@ -772,6 +826,13 @@ public:
     uint64_t present(const Job &j, const char *&why)                        // when it was shown; 0: it was not, for this reason
     {
         const uint64_t began = mach_absolute_time(), ran = thread_get_runtime_self();
+        if (lastHanded && interval) {                              // how far apart macOS's pictures come: in an animation, a gap is a picture it did not hand over in time
+            if (!second) second = ticksOf(1000000000ull);
+            const uint64_t apart = j.handed - lastHanded;
+            if (apart >= second) ++pauses;
+            else if (apart >= 2 * interval) ++gaps;
+        }
+        lastHanded = j.handed;
         uint8_t *frame = baldur_dp_frame(drawInto);
         const uint64_t stride = uint64_t(j.width) * 4, bytes = stride * j.height;
         if (bytes > kFrameBytes) {
@@ -842,11 +903,22 @@ public:
         memcpy(&client, reinterpret_cast<const uint8_t *>(this) + kLegacyVsyncClients, sizeof client);
         return client != nullptr;
     }
+    // Ticks from the monitor's last refresh and to the next; false: not known, or debug.baldur_dp_clock says 0.
+    static bool monitorPlace(uint64_t *since, uint64_t *left)
+    {
+        uint64_t past = 0, ahead = 0;
+        if (!__atomic_load_n(&gClock, __ATOMIC_RELAXED) || !baldur_dp_refresh(&past, &ahead)) return false;
+        *since = ticksOf(past), *left = ticksOf(ahead);
+        return true;
+    }
     void armVsync()
     {
         if (!vsync || vsyncOn || !plugged || !vsyncWanted()) return;
         vsyncOn = true;
-        nextVsync = mach_absolute_time() + interval;
+        uint64_t since = 0, left = 0;
+        const bool known = monitorPlace(&since, &left);
+        toldVsync = 0;
+        nextVsync = baldur_dp_clock::first(mach_absolute_time(), interval, known, left);
         vsync->wakeAtTime(nextVsync);
     }
     static void vsyncFired(OSObject *owner, IOTimerEventSource *)
@@ -854,10 +926,24 @@ public:
         BaldurDpDisplay *self = static_cast<BaldurDpDisplay *>(owner);
         self->vsyncOn = false;
         if (!self->plugged || !self->vsyncWanted()) return;
-        const uint64_t now = mach_absolute_time();
-        native_legacy_vsync_notify(self, now, mach_continuous_time(), self->interval);
-        self->nextVsync += self->interval;
-        if (self->nextVsync <= now) self->nextVsync = now + self->interval;
+        uint64_t since = 0, left = 0;
+        const bool known = monitorPlace(&since, &left);
+        const uint64_t now = mach_absolute_time(), continuous = mach_continuous_time();
+        const baldur_dp_clock::Next n = baldur_dp_clock::next(now, self->nextVsync, self->interval, known, since, left, self->toldVsync);
+        native_legacy_vsync_notify(self, n.told, continuous + n.told - now, self->interval);
+        self->toldVsync = n.told;
+        self->clockOff += n.off;
+        if (n.off > self->clockMost) self->clockMost = n.off;
+        self->clockBlind += !known;
+        if (++self->clockCount == 3600) {
+            uint64_t sum = 0, most = 0;
+            absolutetime_to_nanoseconds(self->clockOff, &sum);
+            absolutetime_to_nanoseconds(self->clockMost, &most);
+            say("told macOS of %u refreshes: the timer came %llu us from the monitor's own on average, %llu at most; %u by the timer alone", self->clockCount,
+                      sum / 1000 / self->clockCount, most / 1000, self->clockBlind);
+            self->clockOff = self->clockMost = 0, self->clockCount = self->clockBlind = 0;
+        }
+        self->nextVsync = n.wake;
         self->vsyncOn = true;
         self->vsync->wakeAtTime(self->nextVsync);
     }

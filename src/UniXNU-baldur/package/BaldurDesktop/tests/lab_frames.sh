@@ -40,13 +40,14 @@ started=0
 step() { report "\$@"; }
 frame_drops
 E2
-sh "$t/run.sh" 890 2>"$t/errors"            # the guards that limited() ends are named there
+sh "$t/run.sh" 890 "nm-keep=10 xnm-keep=1" 2>"$t/errors"            # the guards that limited() ends are named there
 a=$t/reports
 need() { grep -aq -- "$1" "$a" || { echo "MISSING: $1"; cat "$a" "$t/asked"; exit 1; }; }
 for r in apps-first.txt gpu-clock-apps-first.txt apps-plug-in.txt apps-anew.txt apps-anew-clocks.txt apps-anew-samples.txt.gz resize-safari.txt move-safari.txt resize-safari-boost.txt \
     resize-safari-clocks.txt resize-safari-again.txt resize-safari-samples.txt.gz resize-safari-empty.txt resize-safari-sixty.txt resize-safari-every.txt resize-own.txt resize-text.txt resize-glass.txt \
     resize-text-clocks.txt plug-in.txt apps-late.txt dmesg.txt.gz; do grep -aq "$r\$" "$a" || { echo "no report $r"; exit 1; }; done
 need 'started anew: Spotlight'
+! grep -aq '^keep.txt.gz$' "$a" || { echo 'keep.txt.gz without its word'; exit 1; }
 need 'smooth --user [0-9]* --resize 2 --move 1'
 need 'smooth --user [0-9]* --resize 2 --whose 4'
 need 'screens --place com.apple.Safari 60 50 1240 780'
@@ -69,6 +70,17 @@ for name, word in ((b'apps-anew-samples.txt.gz\n', b'sample of Spotlight'), (b'r
     text = zlib.decompressobj(31).decompress(data[at:])
     assert word in text and b'said on stderr' in text and b'sample of WindowServer' in text, (name, text)
 E3
+# with the plug-in's record of what it imports: one report more, asked for by its beginning
+rm -f "$t/once" "$t/reports" "$t/asked"
+stub log 'case "$*" in *"BEGINSWITH \"nmv2-keep\""*) echo "x nmv2-keep n=1";; *) echo "x nmv2-shaders so far: compiled 1 shaders";; esac'
+sh "$t/run.sh" 890 nm-keep=1 2>"$t/errors"
+for r in resize-safari-sixty.txt resize-safari-every.txt plug-in.txt keep.txt.gz apps-late.txt dmesg.txt.gz; do need "$r\$"; done
+python3 -I - "$a" <<'E5'
+import sys, zlib
+data = open(sys.argv[1], 'rb').read()
+at = data.index(b'keep.txt.gz\n') + len(b'keep.txt.gz\n')
+assert zlib.decompressobj(31).decompress(data[at:]) == b'x nmv2-keep n=1\n'
+E5
 # baldur-lab=891 and 2250: one setting against another in turns, with one made-up clock for the sleeps, the tools, the page and the kernel's Load lines
 step=$(sed -n '/^step() {/,/^}$/p' "$here/lab.sh")
 stub clock "[ -n \"\$1\" ] && echo \$((\$(cat '$t/now') + \$1)) >'$t/now'; cat '$t/now'"
@@ -158,4 +170,54 @@ pairs 44 25.78 "" 2250 0
 pairs 50 43 "" 2250 1 baldur-cpu-floors=1
 pairs 44 25.78 no-cool 2250 1 baldur-cpu-floors=1
 pairs 44 25.78 no-word 2250 0
+# baldur-lab=690: the first Apps window looked at; the program that draws it is there again under another number, or is not
+stub clock "[ -n \"\$1\" ] && echo \$((\$(cat '$t/now') + \$1)) >'$t/now'; cat '$t/now'"
+stub date '[ "$1" = +%s ] && exec clock; case $1 in +*) echo "day $(clock)";; *) echo today;; esac'
+stub baldur-watch "note \"watch \$*\"; echo 'watch: from 1 us'"
+stub baldur-smooth "note \"smooth \$*\"; echo '    pictures, us: 1 to 2: 3'; clock 11 >/dev/null; echo 'said on stderr' >&2"
+stub spindump "note \"spindump \$*\"; while [ \"\$1\" != -o ]; do shift; done; echo 'the stacks' >\"\$2\"; echo 'said by it'"
+stub pkill "note \"pkill \$*\"; [ -e '$t/stays-away' ] && echo >'$t/number' || echo \$((\$(cat '$t/number') + 1)) >'$t/number'"
+stub pgrep "n=\$(cat '$t/number'); [ -n \"\$n\" ] || exit 1; [ \"\$1\" = -qx ] || echo \$n"
+stub launchctl "case \$1 in kickstart) note \"kickstart \$*\"; exit;; esac; shift 2; exec \"\$@\""
+stub sysctl "case \$1 in -n) echo '{ sec = 0, usec = 0 }';; *film=0) note film 0; [ -e '$t/film-fails' ] && exit 1;; *film=1) note film 1;; esac; exit 0"
+stub log "note \"log \$*\"; echo 'x said'"
+sed -e 's/^frame_drops$/apps_look/' "$t/run.sh" | sed "s|/private/var/tmp/baldur-look|$t/look|" >"$t/look.sh"
+sed -i '' "s|/private/var/tmp/baldur-look|$t/look|" "$t/functions.sh"
+{ echo 'limited() { shift; "$@"; }'; echo "$step"; echo 'apps_look; note over'; } | cat "$t/look.sh" - | sed -e '/^step() { report/d' -e '/^apps_look$/d' >"$t/look2.sh"
+looks() {       # what goes wrong
+    rm -f "$t/reports" "$t/told" "$t/stays-away" "$t/film-fails"
+    [ -z "$1" ] || : >"$t/$1"
+    echo 44 >"$t/now"; echo 455 >"$t/number"
+    sh "$t/look2.sh" 690 2>"$t/errors"
+    [ ! -e "$t/look" ] || { echo "left behind: $t/look"; exit 1; }
+    python3 -I - "$t/told" "$a" "$1" <<'E5'
+import re, sys, zlib
+told, data, wrong = [l.strip().split(' ', 1) for l in open(sys.argv[1])], open(sys.argv[2], 'rb').read(), sys.argv[3]
+names = re.findall(rb'^(?:.*[^a-z0-9.-])?(look-[a-z0-9-]+|dmesg)\.txt(\.gz)?$', data, re.M)
+order = [('first', 2), ('again', 2)] + [('anew-%d' % i, how) for i, how in enumerate((2, 1, 0, 0, 1, 2), 1)]
+want = []
+for name, how in order:
+    want.append(('look-' + name, ''))
+    if how == 2: want.append(('look-%s-stacks' % name, '.gz'))
+want += [('look-%s-log' % name, '.gz') for name, how in order if how == 2] + [('dmesg', '.gz')]
+assert [(a.decode(), b.decode()) for a, b in names] == want, names
+said = [w for _, w in told]
+assert sum(w.startswith('watch 9 Siri AI WindowServer Dock ') for w in said) == 6 and sum(w.startswith('spindump Siri AI 8 10 -onlyTarget -proc WindowServer ') for w in said) == 4, said
+assert sum(w.startswith('smooth ') and w.endswith('--apps 1 --times 1') for w in said) == 8 and sum(w == 'pkill -9 -x Siri AI' for w in said) == 6
+assert said.count('film 1') == 6 and said.count('film 0') == (30 if wrong == 'film-fails' else 6)
+assert data.count(b'the film was not kept') == (6 if wrong == 'film-fails' else 0)
+assert data.count(b'started anew: ') == (0 if wrong == 'stays-away' else 6) and data.count(b'NOT ANEW') == (6 if wrong == 'stays-away' else 0)
+assert sum(w.startswith('kickstart') for w in said) == (6 if wrong == 'stays-away' else 0)
+assert data.count(b'pictures, us: 1 to 2: 3') == 8 and data.count(b'watch: from 1 us') == 6 and not data.count(b'NOT MEASURED')
+at = data.index(b'look-first-stacks.txt.gz\n') + 25
+assert data.count(b'spindump ended with 0') == 4, data.count(b'spindump ended')
+assert zlib.decompressobj(31).decompress(data[at:]) == b'the stacks\n'
+logs = [w for w in said if w.startswith('log ')]
+assert len(logs) == 4 and all('process == "Siri AI" || process == "WindowServer"' in w and '--start day ' in w for w in logs), logs
+assert int(told[-1][0]) < 690 - 60, told[-1]                  # the made-up clock knows nothing of the time the stacks take to be written: 60 s of room
+E5
+}
+looks ''
+looks stays-away
+looks film-fails
 echo ok

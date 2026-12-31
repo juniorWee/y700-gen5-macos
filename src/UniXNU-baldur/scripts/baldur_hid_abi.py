@@ -163,3 +163,42 @@ def emit_hid_slots(framework: Path, device: Path, lock: dict, out_header: Path) 
         f"handleReport=slot {resolved['BALDUR_HID_SLOT_HANDLE_REPORT']}, "
         f"newReportDescriptor=slot {resolved['BALDUR_HID_SLOT_NEW_DESC']}"
     )
+
+
+def emit_pointer_slots(framework: Path, device: Path, lock: dict, out_header: Path) -> None:
+    """IOHIDEventDriver's method table, for package/BaldurTouch/BaldurPointer.cpp: where it is, how each entry is signed, and the one that is replaced."""
+    kc_path = find_kernelcache(framework, device, lock)
+    sys.path.insert(0, str(framework / "kits/XnuPrelink"))
+    import kc_image  # type: ignore
+
+    data = kc_path.read_bytes()
+    top = kc_image.Image(data)
+    hid = kc_image.Image(data, top.entries["com.apple.iokit.IOHIDFamily"][1])
+    names = {name: va for va, all_names in hid.symbols().items() for name in all_names}
+    method = "__ZN17IOHIDEventService28dispatchRelativePointerEventEyiijj"
+    fixed = "__ZN17IOHIDEventService37dispatchRelativePointerEventWithFixedEyiijj"
+    table = "__ZTV16IOHIDEventDriver"
+    meta = "__ZN16IOHIDEventDriver10gMetaClassE"
+    for name in (method, fixed, table, meta):
+        if name not in names:
+            raise SystemExit(f"Missing {name} in IOHIDFamily")
+    at, fixups, slots = names[table] + 16, top.fixups(), []
+    while (entry := fixups.get(at + 8 * len(slots))) and entry[1] and entry[4]:
+        if entry[2] != 0 or entry[3] is None:
+            raise SystemExit(f"IOHIDEventDriver method {len(slots)} is signed in an unknown way")
+        slots.append((entry[0], entry[3]))
+    found = [i for i, slot in enumerate(slots) if slot[0] == names[method]]
+    if len(slots) < 326 or len(found) != 1:
+        raise SystemExit(f"IOHIDEventDriver: {len(slots)} methods, dispatchRelativePointerEvent in {found}")
+    out_header.write_text("\n".join([
+        "#pragma once",
+        "#include <stdint.h>",
+        f"#define BALDUR_POINTER_METACLASS {names[meta]:#x}ULL",
+        f"#define BALDUR_POINTER_VTABLE {at:#x}ULL",
+        f"#define BALDUR_POINTER_METHOD {names[method]:#x}ULL",
+        f"#define BALDUR_POINTER_FIXED {names[fixed]:#x}ULL",
+        f"#define BALDUR_POINTER_SLOTS {len(slots)}U",
+        f"#define BALDUR_POINTER_SLOT {found[0]}U",
+        f"static const uint16_t baldur_pointer_slot[{len(slots)}] = {{{', '.join(f'{d:#06x}' for _, d in slots)}}};",
+    ]) + "\n")
+    print(f"IOHIDEventDriver: {len(slots)} methods, dispatchRelativePointerEvent is {found[0]}")

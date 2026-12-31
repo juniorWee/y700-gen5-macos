@@ -106,6 +106,8 @@ void baldur_platform_early(void);                       // before user space: th
 int32_t baldur_platform_battery_temp_deci(void);
 // 1 a charger or a powered port is attached, 0 none, -1 unknown.
 int baldur_platform_usb_online(void);
+// The charge in percent (bits 0 to 7), 0x100 charging (not when full or held at a limit), 0x200 a charger is attached; -1 while unknown.
+int baldur_platform_battery_charge(void);
 // The screen (BaldurScreen.cpp): is it lit; may macOS have this touch.
 bool baldur_screen_lit(void);
 bool baldur_screen_touch(void);

@@ -44,6 +44,7 @@ extern "C" int baldur_dp_pan_next(uint32_t message[6]);
 extern "C" void baldur_dp_pan_sent(int ok);
 extern "C" uint32_t baldur_dp_pan_pace(uint32_t ms);
 // package/BaldurUsb (BaldurUsb.cpp): what is plugged into a connector; stand-in in package/BaldurDrivers/BaldurDriverDefaults.c.
+extern "C" void baldur_ring_battery(void);         // package/BaldurRing
 extern "C" void baldur_usb_plug(unsigned connector, unsigned source, int present, int monitor);
 
 namespace {
@@ -106,7 +107,7 @@ struct Battery {
     baldur_typec::Reader typec;                   // baldur-typec=1: the connectors through UCSI
 };
 Battery *gBattery;
-int32_t gTemperature = -1000, gOnline = -1;
+int32_t gTemperature = -1000, gOnline = -1, gChargeNow = -1;      // gChargeNow: baldur_platform_battery_charge
 int32_t gDraw;                                    // mW, see baldur_battery_draw
 uint32_t gEnding;                                 // baldur-battery-ending: tell the SOCCP that the system goes
 uint32_t gCharge;                                 // baldur-charge: 0 nothing, 1 look, 2 work
@@ -630,6 +631,8 @@ void publish()
     const BaldurBatterySnapshot s = snapshot();
     __atomic_store_n(&gDraw, int32_t((int64_t(s.inputMv) * s.inputMa - int64_t(s.voltageMv) * s.currentMa) / 1000), __ATOMIC_RELEASE);
     const bool ok = baldur_platform_smart_battery_publish(s);
+    __atomic_store_n(&gChargeNow, s.percent | (s.charging && !s.full ? 0x100 : 0) | (s.external ? 0x200 : 0), __ATOMIC_RELEASE);
+    baldur_ring_battery();
     const uint64_t now = baldur_platform_ms();
     const bool same = b.published > 5 && s.percent == last.percent && s.external == last.external && s.charging == last.charging &&
                       s.full == last.full && s.held == last.held && s.limit == last.limit && now - lastMs < 600000;
@@ -651,6 +654,8 @@ void finish()
     Battery *b = gBattery;
     __atomic_store_n(&gTemperature, -1000, __ATOMIC_RELEASE);
     __atomic_store_n(&gOnline, -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&gChargeNow, -1, __ATOMIC_RELEASE);
+    baldur_ring_battery();
     __atomic_store_n(&gCharge, 0u, __ATOMIC_RELEASE);
     b->smemWindow.close();
     b->mutexWindow.close();
@@ -778,6 +783,8 @@ void linkThread(void *, wait_result_t)
             BP_LOG("battery: no complete readings for %u s (%u requests unanswered)", 5 * kRefreshMs / 1000, b.timeouts);
             __atomic_store_n(&gTemperature, -1000, __ATOMIC_RELEASE);
             __atomic_store_n(&gOnline, -1, __ATOMIC_RELEASE);
+            __atomic_store_n(&gChargeNow, -1, __ATOMIC_RELEASE);
+            baldur_ring_battery();
         }
         stale = old;
         const bool waiting = b.sent || b.limiter.busy() || b.heat.busy() || b.typec.busy() || (b.up && b.at < Fields && !blocked) || (!b.up && age < 60000);
@@ -792,6 +799,7 @@ void linkThread(void *, wait_result_t)
 // Milliwatts the whole tablet takes: out of the charger, less what goes into the battery (or more, what comes out of it). 0: not known.
 extern "C" int32_t baldur_battery_draw(void) { return __atomic_load_n(&gDraw, __ATOMIC_ACQUIRE); }
 extern "C" int32_t baldur_platform_battery_temp_deci(void) { return __atomic_load_n(&gTemperature, __ATOMIC_ACQUIRE); }
+extern "C" int baldur_platform_battery_charge(void) { return __atomic_load_n(&gChargeNow, __ATOMIC_ACQUIRE); }
 extern "C" int baldur_platform_usb_online(void) { return __atomic_load_n(&gOnline, __ATOMIC_ACQUIRE); }
 
 bool baldur_charge_ask(uint32_t percent, uint8_t policy, const char *who)

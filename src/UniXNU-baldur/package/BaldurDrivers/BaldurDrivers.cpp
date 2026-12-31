@@ -41,6 +41,9 @@ const Driver kDrivers[] = {
     {"sd", baldur_sd_start, {"baldur-sd"}, 10, true},
     {"video", baldur_video_start, {"baldur-video"}, 5, true},
     {"torch", baldur_torch_start, {"baldur-torch"}, 2, true},
+    {"ring", baldur_ring_start, {"baldur-ring"}, 2, true},   // after dp, whose switch sits on the same two pins (baldur_side_bus_take)
+    {"pointer", baldur_pointer_start, {"baldur-usb", "baldur-bt", "baldur-mouse"}, 1, true},   // a mouse's movement handed on evenly; baldur-pointer-smooth=0: not
+    {"mouse", baldur_mouse_start, {"baldur-mouse"}, 1, true},   // a mouse the kernel pretends, for a drag nobody makes (package/BaldurTouch/BaldurMouse.cpp)
 };
 
 uint32_t gBegin = 45, gLate, gGap = 60;
@@ -93,6 +96,19 @@ extern "C" int32_t iceland_battery_temp_deci(void)
     const int32_t t = baldur_platform_battery_temp_deci();
     return t > -1000 ? t : 250;
 }
+
+static uint32_t gSideBus;               // 1: somebody moves the pins
+
+bool baldur_side_bus_take(unsigned ms)
+{
+    for (unsigned waited = 0;; ++waited) {
+        uint32_t free = 0;
+        if (__atomic_compare_exchange_n(&gSideBus, &free, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return true;
+        if (waited >= ms) return false;
+        IOSleep(1);
+    }
+}
+void baldur_side_bus_give(void) {__atomic_store_n(&gSideBus, 0u, __ATOMIC_RELEASE);}
 
 void baldur_drivers_start(void)
 {

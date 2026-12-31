@@ -16,6 +16,7 @@
 // the temperature allows and the memory its top rung, from the first picture on (the display driver's baldur_cpu_moved); an experiment after
 // round 67, where the clocks held high all the time took the small late pictures away. baldur-cpu-ab=<s>: on and off in turns, the GPU's iceland-gpu-burst-busy with it, each with a line about clocks, temperatures and the
 // battery's power.
+// Each Load line is followed by "BALDUR Heat" lines: how often the temperature took a cluster to level 1, when and for how long (HeatCount.h).
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
@@ -23,6 +24,7 @@
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <sys/sysctl.h>
+#include "HeatCount.h"
 #include "LoadPolicy.h"
 
 extern "C" void baldur_cpufreq_start(void);
@@ -50,6 +52,7 @@ constexpr uint64_t kSensorBase[2] = {0x0c22a000, 0x0c22c000};   // tsens1: cpu0-
 constexpr uint32_t kSensors[2] = {12, 4};
 constexpr int kNoTemp = -1000, kHot = 930, kCool = 880, kCold = 780, kVeryHot = 1000, kEmergency = 1040;   // 0.1 C
 constexpr int kWarmBattery = 420, kHotBattery = 445;
+static_assert(kVeryHot == baldur_heat::kStep && kEmergency == baldur_heat::kDrop && kNoTemp < baldur_heat::kNothingRead);
 constexpr uint32_t kSaving[2] = {62, 52};                // percent of the top level in Low Power Mode, about 2.2 GHz; as UniXNU-iceland
 
 volatile uint32_t *gShared, *gMailbox, *gSensor[2];
@@ -196,6 +199,21 @@ int floorsSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
     return 0;
 }
 
+// debug.baldur_cpu_as_touched, for trying things out over SSH (anybody may write it, nothing is kept over a start): 1: the clocks behave as if a finger were
+// on the glass all the time, 2: and as with the boost. A mouse does not count as a finger, and this shows whether it should.
+volatile uint32_t gAsTouched;
+struct sysctl_oid gAsTouchedOid;
+int asTouchedSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    int changed = 0;
+    uint32_t wanted = gAsTouched;
+    const int error = sysctl_io_number(request, wanted, sizeof wanted, &wanted, &changed);
+    if (error || !changed) return error;
+    if (wanted > 2) return EINVAL;
+    __atomic_store_n(&gAsTouched, wanted, __ATOMIC_RELAXED);
+    return 0;
+}
+
 int boostSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
 {
     int changed = 0;
@@ -241,7 +259,8 @@ struct Load {
         const uint64_t passed = t - at;
         const bool usable = known && passed > kSecond / 1000 && passed < kSecond;
         most[0] = most[1] = 0;
-        fresh = t - touched < kSecond;
+        const uint32_t asTouched = __atomic_load_n(&gAsTouched, __ATOMIC_RELAXED);
+        fresh = asTouched || t - touched < kSecond;
         if (known && !usable && passed < kSecond) return false;
         for (unsigned n = 0; n < 8; ++n) {
             if (const uint32_t b = baldur_load::busyOf(idle[n], idleNow[n], passed); b > most[n >= 6]) most[n >= 6] = b;
@@ -259,7 +278,7 @@ struct Load {
         if (t < movingUntil) moving = true;
         if (!usable) return false;
         span += passed;
-        const bool boost = __atomic_load_n(&gBoost, __ATOMIC_RELAXED) != 0;
+        const bool boost = asTouched == 2 || __atomic_load_n(&gBoost, __ATOMIC_RELAXED) != 0;
         if (boost && lit && (fresh || moving)) ++boosted;
         const uint8_t floors = uint8_t(__atomic_load_n(&gFloors, __ATOMIC_RELAXED));
         ++looks;
@@ -292,6 +311,20 @@ struct Load {
         moves = 0;
     }
 } gLoads;
+
+baldur_heat::Watch gHeat;                                // counts only, nothing reads it but its report
+
+uint64_t milliseconds()
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000;
+}
+void heatLine()                                          // one line of the report that is waiting, if one is
+{
+    static char line[480];                               // only the governor's thread comes here
+    if (gHeat.next(line, sizeof line)) IOLog("%s", line);
+}
 
 void measureBig(void *, wait_result_t)   // in its own thread: temperature control must not wait for a big core
 {
@@ -361,6 +394,7 @@ void worker(void *, wait_result_t)
             else if (t < kWarmBattery - 10) battery = 100;
         }
         const bool rest = __atomic_load_n(&gRest, __ATOMIC_ACQUIRE);
+        const uint64_t ms = milliseconds();
         for (unsigned d = 0; d < 2; ++d) {
             if (!top[d]) continue;
             const int t = hottest(d);
@@ -379,6 +413,7 @@ void worker(void *, wait_result_t)
             if (rest && want > low) want = low;
             lastTemp[d] = t;
             now[d] = want;
+            gHeat.look(d, {ms, t, set[d], want, baldur_heat::without(ceiling[d], warm, low, __atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) ? top[d] * kSaving[d] / 100 : top[d], rest), top[d]});
             if (t > 0) gLoads.warm[d] += unsigned(t);
         }
         ++gLoads.begun;
@@ -391,6 +426,7 @@ void worker(void *, wait_result_t)
             gLoads.governed = load == 2;
             if (load && ++turn >= (gLoads.lines < 40 ? 240 : 2400)) gLoads.report(top, lastTemp), turn = 0;   // every minute for 40 minutes (the heat test), then every ten
         }
+        if (load && !turn) gHeat.take();                 // the same minute as the Load line's
         if (load && tick % 20 == 7 && baldur_idle_power)
             if (const int power = baldur_idle_power()) gLoads.milliwatts += power, ++gLoads.powers;
         clock_interval_to_deadline(250, NSEC_PER_MSEC, &deadline);
@@ -423,6 +459,7 @@ void worker(void *, wait_result_t)
                 const bool calm = set[0] <= top[0] / 3 && set[1] <= top[1] / 3;
                 clock_interval_to_deadline(calm && !gLoads.moving ? 40 : 20, NSEC_PER_MSEC, &next);
             }
+            heatLine();                                  // the levels are set and the time to wait for is fixed: the log takes nothing but waiting
             const bool last = next >= deadline;
             if (assert_wait_deadline(event_t(&gRest), THREAD_UNINT, last ? deadline : next) == THREAD_WAITING) (void)thread_block(THREAD_CONTINUE_NULL);
             if (last && mach_absolute_time() >= deadline) break;
@@ -493,6 +530,14 @@ void baldur_cpufreq_start(void)
     gBoostOid.oid_descr = "BaldurCpuFreq: 1 the highest clocks allowed while a finger or pictures are there";
     gBoostOid.oid_version = SYSCTL_OID_VERSION;                // without it the kernel drops an OID2 entry: "unknown oid" (round 71)
     sysctl_register_oid(&gBoostOid);
+    gAsTouchedOid = gBoostOid;
+    gAsTouchedOid.oid_link = {};
+    gAsTouchedOid.oid_number = OID_AUTO;
+    gAsTouchedOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED | CTLFLAG_OID2;
+    gAsTouchedOid.oid_name = "baldur_cpu_as_touched";
+    gAsTouchedOid.oid_handler = asTouchedSysctl;
+    gAsTouchedOid.oid_descr = "BaldurCpu: 1: the clocks as with a finger on the glass, 2: and as with the boost";
+    sysctl_register_oid(&gAsTouchedOid);
     uint32_t floors = 0;
     (void)PE_parse_boot_argn("baldur-cpu-floors", &floors, sizeof(floors));
     gFloors = floors > 2 ? 2 : floors;

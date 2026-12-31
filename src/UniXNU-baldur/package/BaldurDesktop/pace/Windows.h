@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #include <stdio.h>
 #include <string.h>
+#include "Aim.h"
 
 // The largest window in front of the program with that identifier (nil: this one). By its process, because the owner's name in the list is the
 // localized one (Safari浏览器): rounds before 28 December found no window of Safari or System Settings on a Chinese system.
@@ -22,6 +23,20 @@ static CGRect largestWindow(NSString *identifier, CGWindowID *number)
         if (number) *number = [w[(id)kCGWindowNumber] unsignedIntValue];
     }
     return best;
+}
+
+// Where across that window a finger can move from top to bottom without touching an ordinary window in front of it. The list comes from front to back.
+static bool freeColumn(CGWindowID number, CGRect at, double top, double bottom, double *across)
+{
+    AimBox front[64];
+    unsigned count = 0;
+    for (NSDictionary *w in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID))) {
+        CGRect r;
+        if ([w[(id)kCGWindowNumber] unsignedIntValue] == number) break;
+        if (count == 64 || [w[(id)kCGWindowLayer] intValue] || !CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)w[(id)kCGWindowBounds], &r)) continue;
+        front[count++] = (AimBox){r.origin.x, r.origin.y, r.size.width, r.size.height};
+    }
+    return aim_column((AimBox){at.origin.x, at.origin.y, at.size.width, at.size.height}, top, bottom, front, count, across);
 }
 
 // Where that window is now.

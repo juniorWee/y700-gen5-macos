@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Evidence from a test nobody watches: pictures of the panel and macOS's own reports, kept in the log's export region on UFS (256 MiB
 // below the log window; tools/pull-lab.sh reads it from Android), and a restart after a set time, which brings Android back.
-// Boot arguments: baldur-shots=<s>: seconds between pictures (0: none), baldur-shots-until=<s>: the last one then (0: no end). baldur-lab=<s>: restart macOS that long after its start (0: never).
+// Boot arguments: baldur-shots=<s>: seconds between pictures (0: none; without the word 10 with baldur-lab and none without), baldur-shots-until=<s>: the last one then (0: no end). baldur-lab=<s>: restart macOS that long after its start (0: never).
 // baldur-lab-apps=0: do not open the test programs (someone is there to do it).
 // baldur-next=android: any restart of this macOS brings Android, as after a test; baldur-next=menu: not even a test's (NextStart.h).
+// debug.baldur_next_android: 1 = the next restart brings Android, 0 = it does not (for a test over ssh). Anybody may: so may
+// they restart. Only the start menu in the boot partition reads the word.
 // /dev/baldurlab: the first read returns "mode <lab seconds>", every later one waits for the next collection ("collect <second>").
 // /dev/baldurlab.report: what is written between open and close is one report, its first line the name (package/BaldurDesktop/lab.sh).
 // debug.baldur_film: 1 records every picture macOS draws for the panel, small (a pixel of every 32nd in both directions), for about 50 s of movement;
@@ -23,6 +25,8 @@
 #include <sys/sysctl.h>
 #include <sys/uio.h>
 #include "NextStart.h"
+#define BT_LOG(format, ...) IOLog("BALDUR Lab: " format "\n", ##__VA_ARGS__)
+#include "../BaldurTorch/TorchSpmi.h"
 
 extern "C" {
 void baldur_lab_start(void);
@@ -35,7 +39,8 @@ const volatile void *baldur_scan_picture(void) __attribute__((weak_import));
 uint32_t baldur_panel_shown(void) __attribute__((weak_import));        // PanelHold.cpp
 void boot_log_flush_now(void) __attribute__((weak_import));
 bool baldur_dp_picture(const void **frame, uint32_t *width, uint32_t *height) __attribute__((weak_import));      // BaldurDp.cpp: a pretended monitor's
-void baldur_lab_film(const void *picture, uint64_t stride, uint32_t width, uint32_t height);                     // for PanelTurn.cpp
+void flush_dcache64(uint64_t addr, unsigned count, int phys);
+void baldur_lab_film(const void *picture, uint64_t stride, uint32_t width, uint32_t height, bool stale);         // for PanelTurn.cpp
 int reboot_kernel(int howto, char *message);
 }
 
@@ -60,6 +65,7 @@ struct Head {
 };
 static_assert(sizeof(Head) <= kHeadBlocks * kBlock, "header blocks");
 
+IOLock *gNextLock;            // gAndroidNext, and the two places where it is written down
 IOLock *gLock, *gWriteLock;   // readers and events; the head and the region
 Head *gHead;
 uint8_t *gStage;
@@ -206,16 +212,73 @@ void collect()
     IOLockUnlock(gLock);
 }
 
-// Once when macOS starts, so that a panic or a hang brings Android as well, and once more right before the test's own restart.
-void askForAndroid()
+// The same in the power chip, for a restart during which the supply fails. The block's own channel is used only if the arbiter gives it to us.
+// Under gNextLock. False: the chip may say something else than was wanted.
+bool nextMark(bool android, bool *kept)
 {
-    if (!gAndroidNext) return;
+    static baldur_torch::Bus bus{{baldur_next::kMarkBlock, 0, -1, "the start menu's mark"}};
+    static bool ready, foreign;                 // foreign: the arbiter answered, and the block is not ours to write
+    *kept = false;
+    if (!ready && !foreign) {                   // a passing failure is tried again the next time
+        bool ours = false;
+        bus.close();
+        if (bus.find(&ours)) {
+            foreign = !ours;
+            ready = ours && bus.openOwn(true);
+        }
+    }
+    if (foreign) return !android;               // without us nobody writes the mark
+    const baldur_next::Mark result = ready ? baldur_next::setMark(bus, android) : baldur_next::Mark::Failed;
+    *kept = android && result == baldur_next::Mark::Done;
+    if (result != baldur_next::Mark::Done)
+        IOLog("BALDUR Lab: the lasting mark for the next start: %s\n", result == baldur_next::Mark::Taken ? "its place is in use, left alone" : "not possible");
+    return result == baldur_next::Mark::Done || (result == baldur_next::Mark::Taken && !android);
+}
+
+bool nextWord(bool android)
+{
     IODeviceMemory *memory = IODeviceMemory::withRange(baldur_next::kPage, baldur_next::kPageBytes);
     IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
     OSSafeReleaseNULL(memory);
-    const bool asked = map && baldur_next::ask(reinterpret_cast<volatile uint64_t *>(map->getVirtualAddress() + baldur_next::kInPage));
+    volatile uint64_t *word = map ? reinterpret_cast<volatile uint64_t *>(map->getVirtualAddress() + baldur_next::kInPage) : nullptr;
+    const bool done = word && (android ? baldur_next::ask(word) : baldur_next::forget(word));
     OSSafeReleaseNULL(map);
-    IOLog("BALDUR Lab: next start: %s\n", asked ? "Android" : "Android wanted, but the word cannot be written");
+    return done;
+}
+
+// Once when macOS starts, so that a panic or a hang brings Android as well, and once more right before the test's own restart.
+void askForAndroid()
+{
+    bool mark = false;
+    IOLockLock(gNextLock);
+    if (!gAndroidNext) {
+        (void)nextMark(false, &mark);   // macOS is up: whoever asked for Android had it, or chose macOS in the menu
+        IOLockUnlock(gNextLock);
+        return;
+    }
+    (void)nextMark(true, &mark);
+    const bool word = nextWord(true);
+    IOLockUnlock(gNextLock);
+    IOLog("BALDUR Lab: next start: %s%s\n", word || mark ? "Android" : "Android wanted, but it cannot be written down", mark ? ", also after a lost supply" : "");
+}
+
+int nextSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    IOLockLock(gNextLock);
+    int value = gAndroidNext;
+    IOLockUnlock(gNextLock);
+    const int error = sysctl_io_number(request, value, sizeof value, &value, nullptr);
+    if (error || !request->newptr) return error;
+    if (value != 0 && value != 1) return EINVAL;
+    // Asking is done when one of the two places has it, taking back only when neither has it.
+    bool mark = false;
+    IOLockLock(gNextLock);
+    const bool chip = nextMark(value, &mark), word = nextWord(value), done = value ? mark || word : chip && word;
+    if (done) gAndroidNext = value;
+    IOLockUnlock(gNextLock);
+    if (!done) return EIO;
+    IOLog("BALDUR Lab: next start: %s%s, asked by a program\n", value ? "Android" : "as usual", mark ? ", also after a lost supply" : "");
+    return 0;
 }
 
 void orderlyRestart(void *, wait_result_t)
@@ -371,7 +434,7 @@ int storageSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
     IOFreeData(text, kText);
     return error;
 }
-struct sysctl_oid gStorageOid, gFilmOid;
+struct sysctl_oid gStorageOid, gFilmOid, gNextOid;
 
 // ---- the film -----------------------------------------------------------------------------------------------------------------------------
 
@@ -436,6 +499,16 @@ void storageCounters()
     gFilmOid.oid_version = SYSCTL_OID_VERSION;
     sysctl_register_oid(&gFilmOid);
 
+    gNextOid.oid_parent = &sysctl__debug_children;
+    gNextOid.oid_number = OID_AUTO;
+    gNextOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED | CTLFLAG_OID2;
+    gNextOid.oid_name = "baldur_next_android";
+    gNextOid.oid_handler = nextSysctl;
+    gNextOid.oid_fmt = "I";
+    gNextOid.oid_descr = "the next restart brings Android";
+    gNextOid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gNextOid);
+
     gStorageOid.oid_parent = &sysctl__debug_children;
     gStorageOid.oid_number = OID_AUTO;
     gStorageOid.oid_kind = CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2;
@@ -474,7 +547,8 @@ void startThread(void *, wait_result_t)
 }  // namespace
 
 // On the display's thread, right after the picture has gone to the panel: what is read here is in the processor's cache or on its way there.
-void baldur_lab_film(const void *picture, uint64_t stride, uint32_t width, uint32_t height)
+// Not so when the GPU turned it (stale): every place is read from memory then.
+void baldur_lab_film(const void *picture, uint64_t stride, uint32_t width, uint32_t height, bool stale)
 {
     if (!__atomic_load_n(&gFilmOn, __ATOMIC_ACQUIRE)) return;
     const uint32_t number = gFilmed, w = width / kFilmStep, h = height / kFilmStep;
@@ -487,6 +561,7 @@ void baldur_lab_film(const void *picture, uint64_t stride, uint32_t width, uint3
     for (uint32_t y = 0; y < h; ++y) {
         const uint32_t *row = reinterpret_cast<const uint32_t *>(static_cast<const uint8_t *>(picture) + (uint64_t(y) * kFilmStep + kFilmStep / 2) * stride);
         for (uint32_t x = 0; x < w; ++x) {
+            if (stale) flush_dcache64(reinterpret_cast<uint64_t>(row + x * kFilmStep + kFilmStep / 2), 4, 0);
             const uint32_t p = row[x * kFilmStep + kFilmStep / 2];
             *out++ = uint16_t(((p >> 8) & 0xf800u) | ((p >> 5) & 0x7e0u) | ((p >> 3) & 0x1fu));
         }
@@ -499,17 +574,19 @@ void baldur_lab_start(void)
     (void)PE_parse_boot_argn("baldur-lab", &gLab, sizeof gLab);
     (void)PE_parse_boot_argn("baldur-lab-collect", &gCollect, sizeof gCollect);     // seconds before that restart in which the reports are made
     (void)PE_parse_boot_argn("baldur-lab-apps", &gApps, sizeof gApps);
+    if (!gLab) gShotEvery = 0;          // an everyday start takes no pictures unless the word asks for them
     (void)PE_parse_boot_argn("baldur-shots", &gShotEvery, sizeof gShotEvery);
     (void)PE_parse_boot_argn("baldur-shots-until", &gShotsUntil, sizeof gShotsUntil);
     if (gLab && gLab < 120) gLab = 120;
     char next[16] = "";
     (void)PE_parse_boot_arg_str("baldur-next", next, sizeof next);
     gAndroidNext = baldur_next::wanted(gLab, next);
+    gNextLock = IOLockAlloc();
     gLock = IOLockAlloc();
     gWriteLock = IOLockAlloc();
     gHead = static_cast<Head *>(IOMallocAligned(kHeadBlocks * kBlock, kBlock));
     gStage = static_cast<uint8_t *>(IOMallocAligned(kStage, kBlock));
-    if (!gLock || !gWriteLock || !gHead || !gStage) return;
+    if (!gNextLock || !gLock || !gWriteLock || !gHead || !gStage) return;
     memset(gHead, 0, kHeadBlocks * kBlock);
     memcpy(gHead->magic, "BDLAB001", 8);
     gHead->boot = mach_absolute_time();

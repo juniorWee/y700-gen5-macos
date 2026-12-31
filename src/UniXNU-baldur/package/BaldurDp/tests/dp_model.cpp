@@ -358,6 +358,22 @@ static Model *model;
 uintptr_t dp_map(uint64_t pa, uint32_t) {return uintptr_t(pa);}
 uint32_t ld32(uintptr_t at) {return model->load(at);}
 void st32(uintptr_t at, uint32_t v) {model->store(at, v);}
+// The lock that this driver shares with the light ring's (package/BaldurDrivers).
+static bool sideTaken, sideKept;
+static unsigned sideTakes;
+extern "C" bool baldur_side_bus_take(unsigned ms)
+{
+    CHECK(!sideTaken);
+    if (sideKept) return dp_pause(ms * 1000), false;
+    ++sideTakes;
+    return sideTaken = true;
+}
+extern "C" void baldur_side_bus_give(void)
+{
+    CHECK(sideTaken);
+    sideTaken = false;
+}
+
 void dp_pause(uint32_t us)
 {
     model->us += us;
@@ -757,6 +773,16 @@ static void badDays()
         CHECK(x.e->state == Engine::kGaveUp && !x.m.transfers);
         x.same();
     }
+    {   // the light ring's driver never lets go of the bus: given up in time, the pins untouched
+        Machine x;
+        const unsigned before = sideTakes;
+        sideKept = true;
+        x.report(3, true), x.run(60000);
+        sideKept = false;
+        CHECK(x.e->state == Engine::kGaveUp && !x.m.transfers && sideTakes == before && !sideTaken);
+        x.same();
+    }
+    CHECK(sideTakes > 0 && !sideTaken);
     {   // the display controller is off: nothing at all
         Machine x;
         x.m.r[kDispCc + kCcDomain] = 0;

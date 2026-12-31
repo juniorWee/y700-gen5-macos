@@ -53,5 +53,11 @@ with tempfile.TemporaryDirectory() as folder:
     out, _ = run('--resize', '1', '--whose', '2', '--rounds', '1', '--user', '501', start=stream[:10])                 # no picture is said, not counted
     assert out.returncode == 0 and out.stdout.count('no picture') == 2, out.returncode
     out, _ = run('--apps', '2', start=[2900000 + 6060 * i for i in range(20)] + [3500000 + 6060 * i for i in range(20)])        # nothing is opened here
-    assert out.returncode == 1 and 'no window came' in out.stdout and 'no picture for ' in out.stdout, out.returncode
+    assert out.returncode == 1 and 'no window came' in out.stdout and 'no picture for ' in out.stdout and 'pictures, us' not in out.stdout, out.returncode
+    out, _ = run('--apps', '2', '--times', '1', start=[2900000 + 6060 * i for i in range(20)] + [3500000 + 6060 * i for i in range(20)])
+    told = re.search(r'pictures, us: (\d+) to (\d+):((?: \d+)+)$', out.stdout, re.M)
+    times = list(map(int, told[3].split()))
+    assert int(told[2]) - int(told[1]) == 2500000 and len(times) == int(re.search(r'opens 1 +(\d+) pictures', out.stdout)[1]) and [b - a for a, b in zip(times, times[1:])].count(6060) >= 30, times
+    out, taps = run('--safari', '1')         # Safari's window only, never one of this program; here there is none, and it says so
+    assert out.returncode == 0 and 'Safari has no window' in out.stdout and not taps and 'full screen 1' not in out.stdout, out.returncode
 print('ok')

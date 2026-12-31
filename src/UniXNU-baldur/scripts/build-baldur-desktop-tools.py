@@ -7,6 +7,7 @@ import argparse
 import os
 import plistlib
 import shutil
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,7 @@ def main():
           ('Foundation', 'CoreFoundation', 'IOKit', 'AppKit', 'ApplicationServices', 'Carbon', 'QuartzCore'),
           (f'-I{SOURCE / "osk"}', DISPLAY), SOURCE / 'osk/entitlements.plist')
     build([SOURCE / 'pace/baldur-smooth.m'], out / 'bin/baldur-smooth', 'org.baldur.smooth', ('AppKit', 'Foundation', 'CoreGraphics'))
+    build([SOURCE / 'mouse/baldur-mousedrag.m'], out / 'bin/baldur-mousedrag', 'org.baldur.mousedrag', ('AppKit', 'Foundation', 'CoreGraphics', 'CoreVideo'))
     build([SOURCE / 'pace/baldur-steps.m'], out / 'bin/baldur-steps', 'org.baldur.steps',
           ('Foundation', 'Metal', 'CoreImage', 'CoreVideo', 'IOSurface', 'ImageIO', 'CoreGraphics'))
     build([SOURCE / 'screens/baldur-screens.m'], out / 'bin/baldur-screens', 'org.baldur.screens', ('AppKit', 'Foundation', 'ApplicationServices', 'CoreGraphics'),
@@ -58,8 +60,10 @@ def main():
     build([SOURCE / 'gl/baldur-gl-test.c'], out / 'bin/baldur-gl-test', 'org.baldur.gl-test', ('OpenGL', 'IOSurface', 'IOKit', 'CoreFoundation'))
     build([SOURCE / 'gl/baldur-gl-window.m'], out / 'bin/baldur-gl-window', 'org.baldur.gl-window', ('AppKit', 'Foundation', 'OpenGL'))
     build([SOURCE / 'memory/baldur-membench.c'], out / 'bin/baldur-membench', 'org.baldur.membench', ())
+    build([SOURCE / 'readback/baldur-readback.m'], out / 'bin/baldur-readback', 'org.baldur.readback', ('Foundation', 'Metal', 'IOSurface', 'CoreGraphics', 'ImageIO'))
     build([SOURCE / 'disk/baldur-diskbench.c'], out / 'bin/baldur-diskbench', 'org.baldur.diskbench', ())
     build([SOURCE / 'threads/baldur-threads.c'], out / 'bin/baldur-threads', 'org.baldur.threads', ())
+    build([SOURCE / 'threads/baldur-watch.c'], out / 'bin/baldur-watch', 'org.baldur.watch', ())
     build([SOURCE / 'pace/baldur-night.m'], out / 'bin/baldur-night', 'org.baldur.night', ('Foundation',))
     bench = DEVICE / 'package/BaldurWorkbench'
     build([bench / name for name in ('baldur-workbench.m', 'WorkGpu.m', 'WorkPicture.m', 'WorkFilm.m')], out / 'bin/baldur-workbench', 'org.baldur.workbench',
@@ -69,9 +73,10 @@ def main():
           entitlements=location / 'entitlements.plist')
     contents = out / 'Applications/Y700.app/Contents'
     contents.mkdir(parents=True)
+    version = re.search(r'#define BALDUR_VERSION "([0-9.]+)"', (SOURCE / 'menu/MenuIcons.h').read_text()).group(1)
     (contents / 'Info.plist').write_bytes(plistlib.dumps({
         'CFBundleExecutable': 'Y700', 'CFBundleIdentifier': 'org.baldur.menu', 'CFBundleName': 'Y700', 'CFBundlePackageType': 'APPL',
-        'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleShortVersionString': '1.0', 'CFBundleVersion': '1',
+        'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleShortVersionString': version, 'CFBundleVersion': version,
         'LSMinimumSystemVersion': '14.0', 'LSUIElement': True, 'NSHighResolutionCapable': True}))
     build([SOURCE / 'menu/BaldurMenu.m'], contents / 'MacOS/Y700', 'org.baldur.menu', ('AppKit', 'Foundation', 'CoreFoundation', 'CoreGraphics', 'ColorSync', 'IOKit'),
           (DISPLAY,))

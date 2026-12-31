@@ -22,7 +22,7 @@ from baldur_archive_util import (
     pack_archive_and_invalidate,
     resolve_context,
 )
-from baldur_hid_abi import emit_hid_slots
+from baldur_hid_abi import emit_hid_slots, emit_pointer_slots
 
 
 def main() -> None:
@@ -39,6 +39,7 @@ def main() -> None:
     output = tree / "build/baldur-touch"
     output.mkdir(parents=True, exist_ok=True)
     emit_hid_slots(framework, device, lock, output / "BaldurHidSlots.h")
+    emit_pointer_slots(framework, device, lock, output / "BaldurPointerAbi.h")
     rows = "\n".join(",".join(str(b) for b in data[i:i + 32]) + "," for i in range(0, len(data), 32))
     (output / "BaldurTouchFirmware.c").write_text(
         "#include <stdint.h>\n"
@@ -56,6 +57,8 @@ def main() -> None:
         (cxx, source / "BaldurGpiSpi.cpp", cxx_flags, False),
         (cxx, source / "BaldurHidDevice.cpp", cxx_flags, False),
         (cxx, source / "BaldurTouch.cpp", cxx_flags, False),
+        (cxx, source / "BaldurMouse.cpp", cxx_flags, False),
+        (cxx, source / "BaldurPointer.cpp", cxx_flags, False),
         (cxx, device / "package/BaldurPower/BaldurCpuFreq.cpp", cxx_flags, False),
         (cxx, device / "package/BaldurPower/BaldurMemory.cpp", cxx_flags, False),
         (cxx, device / "package/BaldurPower/BaldurLlcc.cpp", cxx_flags, False),

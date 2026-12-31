@@ -114,6 +114,35 @@ static inline uint64_t pace_pauses(const PaceList *list, uint64_t from, uint64_t
     return all;
 }
 
+// Every picture later than 1/60 s, as pace_sum counts them, in microseconds of the kernel's clock: where the movement begins and ends, then for each when it came
+// (after the beginning) and how long after the one before. Told without one too. With the times in the kernel's log ("BALDUR Heat") it can be asked what else
+// happened then. Returns how many.
+static inline unsigned pace_late(const PaceList *list, uint64_t from, uint64_t to)
+{
+    uint64_t before = 0;
+    unsigned all = 0;
+    printf("    late, us: %llu to %llu:", (unsigned long long)from, (unsigned long long)to);
+    for (uint32_t i = 0; i < list->count; ++i) {
+        const uint64_t us = list->at[i].us;
+        if (us < from || us >= to) continue;
+        if (before && us - before > 16667 && us - before <= PaceApart) ++all, printf(" %llu+%llu", (unsigned long long)(us - from), (unsigned long long)(us - before));
+        before = us;
+    }
+    printf("\n");
+    return all;
+}
+
+// Every picture there was, in microseconds after `from`, which is told by the kernel's clock: to lay other records beside it (baldur-watch, the film).
+static inline unsigned pace_times(const PaceList *list, uint64_t from, uint64_t to)
+{
+    unsigned n = 0;
+    printf("    pictures, us: %llu to %llu:", (unsigned long long)from, (unsigned long long)to);
+    for (uint32_t i = 0; i < list->count; ++i)
+        if (list->at[i].us >= from && list->at[i].us < to) ++n, printf(" %llu", (unsigned long long)(list->at[i].us - from));
+    printf("\n");
+    return n;
+}
+
 // Where the longest gap inside a movement begins; 0 without one. *length: its microseconds.
 static inline uint64_t pace_longest(const PaceList *list, uint64_t from, uint64_t to, uint32_t *length)
 {

@@ -17,6 +17,7 @@
 #include <mach/kmod.h>
 #include <ptrauth.h>
 #include <string.h>
+#include <sys/sysctl.h>
 
 #include "BaldurUsbAbi.h"           // generated: Apple's class layout in this kernel collection
 #include "BaldurUsbBoard.h"
@@ -77,7 +78,18 @@ bool gLineAttached;
 
 // ---------------------------------------------------------------- the interrupters without a line
 
-constexpr uint32_t kBusyMs = 4, kIdleMs = 20, kBusyForMs = 250;
+// How often the timer looks. A mouse's reports come on the second interrupter, so this is how late a report can be. With 4 ms (4.5 in practice, logs 195 to
+// 208) the reports of a mouse at 125 a second reached macOS up to a quarter of a 60 Hz monitor's refresh too late, each by another amount: a dragged window
+// moved in uneven steps although no picture was missing (log 208). So 1 ms while something comes and for a tenth of a second after it, then 4, and 20 after a quarter.
+constexpr uint32_t kBusyMs = 4, kIdleMs = 20, kBusyForMs = 250, kComingForMs = 100;
+volatile uint32_t gLookMs = 1;      // sysctl debug.baldur_usb_look_ms, 1 to 4: everybody may change it, to compare by eye while dragging
+uint64_t gComingUntil;
+struct sysctl_oid gLookOid;
+// How evenly transfers come, for a mouse whose pointer jerks: how far apart two looks were that found one, in ms (the last field: 31 and more, up to 60), and
+// how late the timer itself was. sysctl debug.baldur_usb_look_seen; reading it starts it anew. The timer writes; a lost count while it is read does no harm.
+uint32_t gApart[32], gLateBy[8];    // gLateBy: under 0.25 ms, 0.5, 1, 2, 4, 8, 16, more
+uint64_t gFoundAt, gDue;
+struct sysctl_oid gSeenOid;
 thread_call_t gTimer;
 Window gRegs;
 uint32_t gRuntime;                  // RTSOFF
@@ -89,7 +101,23 @@ void armTimer(uint32_t ms)
     uint64_t deadline;
     if (!gTimer) return;
     clock_interval_to_deadline(ms, kMillisecondScale, &deadline);
+    gDue = deadline;
     thread_call_enter_delayed(gTimer, deadline);
+}
+
+void count(bool found)
+{
+    const uint64_t at = mach_absolute_time();
+    uint64_t late = 0;
+    if (gDue && at > gDue) absolutetime_to_nanoseconds(at - gDue, &late);
+    unsigned field = 0;
+    for (uint64_t limit = 250000; field < 7 && late >= limit; limit *= 2) ++field;
+    ++gLateBy[field];
+    if (!found) return;
+    uint64_t apart = 0;
+    if (gFoundAt) absolutetime_to_nanoseconds(at - gFoundAt, &apart);
+    gFoundAt = at;
+    if (apart && apart < 60000000) ++gApart[apart / 1000000 < 31 ? apart / 1000000 : 31];
 }
 
 void timer(thread_call_param_t, thread_call_param_t)
@@ -100,11 +128,61 @@ void timer(thread_call_param_t, thread_call_param_t)
     const uint32_t interrupts = gInterrupts;
     const bool pending = gRuntime && ((gRegs.get(gRuntime + 0x40) | gRegs.get(gRuntime + 0x60)) & 1u);     // IMAN of interrupters 1 and 2
     if (pending || interrupts != gInterruptsSeen) clock_interval_to_deadline(kBusyForMs, kMillisecondScale, &gBusyUntil);
+    count(pending);
+    if (pending) clock_interval_to_deadline(kComingForMs, kMillisecondScale, &gComingUntil);
     gInterruptsSeen = interrupts;
     const boolean_t before = ml_set_interrupts_enabled(FALSE);
     nub->serveOthers();
     ml_set_interrupts_enabled(before);
-    armTimer(mach_absolute_time() < gBusyUntil ? kBusyMs : kIdleMs);
+    const uint64_t now = mach_absolute_time();
+    armTimer(now < gComingUntil ? __atomic_load_n(&gLookMs, __ATOMIC_RELAXED) : now < gBusyUntil ? kBusyMs : kIdleMs);
+}
+
+int lookSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    int changed = 0;
+    uint32_t wanted = gLookMs;
+    const int error = sysctl_io_number(request, wanted, sizeof wanted, &wanted, &changed);
+    if (error || !changed) return error;
+    if (wanted < 1 || wanted > kBusyMs) return EINVAL;
+    __atomic_store_n(&gLookMs, wanted, __ATOMIC_RELAXED);
+    return 0;
+}
+int seenSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+    char text[480];
+    int at = 0;
+    for (unsigned i = 0; i < 32; ++i)
+        if (gApart[i]) at += snprintf(text + at, sizeof text - at, "%u:%u ", i, gApart[i]);
+    at += snprintf(text + at, sizeof text - at, "late");
+    for (unsigned i = 0; i < 8; ++i) at += snprintf(text + at, sizeof text - at, " %u", gLateBy[i]);
+    const int error = SYSCTL_OUT(request, text, at + 1);
+    if (!error && request->oldptr) memset(gApart, 0, sizeof gApart), memset(gLateBy, 0, sizeof gLateBy);
+    return error;
+}
+void registerLook()                 // once: the entry stays, also when the host is gone
+{
+    static bool done;
+    if (done) return;
+    done = true;
+    gLookOid.oid_parent = &sysctl__debug_children;
+    gLookOid.oid_number = OID_AUTO;
+    gLookOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED | CTLFLAG_OID2;
+    gLookOid.oid_name = "baldur_usb_look_ms";
+    gLookOid.oid_handler = lookSysctl;
+    gLookOid.oid_fmt = "IU";
+    gLookOid.oid_descr = "BaldurUsb: ms between two looks for transfers while some come, 1 to 4";
+    gLookOid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gLookOid);
+    gSeenOid = gLookOid;
+    gSeenOid.oid_link = {};
+    gSeenOid.oid_number = OID_AUTO;
+    gSeenOid.oid_kind = CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2;
+    gSeenOid.oid_name = "baldur_usb_look_seen";
+    gSeenOid.oid_handler = seenSysctl;
+    gSeenOid.oid_fmt = "A";
+    gSeenOid.oid_descr = "BaldurUsb: ms between two looks that found a transfer, and how late the looks were";
+    sysctl_register_oid(&gSeenOid);
 }
 
 void line(void *)
@@ -411,6 +489,7 @@ extern "C" int baldur_usb_host_enter(void)
     gRuntime = runtime && runtime + 0x80 <= kXhciBytes ? runtime : 0;
     if (!gTimer) gTimer = thread_call_allocate(timer, nullptr);
     if (!gTimer) return -12;
+    registerLook();
 
     int step = 0;
     IOService *platform = IOService::getPlatform();

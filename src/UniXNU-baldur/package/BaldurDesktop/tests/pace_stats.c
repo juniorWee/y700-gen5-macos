@@ -40,6 +40,8 @@ int main(void)
     CHECK(pace_top_gaps(&many, 0, 2000000, 13000, top) == 13 && top[11].us == 138000 && top[11].at == 241000);
     for (unsigned i = 0; i < 11; ++i) CHECK(top[i].us == 20000 && top[i].at == 1000 + 20000 * i);
     pace_gaps(&many, 0, 2000000, 13000);
+    CHECK(pace_late(&many, 0, 2000000) == 13 && pace_late(&many, 0, 2000000) == pace_sum(&many, 0, 2000000).late60 && !pace_late(&many, 2000000, 3000000));
+    CHECK(pace_late(&l, 0, 1000000) == pace_sum(&l, 0, 1000000).late60);
     PaceSum all = {0};
     pace_add(&all, pace_sum(&l, 0, 100000));
     pace_add(&all, pace_sum(&l, 0, 100000));

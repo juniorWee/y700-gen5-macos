@@ -10,8 +10,8 @@
 // and plugged in again as long after (at most 600).
 // baldur-dp-wait=2: the thread that copies the pictures sleeps while it waits for the GPU and for the refresh (BaldurDpWait.h); absent or 1: it asks.
 // baldur-dp-audio=1 looks what sound the monitor takes, 2 plays (BaldurDpSound.h).
-// baldur-dp-direct=1: the display controller reads macOS's own surface where a picture is the whole screen, no copy (BaldurDpDirect.h, BaldurDpSmmu.h);
-// 2: and the processor's cache is cleaned of the surface first, should stale pixels show. Absent or 0: every picture is copied. debug.baldur_dp_direct
+// baldur-dp-direct, on unless given as 0 (log 195 proved it): the display controller reads macOS's own surface where a picture is the whole screen, no copy
+// (BaldurDpDirect.h, BaldurDpSmmu.h); 2: and the processor's cache is cleaned of the surface first, should stale pixels show. 0: every picture is copied, the way back. debug.baldur_dp_direct
 // changes it while running.
 #include "BaldurDpDirect.h"
 #include "BaldurDpDisplay.h"
@@ -472,7 +472,7 @@ extern "C" void baldur_dp_start(void)
         if (kernel_thread_start(pretend, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
         return;
     }
-    const uint32_t rate = argument("baldur-dp-rate", kRates), test = argument("baldur-dp-test", 0), direct = argument("baldur-dp-direct", 0);
+    const uint32_t rate = argument("baldur-dp-rate", kRates), test = argument("baldur-dp-test", 0), direct = argument("baldur-dp-direct", 1);   // on since log 195 proved it; =0 is the way back
     if (gLevel >= 2 && direct && direct <= 2 && (gDirectLock = IOLockAlloc()) && buildTable()) {
         gDirectLevel = direct;
         gEngine.tablePa = gDirect.table.pa;

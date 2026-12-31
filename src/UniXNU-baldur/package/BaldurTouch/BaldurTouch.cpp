@@ -233,37 +233,20 @@ void penOn()   // what Android's driver sends for its "pen support" (nvt_support
     IOLog("BALDUR Touch: pen: the controller was told to look for pens, rc=%d\n", rc);
 }
 
-// Kinds of blocks, never where the pen is: what is written on this screen is nobody's business.
-void penNote(const uint8_t *p, const baldur_pen::Tracker &pen, uint64_t now)
+// Only an aggregate of packet kinds reaches the log. Keep samples and raw blocks out of this path.
+void penNote(baldur_pen::Kind kind, uint64_t now)
 {
-    static uint8_t kinds[8];
-    static uint32_t known, described, summaries, count[4];
+    static uint32_t summaries, count[4];
     static uint64_t since;
-    static uint32_t visits;
-    baldur_pen::Sample s;
-    const baldur_pen::Kind kind = baldur_pen::decode(p, s);
+    if (summaries >= 40) return;
     ++count[unsigned(kind)];
-    bool isNew = known < sizeof kinds;
-    for (uint32_t i = 0; i < known; ++i) isNew = isNew && kinds[i] != p[0];
-    if (isNew) {
-        kinds[known++] = p[0];
-        uint8_t sum = 0;
-        for (unsigned i = 0; i < baldur_pen::kBlock; ++i) sum = uint8_t(sum + p[i]);
-        IOLog("BALDUR Touch: pen: first block of format %02x, sum %s, last bytes %02x %02x %02x\n", p[0], sum ? "not 0" : "0", p[11], p[12], p[13]);
-    }
-    if (kind == baldur_pen::Kind::Data && pen.visits != visits && described < 10) {
-        visits = pen.visits;
-        ++described;
-        IOLog("BALDUR Touch: pen: here (visit %u), pressure %d distance %d tilt %d,%d buttons %02x battery %u\n", visits, s.pressure, s.distance, s.tiltX, s.tiltY,
-              p[11], p[12]);
-    }
     if (!since) since = now;
-    if (now - since < 30000 || summaries >= 40) return;
+    if (now - since < 30000) return;
     since = now;
     if (summaries < 3 || count[0]) {
         ++summaries;
-        IOLog("BALDUR Touch: pen: in 30 s %u readings with data, %u without a pen, %u of another format, %u broken; %u visits, %u strokes so far\n", count[0], count[1],
-              count[2], count[3], pen.visits, pen.strokes);
+        IOLog("BALDUR Touch: pen: in 30 s %u readings with data, %u without a pen, %u of another format, %u broken\n",
+              count[0], count[1], count[2], count[3]);
     }
     memset(count, 0, sizeof count);
 }
@@ -332,7 +315,6 @@ IOService *gKeys;
 IOBufferMemoryDescriptor *gKeysReport;
 IOLock *gKeysLock;
 struct sysctl_oid gKeysOid;
-uint32_t gKeysSent, gKeysRefused;
 
 bool consoleUser(uid_t uid)     // whoever owns /dev/console: loginwindow gives it to the user at the console
 {
@@ -363,10 +345,7 @@ int keysSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
     int value = 0, changed = 0;
     const int err = sysctl_io_number(request, 0, sizeof value, &value, &changed);
     if (err || !changed) return err;
-    if (!baldur_at_the_screen()) {
-        if (++gKeysRefused <= 3u) IOLog("BALDUR Touch: keys: refused for uid %u\n", kauth_getuid());
-        return EPERM;
-    }
+    if (!baldur_at_the_screen()) return EPERM;
     const uint8_t usage = uint8_t(value), held = uint8_t(value >> 8);
     if (!gKeys || !gKeysReport || !usage) return ENODEV;
     const uint8_t reports[4][8] = {{held}, {held, 0, usage}, {held}, {0}};
@@ -377,7 +356,6 @@ int keysSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
         rc = baldur_hid_handle_report(gKeys, gKeysReport, 0, 0);
     }
     IOLockUnlock(gKeysLock);
-    if (++gKeysSent <= 3u || rc != kIOReturnSuccess) IOLog("BALDUR Touch: keys: a key %s (%#x)\n", rc == kIOReturnSuccess ? "sent" : "FAILED", rc);
     return rc == kIOReturnSuccess ? 0 : EIO;
 }
 
@@ -526,7 +504,7 @@ void worker(void *, wait_result_t)
     pianotouch::gestureReset(gesture, gestureCfg);
 
     uint32_t slotFrames[NVT_MAX_FINGERS + 1] = {};
-    uint32_t reports = 0, reportErrors = 0, readErrors = 0, sumErrors = 0, sumGood = 0, touches = 0, reloads = 0, lost = 0, errRun = 0;
+    uint32_t reports = 0, reportErrors = 0, readErrors = 0, sumErrors = 0, sumGood = 0, reloads = 0, lost = 0, errRun = 0;
     uint32_t keysBefore = 0;
     uint64_t lastKeysMs = 0;
     int32_t keysX[NVT_MAX_FINGERS + 1] = {}, keysY[NVT_MAX_FINGERS + 1] = {};
@@ -549,9 +527,6 @@ void worker(void *, wait_result_t)
             if (rc != kIOReturnSuccess && ++reportErrors <= 5u) IOLog("BALDUR Touch: report error %#x\n", rc);
             ++reports;
         }
-        for (unsigned n = 0; n < out.noteCount && touches <= 5u; ++n)
-            IOLog("BALDUR Touch: gesture %u at %d,%d after %u ms\n", unsigned(out.notes[n].kind), out.notes[n].x, out.notes[n].y,
-                  out.notes[n].ms);
     };
     auto sendScreen = [&]() {
         delivery.submit(screenOut, [&](const uint8_t *bytes) {
@@ -629,9 +604,10 @@ void worker(void *, wait_result_t)
             memcpy(last, raw, sizeof last);
             static uint64_t toldMs = 0;
             if (gLatch.believed != was || gLatch.ended != over || now - toldMs >= 300000u) {
-                IOLog("BALDUR Touch: announcements %s: %u changes announced, %u not; %u reads, %u spared\n",
+                // Any contact could be on a software keyboard. Aggregate counts only.
+                IOLog("BALDUR Touch: announcements %s: %u changes announced, %u not; %u reads, %u spared, %u reports, %u errors\n",
                       gLatch.believed ? "believed" : gLatch.ended ? "not to be relied on" : "on trial", gLatch.announced, gLatch.missed, gLatch.reads,
-                      gLatch.spared);
+                      gLatch.spared, reports, reportErrors);
                 toldMs = now;
             }
         }
@@ -641,7 +617,7 @@ void worker(void *, wait_result_t)
             if (down || keysDown) release();
             penLeaves(now);
             if (++reloads > kMaxReloads) return quit("controller keeps failing");
-            IOLog("BALDUR Touch: reload %u (%s, first byte %02x)\n", reloads, lost ? "firmware lost" : "read errors", raw[0]);
+            IOLog("BALDUR Touch: reload %u (%s)\n", reloads, lost ? "firmware lost" : "read errors");
             if (!startBus() || !identify(false) || !loadFirmware()) IOSleep(1000);
             else penOn();
             lost = errRun = 0;
@@ -659,9 +635,7 @@ void worker(void *, wait_result_t)
                 if (count) ++sumGood;
             } else {
                 good = false;
-                if (++sumErrors <= 3u)
-                    IOLog("BALDUR Touch: checksum, bytes %02x %02x %02x %02x %02x %02x .. %02x\n", raw[0], raw[1], raw[2], raw[3], raw[4],
-                          raw[5], raw[64]);
+                if (++sumErrors <= 3u) IOLog("BALDUR Touch: invalid checksum (%u)\n", sumErrors);
                 if (sumErrors >= 200u && !sumGood) {   // this firmware does not send one
                     useSum = false;
                     IOLog("BALDUR Touch: no valid checksum with a touch yet, no longer checked\n");
@@ -683,7 +657,7 @@ void worker(void *, wait_result_t)
         if (gPen) {
             baldur_pen::Reports out;
             const bool lit = !baldur_screen_lit || baldur_screen_lit();
-            pen.feed(raw + baldur_pen::kAt, now, baldur_hold::shown(turn, desktop), lit, out);
+            const auto kind = pen.feed(raw + baldur_pen::kAt, now, baldur_hold::shown(turn, desktop), lit, out);
             if (!lit && pen.pressed && penDevice && baldur_screen_touch) (void)baldur_screen_touch();     // lights the screen as a finger does
             if (penDevice && out.count) {
                 if (baldur_scan_wake) baldur_scan_wake();
@@ -691,7 +665,7 @@ void worker(void *, wait_result_t)
                 if (iceland_gpu_input_boost) iceland_gpu_input_boost(200);
             }
             sendPen(out);
-            penNote(raw + baldur_pen::kAt, pen, now);
+            penNote(kind, now);
         }
         pianotouch::GestureContact contacts[NVT_MAX_FINGERS];
         bool seen[NVT_MAX_FINGERS + 1] = {};
@@ -779,9 +753,6 @@ void worker(void *, wait_result_t)
         const bool raise = boost == 1 || (boost == 2 && (turns & 1));
         if (n && raise && iceland_gpu_input_boost) iceland_gpu_input_boost(200);
         if (n && !down && baldur_scan_touched) baldur_scan_touched(raise);
-        if (n && !keys && !down && !toggled && ++touches <= 5u)   // no more: taps on an on-screen keyboard spell passwords
-            IOLog("BALDUR Touch: touch %u fingers=%u raw=%u,%u pixel=%d,%d reports=%u errors=%u\n", touches, n, fingers[0].x,
-                  fingers[0].y, contacts[0].x, contacts[0].y, reports, reportErrors);
         // Five fingers held: the other kind of input, once per hold.
         if (all < 5u) fiveSinceMs = 0;
         else if (!fiveSinceMs) fiveSinceMs = now;

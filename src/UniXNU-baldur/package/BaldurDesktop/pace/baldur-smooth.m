@@ -6,6 +6,7 @@
 //   sudo launchctl asuser 501 /private/var/ngpu/bin/baldur-smooth [--rounds N] [--user UID]
 //   sudo launchctl asuser 501 /private/var/ngpu/bin/baldur-smooth --full N         this window to full screen and back N times, then Safari's (if it is
 //                                                                                  open) to full screen once, by two taps on its green button
+//   sudo launchctl asuser 501 /private/var/ngpu/bin/baldur-smooth --safari 1       only Safari's, no window of this program's own before it
 //   sudo launchctl asuser 501 /private/var/ngpu/bin/baldur-smooth --drag N         a translucent window that this program moves to and fro, N times 4 s
 //                                                                   [--wide 1|2]    (1: a Safari-sized window of 1400x900 points; 2: that on the second screen, program only)
 //                                                                                  (as others measure it: 580x250 points, one step a refresh), then the
@@ -32,6 +33,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include "GpuTimes.h"
+#include "ImportSteps.h"
 #include "PaceStats.h"
 #include "Windows.h"
 
@@ -114,7 +116,7 @@ static void sayWhen(uint64_t at)
 }
 
 @interface Smooth : NSObject <NSApplicationDelegate, NSWindowDelegate>
-@property unsigned rounds, full, drag, all, apps, resize, whose, sizes, steps, places, wide;   // sizes: how often this program's window got another size; wide: 1 a Safari-sized window (1400x900 points), 2 the same on the second screen; places: steps that moved the window
+@property unsigned rounds, full, safari, drag, all, apps, times, resize, whose, sizes, steps, places, wide;   // sizes: how often this program's window got another size; wide: 1 a Safari-sized window (1400x900 points), 2 the same on the second screen; places: steps that moved the window
 @property bool moving, byTitle;
 @property uint64_t began;
 @property(strong) CADisplayLink *link;
@@ -181,12 +183,12 @@ static void sayWhen(uint64_t at)
     self.window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;   // Stage Manager leaves it
     [self.window orderBack:nil];
 #else
-    if (!self.apps && !(self.resize && self.whose < 2)) {
+    if (!self.apps && !self.safari && !(self.resize && self.whose < 2)) {
         [self.window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
     }
 #endif
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ exit(self.apps ? [self measureApps] : self.resize ? [self measureResize] : self.all ? [self measureAll] : self.drag ? [self measureDrag] : self.full ? [self measureFull] : [self measure]); });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ exit(self.apps ? [self measureApps] : self.resize ? [self measureResize] : self.all ? [self measureAll] : self.drag ? [self measureDrag] : self.full || self.safari ? [self measureFull] : [self measure]); });
 }
 
 // Where a view's middle is, in pixels of the picture the display driver gets.
@@ -221,6 +223,14 @@ static void sayWhen(uint64_t at)
     return true;
 }
 
+// With baldur-gpu-calls=1: every picture, and every wait for a driver's lock beside them (docs/performance.md, "Next: count the waits for the driver's lock").
+static void tellLocks(const PaceList *list, uint64_t from, uint64_t to)
+{
+    if (!lock_times(from, to)) return;
+    step_times(from, to, driver_times(from, to));
+    printf("    pictures told: %u\n", pace_times(list, from, to));
+}
+
 // One movement of up to two seconds that starts now.
 static PaceSum movement(const char *what)
 {
@@ -237,6 +247,7 @@ static PaceSum movement(const char *what)
         if (gpu_times("    graphics calls: ", start * 1000, (start + 2000000) * 1000, 300))
             (void)gpu_times("    graphics calls in the longest gap: ", begins * 1000, (begins + length) * 1000, 500);
     }
+    tellLocks(&list, start, start + 2000000);
     if (list.lost) printf("%-22s %llu pictures were not read in time\n", "", list.lost), list.lost = 0;
     fflush(stdout);
     return s;
@@ -276,9 +287,14 @@ static PaceSum movement(const char *what)
         }
     }
     if (self.full > 1) pace_total("full screen, without the first", in, self.full - 1), pace_total("back, without the first", back, self.full - 1);
-    const CGRect best = largestWindow(@"com.apple.Safari", NULL);
+#ifdef PACE_REHEARSAL
+    NSString *const hers = @"org.baldur.nobody";                    // on the Mac that builds it somebody's own Safari may be open: leave it alone
+#else
+    NSString *const hers = @"com.apple.Safari";
+#endif
+    const CGRect best = largestWindow(hers, NULL);
     if (best.size.width < 300) return puts("Safari has no window"), 0;
-    [[NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.Safari"].firstObject activateWithOptions:0];
+    [[NSRunningApplication runningApplicationsWithBundleIdentifier:hers].firstObject activateWithOptions:0];
     sleep(2);
     for (int i = 0; i < 2; ++i) {                                   // the first tap makes the buttons bigger
         const CGFloat scale = NSScreen.screens.firstObject.backingScaleFactor;
@@ -315,10 +331,14 @@ static bool finger(const char *format, unsigned a, unsigned b, unsigned c, unsig
     const NSRect small = NSMakeRect(NSMidX(screen) - 300, NSMidY(screen) - 180, 600, 360), large = NSInsetRect(screen, 80, 40);
     void (^main)(dispatch_block_t) = ^(dispatch_block_t what) { dispatch_async(dispatch_get_main_queue(), what); };
     __block NSAlert *alert;
-    void (^list)(NSString *) = ^(NSString *owner) {                 // a finger over the middle of that program's largest window, up and down
-        const CGRect at = largestWindow(owner, NULL);
+    void (^list)(NSString *) = ^(NSString *owner) {                 // a finger over that program's largest window, up and down, where nothing lies in front
+        CGWindowID number = 0;
+        const CGRect at = largestWindow(owner, &number);
         if (at.size.height < 200) return (void)printf("    %s has no window\n", owner ? owner.UTF8String : "this program");
-        const unsigned x = (unsigned)(CGRectGetMidX(at) * scale), y = (unsigned)(CGRectGetMidY(at) * scale), d = (unsigned)(at.size.height * 0.3 * scale);
+        double across = CGRectGetMidX(at);
+        const double up = at.size.height * 0.3;
+        if (!freeColumn(number, at, CGRectGetMidY(at) - up, CGRectGetMidY(at) + up, &across)) puts("    other windows lie over it: the finger may touch them");
+        const unsigned x = (unsigned)(across * scale), y = (unsigned)(CGRectGetMidY(at) * scale), d = (unsigned)(up * scale);
         if (!finger("drag %u %u %u %u %u\n", x, y + d, x, y - d, 1700)) perror("the finger");
     };
     struct {const char *name; dispatch_block_t start; const char *after;} step[] = {
@@ -416,6 +436,7 @@ static bool finger(const char *format, unsigned a, unsigned b, unsigned c, unsig
             pace_gaps(&list, start, start + 600000, 13000);
             pace_gaps(&list, start, start + Span, 13000);
             (void)pace_pauses(&list, start, start + Span);
+            if (self.times) (void)pace_times(&list, start, start + Span);
             shares_tell(&before, &after);
             (void)gpu_times("    graphics calls: ", start * 1000, (start + Span) * 1000, 300);
             if (list.lost) printf("%-22s %llu pictures were not read in time: does not count\n", "", list.lost);
@@ -551,9 +572,11 @@ static bool finger(const char *format, unsigned a, unsigned b, unsigned c, unsig
         (void)pace_pauses(&list, begun + 100000, start);
         if (!program && !self.byTitle) printf("    %.1f sizes a second by the program\n", made / 3.97);
         pace_gaps(&list, start, end, 13000);
+        (void)pace_late(&list, start, end);
         (void)pace_pauses(&list, start, end);
         shares_tell(&before, &after);
         (void)gpu_times("    graphics calls: ", start * 1000, end * 1000, 300);
+        tellLocks(&list, start, end);
         if (list.lost) printf("%-22s %llu pictures were not read in time\n", "", list.lost);
         const bool followed = changed(at, one) && changed(one, back) && changed(at, two);
         if (!followed) puts("    the window did not follow");
@@ -695,15 +718,17 @@ static int asUser(uid_t uid, int argc, char **argv)
 int main(int argc, char **argv)
 {
     @autoreleasepool {
-        unsigned rounds = 10, seconds = 0, full = 0, drag = 0, all = 0, apps = 0, resize = 0, whose = 1, move = 0;
+        unsigned rounds = 10, seconds = 0, full = 0, drag = 0, all = 0, apps = 0, resize = 0, whose = 1, move = 0, times = 0, safari = 0;
         uid_t uid = 501;
         for (int i = 1; i + 1 < argc; i += 2) {
             const unsigned value = (unsigned)strtoul(argv[i + 1], NULL, 10);
             if (!strcmp(argv[i], "--rounds")) rounds = value < 1 ? 1 : value > 100 ? 100 : value;
             else if (!strcmp(argv[i], "--full")) full = value > 50 ? 50 : value;
+            else if (!strcmp(argv[i], "--safari")) safari = value != 0;
             else if (!strcmp(argv[i], "--drag")) drag = value > 20 ? 20 : value;
             else if (!strcmp(argv[i], "--all")) all = value > 20 ? 20 : value;
             else if (!strcmp(argv[i], "--apps")) apps = value > 20 ? 20 : value;
+            else if (!strcmp(argv[i], "--times")) times = value;                  // every picture of an opening, for baldur-watch and the film
             else if (!strcmp(argv[i], "--resize")) resize = value > 20 ? 20 : value;
             else if (!strcmp(argv[i], "--whose")) whose = value < 1 || value > 4 ? 1 : value;
             else if (!strcmp(argv[i], "--move")) move = value;
@@ -712,7 +737,7 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--wide")) gWide = value > 2 ? 2 : value;
             else if (!strcmp(argv[i], "--plain")) gPlain = value > 2 ? 2 : value;
             else if (!strcmp(argv[i], "--device")) gPace = (int)value;           // open already: from asUser
-            else return fprintf(stderr, "usage: baldur-smooth [--rounds N | --full N | --drag N [--wide 1|2] [--plain 1|2] | --all N | --apps N | --resize N [--whose 1|2|3|4] [--move 1]] [--user UID] | --watch SECONDS\n"), 2;
+            else return fprintf(stderr, "usage: baldur-smooth [--rounds N | --full N | --safari 1 | --drag N [--wide 1|2] [--plain 1|2] | --all N | --apps N [--times 1] | --resize N [--whose 1|2|3|4] [--move 1]] [--user UID] | --watch SECONDS\n"), 2;
         }
         const bool opened = gPace >= 0;
         if (!opened) gPace = open("/dev/baldurpace", O_RDWR);
@@ -720,12 +745,12 @@ int main(int argc, char **argv)
         if (seconds) return watch(seconds);
         if (!opened) return asUser(uid, argc, argv);
         Smooth *smooth = [Smooth new];
-        smooth.rounds = rounds, smooth.full = full, smooth.drag = drag, smooth.all = all, smooth.apps = apps, smooth.resize = resize, smooth.whose = whose, smooth.byTitle = move != 0;
+        smooth.rounds = rounds, smooth.full = safari ? 0 : full, smooth.safari = safari, smooth.drag = drag, smooth.all = all, smooth.apps = apps, smooth.times = times, smooth.resize = resize, smooth.whose = whose, smooth.byTitle = move != 0;
         NSApplication *app = NSApplication.sharedApplication;
 #ifdef PACE_REHEARSAL
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
 #else
-        app.activationPolicy = apps ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;     // the Apps window: over the desktop as it is
+        app.activationPolicy = apps || safari ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;     // the Apps window: over the desktop as it is
 #endif
         app.delegate = smooth;
         [app run];

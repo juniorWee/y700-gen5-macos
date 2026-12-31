@@ -7,6 +7,9 @@
 #include "BaldurDpIo.h"
 #include "BitI2c.h"
 
+extern "C" bool baldur_side_bus_take(unsigned ms);                  // package/BaldurDrivers: the light ring's driver moves the same two pins
+extern "C" void baldur_side_bus_give(void);
+
 namespace {
 
 struct SidebandSwitch {
@@ -58,8 +61,13 @@ struct SidebandSwitch {
     bool turn(uint8_t enable, uint8_t select, bool remember)
     {
         for (unsigned tries = 0; tries < 3; ++tries) {
+            if (!baldur_side_bus_take(100)) {                       // the ring's driver lets go after a few milliseconds
+                dp_log("side-band switch: the ring's driver does not let go of its bus");
+                continue;
+            }
             if (!quiet()) {
                 dp_log("side-band switch: its bus is not idle (levels %u %u)", page[0].get(4) & 1, page[1].get(4) & 1);
+                baldur_side_bus_give();
                 dp_pause(5000);
                 continue;
             }
@@ -82,6 +90,7 @@ struct SidebandSwitch {
             if (!rc) rc = bus.read(kSwitchAddress, kSwitchSelect, &nowSelect);
             if (!rc) (void)bus.read(kSwitchAddress, kSwitchStatus, &status);
             giveBack();
+            baldur_side_bus_give();
             dp_log("side-band switch: id %02x, enable %02x -> %02x, select %02x -> %02x, status %02x%s", id, was, now, wasSelect, nowSelect, status,
                    rc ? " FAILED" : "");
             if (!rc && now == enable && nowSelect == select) return true;

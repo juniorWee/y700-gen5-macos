@@ -132,18 +132,35 @@ static CGEventFlags flags(unsigned mods) {
     for (int m = 0; m < OskMods; ++m) all |= mods & 1u << m ? flag[m] : 0;
     return all;
 }
+// A modifier by itself; mods: those that are down after it. macOS keeps the flags of the last keyboard event for the clicks that follow, so whatever went out
+// with a key has to be taken back, or the next click in the Dock is a Shift-Command-click.
+static void modifierEvent(OskMod m, bool on, unsigned mods) {
+    static const uint16_t code[OskMods] = {0x38, 0x3b, 0x3a, 0x37};
+    CGEventRef event = CGEventCreateKeyboardEvent(eventSource(), code[m], on);
+    if (!event) return;
+    CGEventSetType(event, kCGEventFlagsChanged);
+    CGEventSetFlags(event, flags(mods));
+    gSystem.post(event);
+    CFRelease(event);
+}
+static unsigned gSent;      // the modifiers other programs were told are down: by modifierChanged() only
 static void stroke(uint16_t code, unsigned mods, const unichar *text, NSUInteger length) {      // any thread
     if (gSystem.locked() && gSystem.key(code, mods)) return;
+    const unsigned before = __atomic_load_n(&gSent, __ATOMIC_RELAXED);
+    unsigned now = before;
+    for (int m = 0; m < OskMods; ++m) if (mods & ~now & 1u << m) modifierEvent(m, true, now |= 1u << m);
     for (int down = 1; down >= 0; --down) {
         CGEventRef event = CGEventCreateKeyboardEvent(eventSource(), code, down);
-        if (!event) return;
+        if (!event) break;
         const bool arrow = code >= 0x7b && code <= 0x7e;
         CGEventSetFlags(event, flags(mods) | (arrow ? kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn : 0));
         if (length) CGEventKeyboardSetUnicodeString(event, length, text);
         gSystem.post(event);
         CFRelease(event);
     }
+    for (int m = OskMods - 1; m >= 0; --m) if (now & ~before & 1u << m) modifierEvent(m, false, now &= ~(1u << m));
 }
+void baldurKeysPicture(void) { if (!gSystem.locked()) stroke(0x14, 1u << OskShift | 1u << OskCommand, NULL, 0); }
 static void sendText(NSString *text) {      // any thread
     for (NSUInteger at = 0; at < text.length;) {
         unichar piece[20];
@@ -172,21 +189,16 @@ static void emit(dispatch_block_t send) {
 static void show(int key);
 static void modifierChanged(void *context, OskMod m, bool on) {
     (void)context;
-    static const uint16_t code[OskMods] = {0x38, 0x3b, 0x3a, 0x37};
     if (m == OskShift) {                // changes the labels; other programs see it with the character
         gView.needsDisplay = YES;
         return;
     }
     for (int i = gBoard.keys; i < gBoard.count; ++i) if (gBoard.key[i].kind == OskModifier) show(i);
     if (gSystem.locked()) return;       // it goes in with the key
-    const CGEventFlags now = flags(osk_mods(gMods) & ~(1u << OskShift));
+    const unsigned now = osk_mods(gMods) & ~(1u << OskShift);
     emit(^{
-        CGEventRef event = CGEventCreateKeyboardEvent(eventSource(), code[m], on);
-        if (!event) return;
-        CGEventSetType(event, kCGEventFlagsChanged);
-        CGEventSetFlags(event, now);
-        gSystem.post(event);
-        CFRelease(event);
+        __atomic_store_n(&gSent, now, __ATOMIC_RELAXED);
+        modifierEvent(m, on, now);
     });
 }
 

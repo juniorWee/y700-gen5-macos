@@ -72,7 +72,7 @@ extern volatile uint32_t native_adreno_io_coherent;
 extern volatile uint32_t native_adreno_owned_coherent;
 extern volatile uint32_t native_adreno_walk_coherent[3];
 volatile uint32_t native_adreno_flush_imports = 0;
-volatile uint32_t native_gpu_dcvs[15] = {};
+volatile uint32_t native_gpu_dcvs[15] = {};                   // only [1] is kept here: the level now, which NativeAdrenoSubmit notes with every job (GpuQueue.h)
 unsigned int native_pmap_user_mappings(uint32_t, void **, uint64_t *, char *) { return 0; }
 extern uint64_t (*native_adreno_vm_now_us)(void);
 extern void native_adreno_gpu_interrupt(uint32_t status);
@@ -103,7 +103,9 @@ extern "C" void native_adreno_set_restart(NativeAdrenoRestart restart, void *coo
 // baldur: NativeAdrenoSubmit calls this before it writes a single word of the ring (the build script's patch).
 extern "C" {extern void (*native_adreno_board_wake)(void);}
 extern "C" void baldur_gpu_free_start(void);                  // GpuFree.cpp
+extern "C" void baldur_gpu_use_start(IOService *accelerator);  // GpuUse.cpp
 extern "C" void baldur_gpu_calls_start(void);                 // GpuCalls.cpp
+extern "C" bool baldur_gpu_queue_start(void);                 // GpuQueue.cpp
 extern "C" uint32_t baldur_llcc_gpu_slice(void);              // BaldurPower/BaldurLlcc.cpp: 0 unless baldur-llcc=3 switched it on
 extern "C" uint32_t native_adreno_publish_stats(uint32_t *closed);
 extern "C" {
@@ -1473,6 +1475,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
     if (gpuDcvsVote(cur, 3u)) gDcvsLevel = cur;
     __atomic_store_n(&gGpuLiveMaxMHz, ihf_gpu_levels[topMax].khz / 1000u, __ATOMIC_RELEASE);
     __atomic_store_n(&gGpuLiveMHz, ihf_gpu_levels[cur].khz / 1000u, __ATOMIC_RELEASE);
+    native_gpu_dcvs[1] = cur;
     __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
     IOLog("iceland-gpu: SM8850P DCVS 120Hz on levels %u..%u (%u..%u MHz), start %u MHz\n", minLevel, topMax,
           ihf_gpu_levels[minLevel].khz / 1000, ihf_gpu_levels[topMax].khz / 1000, ihf_gpu_levels[cur].khz / 1000);
@@ -1548,6 +1551,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 gDcvsLevel = cur;
                 prevMinBw = sleepBw;
                 __atomic_store_n(&gGpuLiveMHz, ihf_gpu_levels[cur].khz / 1000u, __ATOMIC_RELEASE);
+                native_gpu_dcvs[1] = cur;
                 __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
             }
             __atomic_store_n(&gGpuLiveBusyPct, 0u, __ATOMIC_RELEASE);
@@ -1586,6 +1590,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 gDcvsLevel = cur;
                 prevMinBw = 9u;
                 __atomic_store_n(&gGpuLiveMHz, ihf_gpu_levels[cur].khz / 1000u, __ATOMIC_RELEASE);
+                native_gpu_dcvs[1] = cur;
                 __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
             }
             lastBusy = gpuDcvsBusyTicks();
@@ -1751,6 +1756,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 gDcvsLevel = cur;
                 gDcvsChanges++;
                 __atomic_store_n(&gGpuLiveMHz, ihf_gpu_levels[cur].khz / 1000u, __ATOMIC_RELEASE);
+                native_gpu_dcvs[1] = cur;
                 __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
                 prevMinBw = minBw;
                 if (bootBwExpired) bootBwDone = true;
@@ -2317,6 +2323,7 @@ void run10(unsigned mode) {
     PE_parse_boot_argn("iceland-gpu-flushall", &flushImports, sizeof flushImports);
     native_adreno_flush_imports = flushImports ? 1 : 0;
 
+    if (vm && baldur_gpu_queue_start()) gRing.setTimeline(true);
     m.submit = vm ? gSubmit.attach(vm, &gRing) : kIOReturnNotReady;
     if (m.submit) return;
     m.step = 7;
@@ -2410,6 +2417,7 @@ void publishMetal() {
     unsigned openGL = 0;
     (void)PE_parse_boot_argn("baldur-gl", &openGL, sizeof openGL);
     baldur_gpu_free_start();
+    baldur_gpu_use_start(accelerator);
     baldur_gpu_calls_start();
     if (openGL) accelerator->setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
     static constexpr uint32_t kQualcommVendorId = 0x5143u;

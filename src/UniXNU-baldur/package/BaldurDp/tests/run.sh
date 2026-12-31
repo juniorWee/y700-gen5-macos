@@ -15,3 +15,5 @@ clang++ -std=c++20 -O1 -g ${sanitize:+-fsanitize=$sanitize -fno-sanitize-recover
 "$work/wait"
 clang++ -std=c++20 -O1 -g ${sanitize:+-fsanitize=$sanitize -fno-sanitize-recover=all} -Wall -Wextra -o "$work/direct" "$here/direct.cpp"
 "$work/direct"
+clang++ -std=c++20 -O1 -g ${sanitize:+-fsanitize=$sanitize -fno-sanitize-recover=all} -Wall -Wextra -o "$work/clock" "$here/clock.cpp"
+"$work/clock"

@@ -162,6 +162,7 @@ if want mu-silicium && get mu-silicium; then
     for path in $CORE_SUBMODULES; do submodule "$M/Mu_Basecore" "$path" "${REF:+$REF/src/Mu-Silicium/Mu_Basecore}" || true; done
   fi
   put "$M" "$BOARD/firmware/mu-silicium/bootshim-dtb-mailbox.patch" || true
+  put "$M" "$BOARD/firmware/mu-silicium/quiet-panel-log.patch" || true
   same "$BOARD/firmware/mu-silicium/baldurPkg" "$M/Platforms/Lenovo/baldurPkg" || true
   same "$BOARD/firmware/mu-silicium/baldur.toml" "$M/Resources/Configs/baldur.toml" || true
 fi

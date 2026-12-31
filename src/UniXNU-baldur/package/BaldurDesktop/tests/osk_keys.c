@@ -113,13 +113,15 @@ int main(void) {
     now = 3; down(0, a); down(1, shift); up(0); now = 3.1; up(1); down(0, Q); up(0); expect("a0 +shift q1 -shift ");        // rolled into Shift
     now = 4; down(0, shift); now = 5; down(1, a); up(1); down(1, Q); up(1); up(0); expect("+shift a1 q1 -shift ");          // held
     now = 6; down(0, shift); up(0); now = 6.2; down(0, shift); up(0); down(0, a); up(0); down(0, Q); up(0); now = 8; down(0, shift); up(0);
-    expect("+shift a1 q1 -shift ");                                                                                        // twice: stays
+    expect("+shift -shift +shift a1 q1 -shift ");                                                                                        // twice: stays
     now = 9; down(0, shift); up(0); now = 10; down(0, shift); up(0); expect("+shift -shift ");                              // changed one's mind
     now = 11; down(0, shift); now = 12; up(0); expect("+shift -shift ");                                                    // rested on it
     now = 13; down(0, ctrl); now = 13.1; up(0); down(0, cmd); now = 13.2; up(0); down(0, w); up(0); expect("+ctrl +cmd w10 -ctrl -cmd ");
     now = 14; down(0, cmd); down(1, w); up(1); down(1, w); up(1); up(0); expect("+cmd w8 w8 -cmd ");
     now = 15; down(0, cmd); slide(0, 90, 90); down(1, w); up(1); now = 16; up(0); expect("+cmd w8 -cmd ");                  // a modifier is held wherever the finger slides
     now = 17; down(0, shift); osk_lift(&hand, 0, true); assert(!mods[OskShift].fingers); now = 18; down(0, shift); up(0); expect("+shift -shift ");
+    now = 19; down(0, ctrl); now = 19.1; down(1, ctrl); up(1); up(0); expect("+ctrl ");      // two fingers on it at once are one press
+    now = 20; down(0, ctrl); up(0); expect("-ctrl ");
     assert(!osk_mods(mods));
 
     uint16_t code;

@@ -1,0 +1,67 @@
+diff --git a/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.c b/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.c
+index d2844e0..ad409dc 100644
+--- a/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.c
++++ b/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.c
+@@ -238,6 +238,50 @@ GetFrameBufferMemory (
+   return EFI_SUCCESS;
+ }
+ 
++//
++// A start that goes well draws nothing: the boot menu's and UniXNU's pictures stay. A message that begins with a form feed (a page meant for
++// the screen) or names a failure is drawn, and so is everything the same module writes after it, such as the registers below an exception.
++// Build with -DFB_LOG_ALL to see every line again.
++//
++STATIC
++BOOLEAN
++MayDraw (
++  IN CONST UINT8 *Buffer,
++  IN UINTN        NumberOfBytes)
++{
++#ifdef FB_LOG_ALL
++  return TRUE;
++#else
++  STATIC BOOLEAN      Failed = FALSE;
++  STATIC CONST CHAR8 *Words[] = { "ASSERT", "Exception", "PANIC", "EBS FAIL" };
++
++  if (Failed || (NumberOfBytes == 0)) {
++    return Failed;
++  }
++
++  if (Buffer[0] == '\f') {
++    Failed = TRUE;
++  }
++
++  for (UINTN i = 0; !Failed && i < NumberOfBytes; i++) {
++    for (UINTN Word = 0; Word < ARRAY_SIZE (Words); Word++) {
++      UINTN Length = 0;
++
++      while ((Words[Word][Length] != 0) && (i + Length < NumberOfBytes) && (Buffer[i + Length] == (UINT8)Words[Word][Length])) {
++        Length++;
++      }
++
++      if (Words[Word][Length] == 0) {
++        Failed = TRUE;
++        break;
++      }
++    }
++  }
++
++  return Failed;
++#endif
++}
++
+ UINTN
+ EFIAPI
+ SerialPortWrite (
+@@ -248,6 +292,11 @@ SerialPortWrite (
+   EFI_PHYSICAL_ADDRESS FbBase;
+   UINT64               FbLength;
+ 
++  // Keep Quiet unless something failed
++  if (!MayDraw (Buffer, NumberOfBytes)) {
++    return NumberOfBytes;
++  }
++
+   // Get Frame Buffer Memory
+   Status = GetFrameBufferMemory (&FbBase, &FbLength);
+   if (EFI_ERROR (Status)) {
