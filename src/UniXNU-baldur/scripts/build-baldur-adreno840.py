@@ -21,7 +21,10 @@ EXPECTED_FIRMWARE = {
     'iceland_gmu_firmware': ('gen80200_gmu.bin', '06f4484fa06f91638aa4ae2412051bcddffdad69a7e2f83849c72412e6daa44d'),
     'iceland_sqe_firmware': ('gen80200_sqe.fw', 'e2d4e74282f50e40788b83b9ba4a5f5894c7975ed356c03a0161372d78f12932'),
     'iceland_aqe_firmware': ('gen80200_aqe.fw', 'ed7916ca84e663d63fa94b0d40cc8c222e362e6cff860c539a8cca30d3721b68'),
-    'iceland_zap_firmware': ('gen80200_zap.mbn', 'a2c5c9159e30ce7267997a47d6221e136711cfad43829d228b3401b23cc84a35'),
+    'iceland_zap_firmware': ('gen80200_zap.mbn', (
+        'a2c5c9159e30ce7267997a47d6221e136711cfad43829d228b3401b23cc84a35',  # original digest expected by this tree
+        '19309d420db552f2d55087f1a048a57a010c42c549652286451cb5fc6c557e16',  # TB323FU on ZUXOS 2.0.12.088
+    )),
 }
 
 
@@ -251,7 +254,8 @@ def main():
         fpath = fw_dir / fname
         require(fpath.is_file(), f'Missing GPU firmware: {fpath}')
         actual = sha(fpath)
-        require(actual == expected_sha, f'SHA-256 mismatch for {fname}: got {actual}, want {expected_sha}')
+        expected = (expected_sha,) if isinstance(expected_sha, str) else expected_sha
+        require(actual in expected, f'SHA-256 mismatch for {fname}: got {actual}, want {" or ".join(expected)}')
         size = fpath.stat().st_size
         fw_asm.append(
             f'\t.p2align 4\n'
