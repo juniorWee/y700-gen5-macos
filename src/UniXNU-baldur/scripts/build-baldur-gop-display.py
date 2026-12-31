@@ -519,7 +519,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '           !native_legacy_rect_in_bounds(srcRect,surfW,surfH) ||\n'
          '           !native_legacy_rect_in_bounds(dstRect,width,height) ||\n'
          '           !native_legacy_surface_bounds_bpp(srcRect[0]+srcRect[2],srcRect[1]+srcRect[3],bpp,sourceStride,allocation,memory->getLength()) ||\n'
-         '           !baldur_gop_plane_span(sourceBaseOffset,sourceStride,height,memory->getLength(),nullptr,nullptr) ||\n'),
+         '           !baldur_gop_plane_span(sourceBaseOffset,sourceStride,surfH,memory->getLength(),nullptr,nullptr) ||\n'),
         ('                if(descriptor && offset+8<=descriptor->getLength() && descriptor->readBytes(offset,pixel,8)==8) {\n',
          '                if(descriptor && sourceBaseOffset<=descriptor->getLength() && offset+8<=descriptor->getLength()-sourceBaseOffset &&\n'
          '                   descriptor->readBytes(sourceBaseOffset+offset,pixel,8)==8) {\n'),
@@ -545,7 +545,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        }\n'
          '        uint64_t sourceOffset=0,sourceBytes=0;\n'
          '        const uintptr_t sourceAddress=(uintptr_t)source->getVirtualAddress();\n'
-         '        if(!baldur_gop_plane_span(sourceBaseOffset,sourceStride,height,source->getLength(),&sourceOffset,&sourceBytes) ||\n'
+         '        if(!baldur_gop_plane_span(sourceBaseOffset,sourceStride,surfH,source->getLength(),&sourceOffset,&sourceBytes) ||\n'
          '           sourceOffset>UINTPTR_MAX-sourceAddress) {\n'
          '            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
          '        }\n'
@@ -576,7 +576,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '                           native_legacy_surface_stride(surface),\n'
          '                           native_legacy_surface_allocation(surface),memory->getLength()) &&\n'
          '                       baldur_gop_plane_span(native_legacy_surface_base_offset(surface),\n'
-         '                           native_legacy_surface_stride(surface),height,memory->getLength(),nullptr,nullptr)) {\n'),
+         '                           native_legacy_surface_stride(surface),surfH,memory->getLength(),nullptr,nullptr)) {\n'),
     )
     for before, after in layout_patches:
         if text.count(before) != 1:
@@ -970,7 +970,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        }\n'
          '        uint64_t sourceOffset=0,sourceBytes=0;\n'
          '        const uintptr_t sourceAddress=(uintptr_t)source->getVirtualAddress();\n'
-         '        if(!baldur_gop_plane_span(sourceBaseOffset,sourceStride,height,source->getLength(),&sourceOffset,&sourceBytes) ||\n'
+         '        if(!baldur_gop_plane_span(sourceBaseOffset,sourceStride,surfH,source->getLength(),&sourceOffset,&sourceBytes) ||\n'
          '           sourceOffset>UINTPTR_MAX-sourceAddress) {\n'
          '            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
          '        }\n'
@@ -983,7 +983,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        }\n'
          '        uint64_t sourceOffset=0,sourceBytes=0;\n'
          '        const uintptr_t sourceAddress=(uintptr_t)source->getVirtualAddress();\n'
-         '        if(!baldur_gop_plane_span(sourceBaseOffset,sourceStride,height,source->getLength(),&sourceOffset,&sourceBytes) ||\n'
+         '        if(!baldur_gop_plane_span(sourceBaseOffset,sourceStride,surfH,source->getLength(),&sourceOffset,&sourceBytes) ||\n'
          '           sourceOffset>UINTPTR_MAX-sourceAddress) {\n'
          '            native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
          '        }\n'
