@@ -52,6 +52,7 @@ one BaldurPlatform/charge_heat "$cpp -Ipackage/BaldurPlatform package/BaldurPlat
 one BaldurPlatform/typec_look "$cpp -DBALDUR_TYPEC_MODEL -Ipackage/BaldurPlatform package/BaldurPlatform/tests/typec_look.cpp"
 one BaldurPlatform/goodbye "$c -std=gnu11 -Ipackage/BaldurQcom package/BaldurPlatform/tests/goodbye.c package/BaldurQcom/QcomGlink.c"
 for t in load_policy memory_policy bandwidth_counter llcc_slices more_pages; do one BaldurPower/$t "$cpp -Ipackage/BaldurPower package/BaldurPower/tests/$t.cpp"; done
+one BaldurPower/optional_defaults "$c -Ipackage/BaldurDrivers package/BaldurPower/tests/optional_defaults.c package/BaldurDrivers/BaldurDriverDefaults.c"
 # the processors' temperature rule itself, cut out of the driver, beside what counts its drops to level 1
 mkdir -p "$out/heat"; sed -n '/^constexpr int kNoTemp = /p;/^constexpr int kWarmBattery = /p;/^constexpr uint32_t kSaving\[2\] = /p' package/BaldurPower/BaldurCpuFreq.cpp >"$out/heat/heat_names.inc"
 { echo '        for (unsigned d = 0; d < 2; ++d) {'; sed -n '/^            const int t = hottest(d);/,/^            gHeat\.look(/p' package/BaldurPower/BaldurCpuFreq.cpp; echo '        }'; } >"$out/heat/heat_rule.inc"
@@ -71,6 +72,7 @@ else skip BaldurTouch/touch_host "needs local/touch-fw"; fi
 one BaldurUsb/usb_model "$cpp -DBALDUR_USB_MODEL -Ipackage/BaldurUsb package/BaldurUsb/tests/usb_model.cpp"
 one adreno840/gpu_turn_packets "$cpp package/adreno840/tests/gpu_turn_packets.cpp"
 one adreno840/gpu_thermal "$cpp package/adreno840/tests/gpu_thermal.cpp"
+one adreno840/gpu_cap "$cpp package/adreno840/tests/gpu_cap.cpp"
 one adreno840/gpu_floor "$cpp package/adreno840/tests/gpu_floor.cpp"
 one adreno840/gpu_queue "$cpp package/adreno840/tests/gpu_queue.cpp"
 one adreno840/driver_lock "$cpp package/adreno840/tests/driver_lock.cpp"
