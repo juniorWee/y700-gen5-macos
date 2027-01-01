@@ -415,6 +415,43 @@ def main():
                      ('IOReturn AGXDeviceUserClient::clientClose()\n{\n', 'IOReturn AGXDeviceUserClient::clientClose()\n{\n    baldur_gpu_use_close(this);\n')):
         require(publish.count(old) == 1, f'NativeAdrenoPublish.cpp changed: {old!r}')
         publish = publish.replace(old, new)
+    # Keep a short shared-ring queue for applications when the budget is
+    # enabled. Do not postpone WindowServer, kernel, or fence-wait methods.
+    for old, new in (
+        ('#include <IOKit/IOUserClient.h>\n',
+         '#include <IOKit/IOUserClient.h>\n#include <IOKit/IOKitKeysPrivate.h>\n#include <sys/errno.h>\n#include <sys/sysctl.h>\n'),
+        ('    OSDeclareDefaultStructors(NativeAdrenoGpuPublished)\npublic:\n',
+         '    OSDeclareDefaultStructors(NativeAdrenoGpuPublished)\npublic:\n'
+         '    void stop(IOService *provider) APPLE_KEXT_OVERRIDE;\n'),
+        ('IOReturn NativeAdrenoGpuPublished::newUserClient(',
+         'void NativeAdrenoGpuPublished::stop(IOService *provider)\n{\n'
+         '    stopGpuBudget();\n    IOService::stop(provider);\n}\n'
+         'IOReturn NativeAdrenoGpuPublished::newUserClient('),
+        ('    g.service=service;__atomic_store_n(&g.published,true,__ATOMIC_RELEASE);\n',
+         '    publishGpuBudget();\n    g.service=service;__atomic_store_n(&g.published,true,__ATOMIC_RELEASE);\n'),
+        ('void fencePass(bool periodic)\n',
+         'void wakeGpuBudgetWaiter();\nvoid fencePass(bool periodic)\n'),
+        ('(after.triggers-before.triggers)+(after.completed-before.completed);\n    IOLockUnlock(g.lock);\n',
+         '(after.triggers-before.triggers)+(after.completed-before.completed);\n'
+         '    wakeGpuBudgetWaiter();\n    IOLockUnlock(g.lock);\n'),
+        ('static IOReturn dispatchWithScanoutWait(',
+         '#include "GpuSubmitBudget.inc"\nstatic IOReturn dispatchWithScanoutWait('),
+        ('const void *input,size_t inputSize,void *output,size_t outputSize,uint64_t *lockWait)\n'
+         '{\n    uint64_t deadline=0;\n    for(;;) {\n        if(!live || !client)return kIOReturnNotReady;\n',
+         'const void *input,size_t inputSize,void *output,size_t outputSize,uint64_t *lockWait,bool budgeted)\n'
+         '{\n    uint64_t deadline=0;\n    for(;;) {\n'
+         '        if(budgeted)waitForGpuBudget(live,lockWait);\n        if(!live || !client)return kIOReturnNotReady;\n'),
+        ('        status=dispatchWithScanoutWait(connection->live_,connection->core_,method,input,input_size,output,output_size,lockWait);\n',
+         '        const bool budgeted=is_submit && !connection->kernel_ && !isRenderServer(connection->name_,sizeof connection->name_);\n'
+         '        status=dispatchWithScanoutWait(connection->live_,connection->core_,method,input,input_size,output,output_size,lockWait,budgeted);\n'),
+        ('                    if(freeing)connection->core_->collectFreedPages(&freed);\n'
+         '                    status=connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock);\n',
+         '                    if(budgeted)waitForGpuBudget(connection->live_,lockWait);\n'
+         '                    if(freeing)connection->core_->collectFreedPages(&freed);\n'
+         '                    status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;\n'),
+    ):
+        require(publish.count(old) == 1, f'NativeAdrenoPublish.cpp changed: {old!r}')
+        publish = publish.replace(old, new)
     # baldur-gpu-turn: the display lets the GPU turn its pictures. Needs that file's globals, so it is compiled as its end.
     publish += '\n#include "BaldurGpuTurn.inc"\n'
     patched = objs_dir / 'patched/NativeAdrenoPublish.cpp'

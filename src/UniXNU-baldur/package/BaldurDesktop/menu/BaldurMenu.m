@@ -7,6 +7,7 @@
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <notify.h>
 #include <sys/sysctl.h>
+#include <errno.h>
 #include "HardwareGpu.h"
 #include "MenuIcons.h"
 #include "PanelLiftMessage.h"
@@ -229,6 +230,7 @@ static BOOL somethingPlays(void) {
 
 @interface BaldurMenu : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong) NSStatusItem *item;
+@property(strong) NSMenuItem *gpuBudget;
 @property(strong) NSMenu *angles;
 @property(strong) NSMenuItem *automatic, *floating, *apple, *lift, *bySensor, *portrait, *white, *torch, *ring, *ringOnCable;
 @property(strong) NSMenu *sounds, *clicks, *ringColours;
@@ -435,7 +437,40 @@ static BOOL androidNext(int on) { return !sysctlbyname("debug.baldur_next_androi
     [no runModal];
 }
 - (void)pair:(id)sender { (void)sender; [self run:@"baldur-bt-pair" args:@[]]; }
+// A session-only kernel policy. The same menu also ships on older kernels.
+static const char kBudgetNode[] = "debug.baldur_gpu_budget";
+- (int)readGpuBudget {
+    int value = -1;
+    size_t size = sizeof value;
+    if (sysctlbyname(kBudgetNode, &value, &size, NULL, 0) ||
+        size != sizeof value || (value != 0 && value != 1)) {
+        self.gpuBudget.hidden = YES;
+        return -1;
+    }
+    self.gpuBudget.hidden = NO;
+    self.gpuBudget.state = value ? NSControlStateValueOn : NSControlStateValueOff;
+    return value;
+}
+- (void)gpuBudgetError:(int)error {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = say(@"Could not change desktop priority", @"未能更改桌面流畅优先设置");
+    alert.informativeText = error == EPERM || error == EACCES
+        ? say(@"Only the active console user or root can change this setting.", @"仅当前桌面用户或 root 可以更改此设置。")
+        : say(@"Open the menu again to check the current setting.", @"请重新打开菜单查看当前设置。");
+    [alert runModal];
+}
+- (void)toggleGpuBudget:(id)sender {
+    (void)sender;
+    const int current = [self readGpuBudget];
+    if (current < 0) { [self gpuBudgetError:ENXIO]; return; }
+    int target = !current;
+    const int error = sysctlbyname(kBudgetNode, NULL, NULL, &target, sizeof target) ? errno : 0;
+    const int actual = [self readGpuBudget];
+    if (error || actual != target) { [self gpuBudgetError:error]; return; }
+    [self keep];
+}
 - (void)menuNeedsUpdate:(NSMenu *)menu {
+    [self readGpuBudget];
     (void)menu;
     [self showCharge];
     [self showTorch];
@@ -494,6 +529,12 @@ static BOOL androidNext(int on) { return !sysctlbyname("debug.baldur_next_androi
     self.white.image = menu_icon(kIconWhite);
     self.white.target = self;
     self.sounds = [NSMenu new];
+    self.gpuBudget = [menu addItemWithTitle:say(@"Prioritize Desktop Smoothness", @"桌面流畅优先")
+                                     action:@selector(toggleGpuBudget:) keyEquivalent:@""];
+    self.gpuBudget.image = menu_icon(kIconGpuBudget);
+    self.gpuBudget.target = self;
+    self.gpuBudget.toolTip = say(@"May slow apps under load. Resets on restart.", @"高负载时可能降低应用速度，重启后恢复默认");
+    [self readGpuBudget];
     NSArray<NSString *> *names = @[say(@"Off", @"关闭（原声）"), say(@"Speaker Correction Only", @"仅喇叭校正"), say(@"Music", @"音乐"), say(@"Film and Voices", @"影院（人声更清楚，声场更宽）")];
     for (NSInteger i = 0; i < 4; ++i) {
         NSMenuItem *entry = [self.sounds addItemWithTitle:names[i] action:@selector(chooseSound:) keyEquivalent:@""];

@@ -1,5 +1,7 @@
 # Who is ahead of the desktop on the GPU
 
+For contention between applications and the desktop, see the [optional submission budget](#application-submission-budget).
+
 29 December 2026. Work folder: `work/drivers/queue/`. The complaint: when Safari opens for the first time and goes to full screen, panel and monitor stutter; later enlargements are better. The first reading
 was that the desktop's own job (about 1 ms) queues behind other programs' jobs. **Where it can be checked, that is not so**; for Safari's own first start it is not known. So no cure was built, and kernel 147
 got a recording instead; what it must show for which cure was fixed below, before the first round. **After five rounds both cures are on hold** ("Both cures on hold" at the end): the jobs in front are single
@@ -103,3 +105,61 @@ Rounds 217 and 218 show what is in the long jobs, in both programs: **single dra
 - a draw that takes 0.17 ms one time and 62.6 ms another, over the same area, is a fault of its own. If it goes, the waiting most likely goes with it.
 
 They are taken up again only if the draws are mended and the desktop still waits behind other programs, by the table above and with a new recording.
+
+## Application submission budget
+
+When several applications keep the GPU busy, turn on **Prioritize Desktop Smoothness**
+(桌面流畅优先) in the Y700 menu before starting the workload. Leave it off for peak
+application throughput. It cannot shorten a single expensive draw in WindowServer.
+
+The initial setting is off unless the boot arguments include `baldur-gpu-budget=1`.
+The setting affects all applications for this boot. The menu reads it each time it
+opens and after a change. It stays hidden on kernels without the control. The
+driver accepts writes from the console user or an administrator as checked by IOKit.
+The only valid values are 0 and 1.
+
+```sh
+sysctl debug.baldur_gpu_budget
+sysctl -w debug.baldur_gpu_budget=1
+sysctl -w debug.baldur_gpu_budget=0
+```
+
+[Simon Pham's experiment on the same model](https://github.com/simonpham/legion-y700-gen5-macos/issues/27#issuecomment-8213657693)
+motivated this implementation. On the shared ring with interrupt-driven completion,
+applications queue in arrival order before fence allocation when at least two jobs
+are outstanding. WindowServer, kernel submissions and fence waits retain their
+usual paths. The driver skips budgeting with GPU preemption or without reliable
+interrupt wakeups.
+
+Only the head of the queue can trigger the 8 ms timeout. Later callers may wait
+longer. Outstanding work can depend on a future submission, so the driver lets
+applications through until the last fence observed at timeout completes. Newer
+jobs can still be outstanding at that point. Turning the setting off releases all
+waiters and clears this timeout state. A generation number keeps earlier waiters
+out of a newly enabled queue.
+
+### What changed on one TB323FU
+
+On macOS 27.3 with the 165 Hz panel, two Metal compute clients each kept up to
+16 command buffers in flight. In each column the order is off → on → off. Each
+fixed run sampled the middle five seconds of six. Desktop updates were counted
+at display delivery. Throughput counts both clients' completed command buffers.
+
+| Setting selected before starting both clients | Desktop updates/s | Frame interval p95 (ms) | Application completions/s |
+|---|---|---|---|
+| First run | 54.4 → 50.6 → 60.4 | 19.51 → 20.67 → 16.83 | 1729 → 1616 → 1938 |
+| Repeat 1 | 86.4 → 163.8 → 86.6 | 11.85 → 6.32 → 11.82 | 2764 → 1988 → 2764 |
+| Repeat 2 | 86.4 → 163.4 → 85.0 | 11.81 → 6.33 → 12.52 | 2751 → 1880 → 2710 |
+
+The slower first run remains unexplained. With both queues already full, switching
+on during the two repeats produced 82.0 and 80.9 updates/s and 300 and 294 timeouts.
+At depth 8 the same live switch went from 138.6 to 164.5 and back to 138.6 updates/s.
+No GPU hangs or resets were observed. These are measurements from an instrumented
+test build. The shipping code omits those counters.
+
+Run the driver and menu regressions from the repository root on macOS.
+
+```sh
+bash src/UniXNU-baldur/scripts/run-host-tests.sh gpu_submit
+bash src/UniXNU-baldur/scripts/run-host-tests.sh BaldurDesktop/menu
+```

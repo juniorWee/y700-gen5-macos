@@ -15,6 +15,7 @@
 #define kIconLock @"lock.rotation"
 #define kIconIdle @"moon.zzz"
 #define kIconWhite @"circle.lefthalf.filled"
+#define kIconGpuBudget @"speedometer"
 #define kIconSound @"speaker.wave.2"
 #define kIconTorch @"flashlight.on.fill"
 #define kIconRing @"circle.dotted.circle"

@@ -6,7 +6,7 @@
 static int bad;
 static void is(NSString *what, BOOL ok) { if (!ok) { printf("BAD %s\n", what.UTF8String); ++bad; } }
 int main(int argc, char **argv) { @autoreleasepool {
-    NSArray<NSString *> *names = @[kIconAngles, kIconLandscape, kIconPortrait, kIconTurnOver, kIconLock, kIconIdle, kIconWhite, kIconSound, kIconTorch, kIconRing, kIconCharge,
+    NSArray<NSString *> *names = @[kIconAngles, kIconLandscape, kIconPortrait, kIconTurnOver, kIconLock, kIconIdle, kIconWhite, kIconGpuBudget, kIconSound, kIconTorch, kIconRing, kIconCharge,
         kIconRest, kIconLimit, kIconKeyboard, kIconAutomatic, kIconLift, kIconApple, kIconFloating, kIconClick, kIconPair, kIconAndroid, kIconVersion, kIconOff];
     NSMutableArray<NSString *> *all = names.mutableCopy;
     for (size_t i = 0; i < sizeof kSoundIcons / sizeof *kSoundIcons; ++i) [all addObject:kSoundIcons[i]];

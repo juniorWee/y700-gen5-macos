@@ -73,6 +73,8 @@ one adreno840/gpu_turn_packets "$cpp package/adreno840/tests/gpu_turn_packets.cp
 one adreno840/gpu_thermal "$cpp package/adreno840/tests/gpu_thermal.cpp"
 one adreno840/gpu_floor "$cpp package/adreno840/tests/gpu_floor.cpp"
 one adreno840/gpu_queue "$cpp package/adreno840/tests/gpu_queue.cpp"
+one adreno840/gpu_submit_budget "$cpp package/adreno840/tests/gpu_submit_budget.cpp"
+one adreno840/gpu_submit_runtime "$cpp package/adreno840/tests/gpu_submit_runtime.cpp"
 one adreno840/driver_lock "$cpp package/adreno840/tests/driver_lock.cpp"
 one adreno840/import_steps "$cpp package/adreno840/tests/import_steps.cpp"
 skip adreno840/gpu_turn_driver "built on UniXNU's own test, see its first lines"
@@ -85,6 +87,7 @@ one BaldurDesktop/panel_profile "$c -fobjc-arc -I$desk/menu $desk/tests/panel_pr
 one BaldurDesktop/torch_switch "$c -I$desk/menu $desk/tests/torch_switch.c"
 one BaldurDesktop/ring_menu "$c -fobjc-arc -I$desk/menu $desk/tests/ring_menu.m -framework Foundation"
 one BaldurDesktop/menu_icons "$c -fobjc-arc -I$desk/menu $desk/tests/menu_icons.m -framework AppKit"
+one BaldurDesktop/menu_gpu_budget "$c -fobjc-arc -fblocks -I$desk -I$desk/menu -I$panel $desk/tests/menu_gpu_budget.m -framework AppKit -framework ColorSync -framework IOKit -framework CoreGraphics -framework Foundation"
 runner BaldurTorch
 runner BaldurRing
 one BaldurWorkbench/work_math "$c package/BaldurWorkbench/tests/work_math.c"
