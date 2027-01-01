@@ -25,3 +25,12 @@ Every driver folder under `src/UniXNU-baldur/package/` has an `UPSTREAM` file th
 | [MiaM1ku/Y700-5th-Gen-macOS](https://github.com/MiaM1ku/Y700-5th-Gen-macOS) (the same tablet), [UniXNU-Pagani-Drivers](https://github.com/UniXNU/UniXNU-Pagani-Drivers), UniXNU-piano | Sensors: the DSP's file service and sensor protocol; the idea of waking the GPU with a touch; register layout of the display processor's colour matrix | BSD-2-Clause |
 
 Facts only, no code: [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS) (display attributes for the panel's colours), [buhuisi/UniXNU-baldur](https://github.com/buhuisi/UniXNU-baldur) and minghangfeng-maker/y700g5-macos (how to tell macOS that the display has no notch), [joonhoekim/tb323fu-linux](https://github.com/joonhoekim/tb323fu-linux), [chenyuhao0628/legion-y700-gen4-macos](https://github.com/chenyuhao0628/legion-y700-gen4-macos), the Linux kernel (also for vibration, microSD and microphones).
+
+## Optional Adreno 840 Metal experiment
+
+[experiments/metal-a840](experiments/metal-a840/README.md) carries MIT patches
+for the pinned NativeMetal and Iceland sources, and yzddmr6's MIT Mesa IR3 patch
+from [TurnipMetal in onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos/commit/52275b231fe6321b0566c56cbfff55e5313ed143).
+The patch retains its author, co-author and licence file. The experiment's
+[licence](experiments/metal-a840/LICENSE) covers the patches. The probes are
+local BSD-2-Clause-Patent code.

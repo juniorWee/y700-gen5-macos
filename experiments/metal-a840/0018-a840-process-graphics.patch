@@ -1,0 +1,433 @@
+--- a/cpp/air-to-nir/include/air_to_nir/air_module.hpp
++++ b/cpp/air-to-nir/include/air_to_nir/air_module.hpp
+@@ -216,6 +216,7 @@
+     SampleId,
+     SampleMask,
+     PointCoord,
++    BarycentricCoord,
+     ThreadPosInGrid,
+     ThreadPosInThreadgroup,
+     ThreadgroupPosInGrid,
+--- a/cpp/air-to-nir/src/air_metadata.cpp
++++ b/cpp/air-to-nir/src/air_metadata.cpp
+@@ -248,6 +248,8 @@
+             arg.kind = AirArgKind::LayerId;
+         } else if (key == "air.viewport_array_index") {
+             arg.kind = AirArgKind::ViewportIndex;
++        } else if (key == "air.barycentric_coord") {
++            arg.kind = AirArgKind::BarycentricCoord;
+         } else if (key == "air.primitive_id") {
+             arg.kind = AirArgKind::PrimitiveId;
+         } else if (key == "air.render_target") {
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir.hpp
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir.hpp
+@@ -50,6 +50,8 @@
+     bool fs_desc_set_1 = false;
+     bool single_sample = false;
+     bool tier2_argbuf = false;
++    bool vertex_numbers = false;
++    bool trial_global_atomics = false;
+     bool capture_nir = false;
+     bool capture_disasm = false;
+     bool safe_constlen = false; // ir3_shader_key.safe_constlen (NM_AIR_FLAG_SAFE_CONSTLEN)
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+@@ -62,6 +62,8 @@
+     NM_AIR_FLAG_RASTER_SAMPLES_4 = 1u << 7, /* Render pipeline rasterSampleCount == 4 (air.get_num_samples) */
+     NM_AIR_FLAG_SINGLE_SAMPLE    = 1u << 8, /* Lower texture2d_ms/MS fb-fetch/sample queries to 1x 2D */
+     NM_AIR_FLAG_TIER2_ARGBUF     = 1u << 9, /* Lower air.indirect_buffer pointers as Tier-2 64-bit GlobalAddr / desc_set 2&3 */
++    NM_AIR_FLAG_VERTEX_NUMBERS   = 1u << 11, /* Paired FS input lowering / optional VS outputs for barycentrics. */
++    NM_AIR_FLAG_TRIAL_GLOBAL_ATOMICS = 1u << 12, /* Restrict global atomic pointer candidates. */
+     NM_AIR_FLAG_SAFE_CONSTLEN    = 1u << 10, /* ir3 key.safe_constlen: cap the stage's const file at max_const_safe (Mesa ir3_trim_constlen) */
+ };
+ 
+--- a/cpp/air-to-nir/src/air_cache.cpp
++++ b/cpp/air-to-nir/src/air_cache.cpp
+@@ -41,7 +41,7 @@
+ constexpr uint32_t kSemanticCompileFlagsMask =
+     NM_AIR_FLAG_ALLOW_FP16 | NM_AIR_FLAG_BINDLESS | NM_AIR_FLAG_FS_DESC_SET_1 |
+     NM_AIR_FLAG_RASTER_SAMPLES_2 | NM_AIR_FLAG_RASTER_SAMPLES_4 |
+-    NM_AIR_FLAG_SINGLE_SAMPLE | NM_AIR_FLAG_TIER2_ARGBUF | NM_AIR_FLAG_SAFE_CONSTLEN;
++    NM_AIR_FLAG_SINGLE_SAMPLE | NM_AIR_FLAG_TIER2_ARGBUF | NM_AIR_FLAG_SAFE_CONSTLEN | NM_AIR_FLAG_VERTEX_NUMBERS | NM_AIR_FLAG_TRIAL_GLOBAL_ATOMICS;
+ 
+ std::atomic<uint64_t> g_tmp_seq{1};
+ 
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -93,7 +93,7 @@
+ constexpr uint32_t kHarvestSemanticFlagsMask =
+     NM_AIR_FLAG_ALLOW_FP16 | NM_AIR_FLAG_BINDLESS | NM_AIR_FLAG_FS_DESC_SET_1 |
+     NM_AIR_FLAG_RASTER_SAMPLES_2 | NM_AIR_FLAG_RASTER_SAMPLES_4 |
+-    NM_AIR_FLAG_SINGLE_SAMPLE | NM_AIR_FLAG_TIER2_ARGBUF | NM_AIR_FLAG_SAFE_CONSTLEN;
++    NM_AIR_FLAG_SINGLE_SAMPLE | NM_AIR_FLAG_TIER2_ARGBUF | NM_AIR_FLAG_SAFE_CONSTLEN | NM_AIR_FLAG_VERTEX_NUMBERS | NM_AIR_FLAG_TRIAL_GLOBAL_ATOMICS;
+ 
+ std::mutex g_fc_harvest_mu;
+ std::unordered_set<std::string> g_fc_harvest_seen;
+@@ -1808,6 +1808,8 @@
+     lopts.tier2_argbuf = (req->flags & NM_AIR_FLAG_TIER2_ARGBUF) != 0;
+     lopts.capture_disasm = (req->flags & NM_AIR_FLAG_CAPTURE_DISASM) != 0;
+     lopts.capture_nir = (req->flags & NM_AIR_FLAG_CAPTURE_NIR) != 0;
++    lopts.trial_global_atomics = (req->flags & NM_AIR_FLAG_TRIAL_GLOBAL_ATOMICS) != 0;
++    lopts.vertex_numbers = (req->flags & NM_AIR_FLAG_VERTEX_NUMBERS) != 0;
+     lopts.safe_constlen = (req->flags & NM_AIR_FLAG_SAFE_CONSTLEN) != 0;
+     lopts.raster_sample_count = lopts.single_sample
+         ? 1u
+--- a/cpp/air-to-nir/src/air_to_nir.cpp
++++ b/cpp/air-to-nir/src/air_to_nir.cpp
+@@ -1749,6 +1749,54 @@
+                 av.ssa = cast_sysval_to_type(
+                     opts_.single_sample ? nir_imm_int(&b_, 1) : nir_load_sample_mask_in(&b_), tid);
+                 break;
++            case AirArgKind::BarycentricCoord: {
++                if (!opts_.vertex_numbers || entry_.stage != AirStage::Fragment || arg.sample_interp || arg.centroid_interp)
++                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, "expected center fragment barycentrics");
++                // TurnipMetal 52275b23: Adreno can start a triangle at any cyclic
++                // corner. Compare a flat vertex ID with the ID at each corner.
++                uint32_t flatBase, cornersBase;
++                if (!alloc_frag_input_base(flatBase) || !alloc_frag_input_base(cornersBase)) return false;
++                _nir_load_input_indices flat{};
++                flat.base = flatBase;
++                flat.range = 1;
++                flat.dest_type = nir_type_float32;
++                flat.io_semantics.location = VARYING_SLOT_VAR0 + 30;
++                flat.io_semantics.num_slots = 1;
++                meta_.input_name_by_slot[flat.io_semantics.location] = "user(__nm_first_corner)";
++                meta_.input_interp_by_slot[flat.io_semantics.location] = 1;
++                nir_def *first = _nir_build_load_input(&b_, 2, 32, nir_imm_int(&b_, 0), flat);
++                _nir_load_input_vertex_indices corners{};
++                corners.base = cornersBase;
++                corners.dest_type = nir_type_float32;
++                corners.io_semantics.location = VARYING_SLOT_VAR0 + 31;
++                corners.io_semantics.num_slots = 1;
++                meta_.input_name_by_slot[corners.io_semantics.location] = "user(__nm_corner_id)";
++                nir_def *distance[3];
++                for (unsigned corner = 0; corner < 3; ++corner) {
++                    nir_def *id = _nir_build_load_input_vertex(&b_, 2, 32, nir_imm_int(&b_, corner),
++                                                               nir_imm_int(&b_, 0), corners);
++                    nir_def *delta = nir_fabs(&b_, nir_fsub(&b_, first, id));
++                    distance[corner] = nir_fadd(&b_, nir_channel(&b_, delta, 0), nir_channel(&b_, delta, 1));
++                }
++                const bool linear = arg.interp == AirInterpMode::NoPerspective;
++                _nir_load_barycentric_pixel_indices bary{};
++                bary.interp_mode = linear ? INTERP_MODE_NOPERSPECTIVE : INTERP_MODE_SMOOTH;
++                nir_def *ij = _nir_build_load_barycentric_pixel(&b_, 32, bary);
++                nir_def *y = nir_channel(&b_, ij, 0);
++                nir_def *z = nir_channel(&b_, ij, 1);
++                nir_def *x = nir_fsub(&b_, nir_fsub_imm(&b_, 1.0f, y), z);
++                nir_def *firstIsZero = nir_flt(&b_, distance[0], nir_fmin(&b_, distance[1], distance[2]));
++                nir_def *firstIsOne = nir_flt(&b_, distance[1], distance[2]);
++                nir_def *ordered = nir_bcsel(&b_, firstIsZero, nir_vec2(&b_, x, y),
++                    nir_bcsel(&b_, firstIsOne, nir_vec2(&b_, y, z), nir_vec2(&b_, z, x)));
++                // Match the reference Metal readback for nonuniform clip W.
++                if (!linear) ordered = nir_fmul(&b_, ordered, nir_channel(&b_, nir_load_frag_coord(&b_), 3));
++                nir_def *a = nir_channel(&b_, ordered, 0);
++                nir_def *b = nir_channel(&b_, ordered, 1);
++                nir_def *c = nir_fsub(&b_, nir_fsub_imm(&b_, 1.0f, a), b);
++                av.ssa = cast_sysval_to_type(nir_vec3(&b_, a, b, c), tid);
++                break;
++            }
+             case AirArgKind::PointCoord: {
+                 uint32_t pbase = 0;
+                 if (!alloc_frag_input_base(pbase)) return false;
+@@ -2089,6 +2137,15 @@
+             }
+         }
+ 
++        for (const auto &input : entry_.inputs) {
++            if (input.kind == AirArgKind::BarycentricCoord && !input.unused) {
++                if (explicit_frag_vars.count(30) || explicit_frag_vars.count(31))
++                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, "barycentric fragment input overlap");
++                explicit_frag_vars.insert(30);
++                explicit_frag_vars.insert(31);
++                break;
++            }
++        }
+         for (const auto &raw_arg : entry_.inputs) {
+             if (raw_arg.arg_index >= fn.arg_value_ids.size()) continue;
+             AirArgMeta arg = raw_arg;
+@@ -3959,6 +4016,25 @@
+         return nir_atomic_op_iadd;
+     }
+ 
++    // AIR global atomics operate in address space 1. A conservative local
++    // pointer pre-pass may include other members of a shader's resource struct
++    // among the bases. Keep the runtime selector and the original base IDs.
++    static bool has_device_base(const PointerRef &p) {
++        if (p.kind == PtrKind::Selected)
++            return p.sel_true && p.sel_false && (has_device_base(*p.sel_true) || has_device_base(*p.sel_false));
++        return p.kind == PtrKind::DeviceBuffer || p.kind == PtrKind::GlobalAddr;
++    }
++    static PointerRef atomic_device_alternatives(const PointerRef &p) {
++        PointerRef result = p;
++        if (p.kind == PtrKind::Selected && p.sel_true && p.sel_false) {
++            result.sel_true = std::make_shared<PointerRef>(atomic_device_alternatives(*p.sel_true));
++            result.sel_false = std::make_shared<PointerRef>(atomic_device_alternatives(*p.sel_false));
++        } else if (p.kind == PtrKind::ConstantBuffer || p.kind == PtrKind::LocalAlloca) {
++            result.kind = PtrKind::PredicatedOff;
++        }
++        return result;
++    }
++
+     bool lower_atomic_rmw(const PointerRef &ptr,
+                           nir_atomic_op aop,
+                           nir_def *val,
+@@ -4017,7 +4093,7 @@
+             return true;
+         }
+         if (ptr.kind != PtrKind::DeviceBuffer) {
+-            return fail(NM_AIR_ERR_UNSUPPORTED_OPCODE, "atomic RMW on non-device/non-threadgroup pointer");
++            return fail(NM_AIR_ERR_UNSUPPORTED_OPCODE, std::string("atomic RMW on ") + ptr_kind_name(ptr.kind) + " slot=" + std::to_string(ptr.metal_index) + " access=" + std::to_string(ptr.access));
+         }
+         nir_def *buf = opts_.bindless ? make_bindless_handle(stage_desc_set(), ptr.desc_slot)
+                                       : nir_imm_int(&b_, static_cast<int>(ptr.metal_index));
+@@ -5370,7 +5446,11 @@
+             if (args.empty() || !args[0].is_ptr) {
+                 return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, name + " missing pointer");
+             }
+-            const PointerRef &ptr = args[0].ptr;
++            PointerRef ptr = args[0].ptr;
++            if (opts_.trial_global_atomics && !is_local && ptr.kind == PtrKind::Selected &&
++                !contains(name, ".load.") && !contains(name, ".store.") && has_device_base(ptr)) {
++                ptr = atomic_device_alternatives(ptr);
++            }
+             if (contains(name, ".load.")) {
+                 return lower_load(ptr, inst.type_id, 4, out);
+             }
+@@ -6425,6 +6505,28 @@
+             if (!emit_one(outputs_list[0], ret_val)) return false;
+         }
+ 
++        if (entry_.stage == AirStage::Vertex && opts_.vertex_numbers) {
++            // Two 16-bit halves are exactly representable in a float32.
++            nir_def *id = nir_load_vertex_id(&b_);
++            nir_def *halves = nir_vec2(&b_, nir_iand_imm(&b_, id, 65535), nir_ushr_imm(&b_, id, 16));
++            nir_def *number = nir_u2f32(&b_, halves);
++            for (unsigned i = 0; i < 2; ++i) {
++                _nir_store_output_indices out{};
++                out.base = next_vout++;
++                out.range = 1;
++                out.write_mask = 3;
++                out.src_type = nir_type_float32;
++                out.io_semantics.location = VARYING_SLOT_VAR0 + 30 + i;
++                out.io_semantics.num_slots = 1;
++                unsigned slot = out.io_semantics.location;
++                if (meta_.output_compmask_by_slot.count(slot))
++                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, "barycentric vertex output overlap");
++                meta_.output_compmask_by_slot[slot] = 3;
++                meta_.output_name_by_slot[slot] = i ? "user(__nm_corner_id)" : "user(__nm_first_corner)";
++                _nir_build_store_output(&b_, number, nir_imm_int(&b_, 0), out);
++            }
++            b_.shader->num_outputs = std::max(b_.shader->num_outputs, next_vout);
++        }
+         if (entry_.stage == AirStage::Vertex && !psize_vals.empty()) {
+             // Coalesce multiple [[point_size]] struct fields (e.g., QuartzCore point_size_per +
+             // point_size_lin) into a single VARYING_SLOT_PSIZ output!
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -2287,6 +2287,17 @@
+         sIsWs = (prog != nullptr && strcmp(prog, "WindowServer") == 0);
+     });
+     return sIsWs;
++}
++// Only the named A840 test process can opt into both sides of the pipeline.
++static bool nm_v2_a840_process(uint32_t chip) {
++    static const bool selected = [] {
++        const char *name = getprogname();
++        const char *expected = getenv("NM_A840_TRIAL_PROCESS");
++        const char *mode = getenv("NATIVE_METAL_MSL_COMPILER");
++        return name && expected && name[0] && strcmp(name, expected) == 0 &&
++               mode && strcmp(mode, "xpc") == 0 && !nm_v2_is_window_server_proc();
++    }();
++    return selected && chip == 0x44050a31u;
+ }
+ static inline uint64_t nm_v2_owned_pool_max_bytes(void) {
+     return 64ULL * 1024ULL * 1024ULL;
+@@ -17377,7 +17388,7 @@
+                 (fn->_specializedName && fn->_specializedName.length > 0) ? fn->_specializedName : fn->_name;
+             req.function_name = bundle.internNS(entrySym);
+         }
+-        req.flags = NM_AIR_FLAG_ALLOW_FP16 | NM_AIR_FLAG_BINDLESS | (extraAirFlags & NM_AIR_FLAG_SAFE_CONSTLEN);
++        req.flags = NM_AIR_FLAG_ALLOW_FP16 | NM_AIR_FLAG_BINDLESS | (extraAirFlags & (NM_AIR_FLAG_SAFE_CONSTLEN | NM_AIR_FLAG_VERTEX_NUMBERS));
+         const BOOL singleSampleMode = nm_v2_single_sample_enabled(st ? st->_devInfo.chip_id : 0u);
+         if (singleSampleMode) {
+             req.flags |= NM_AIR_FLAG_SINGLE_SAMPLE;
+@@ -17390,10 +17401,14 @@
+         if (sTier2ArgbufEnv || (airDev && [airDev argumentBuffersSupport] == MTLArgumentBuffersTier2)) {
+             req.flags |= NM_AIR_FLAG_TIER2_ARGBUF;
+         }
++        if (fn->_functionType == MTLFunctionTypeKernel && st && nm_v2_a840_process(st->_devInfo.chip_id))
++            req.flags |= NM_AIR_FLAG_TRIAL_GLOBAL_ATOMICS;
+         if (fn->_functionType == MTLFunctionTypeFragment || forceFsDescSet1) {
+             // Phase 3 Layer 8A: Isolate Fragment bindless descriptors in desc_set=1 (SP_GFX_BINDLESS_BASE[1])
+             // so VS [[buffer(0)]]/[[texture(0)]] and FS [[buffer(0)]]/[[texture(0)]] NEVER collide!
+             req.flags |= NM_AIR_FLAG_FS_DESC_SET_1;
++            if (st && nm_v2_a840_process(st->_devInfo.chip_id))
++                req.flags |= NM_AIR_FLAG_VERTEX_NUMBERS;
+             if (!singleSampleMode) {
+                 if (rasterSampleCount == 2u) {
+                     req.flags |= NM_AIR_FLAG_RASTER_SAMPLES_2;
+@@ -23802,6 +23817,33 @@
+         return nil;
+     }
+ 
++    // The hardware planner requires a tile layout even when the shader only
++    // writes storage resources. Supply a private, discarded color attachment.
++    if (_deviceState && nm_v2_a840_process(_deviceState->_devInfo.chip_id) &&
++        desc.renderTargetWidth && desc.renderTargetHeight && !desc.depthAttachment.texture &&
++        !desc.stencilAttachment.texture && desc.defaultRasterSampleCount == 1) {
++        bool empty = true;
++        for (unsigned i = 0; i < 8 && empty; ++i) empty = !desc.colorAttachments[i].texture;
++        if (empty) {
++            NSUInteger w = desc.renderTargetWidth, h = desc.renderTargetHeight;
++            NSUInteger layers = MAX(desc.renderTargetArrayLength, 1ul);
++            if (w <= 16384 && h <= 16384 && layers <= 2048 && w*h*layers <= (64ul<<20)) {
++                MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
++                                            width:w height:h mipmapped:NO];
++                if (layers > 1) { td.textureType = MTLTextureType2DArray; td.arrayLength = layers; }
++                td.usage = MTLTextureUsageRenderTarget;
++                td.storageMode = MTLStorageModePrivate;
++                id<MTLTexture> scratch = [_device newTextureWithDescriptor:td];
++                if (scratch) {
++                    desc = [desc copy];
++                    desc.colorAttachments[0].texture = scratch;
++                    desc.colorAttachments[0].loadAction = MTLLoadActionDontCare;
++                    desc.colorAttachments[0].storeAction = MTLStoreActionDontCare;
++                }
++            }
++        }
++    }
++
+     NmV2RenderPassDesc rp{};
+     // Phase 3 Layer 2: default to GMEM Binning & Resolve (breaking m2v's 0% GMEM wall).
+     // Rust metal-plan safely auto-downgrades individual passes to SYSMEM ONLY when genuinely
+@@ -28371,10 +28413,17 @@
+         NMV2DeviceState *devSt = _cmdBuf->_deviceState ? _cmdBuf->_deviceState : nm_v2_state(_cmdBuf->_device);
+         NmV2ResourceInfo t2Tex{}, t2Smp{};
+         if (devSt && [devSt _getTier2HeapTokensTex:&t2Tex smp:&t2Smp]) {
+-            (void)nm_v2_batch_set_compute_bindless(_cmdBuf->_batch, 2u, t2Tex.token_id,
+-                                                   t2Tex.token_generation, t2Tex.token_kind, t2Tex.token_flags);
+-            (void)nm_v2_batch_set_compute_bindless(_cmdBuf->_batch, 3u, t2Smp.token_id,
+-                                                   t2Smp.token_generation, t2Smp.token_kind, t2Smp.token_flags);
++            int32_t rc = nm_v2_batch_set_compute_bindless(_cmdBuf->_batch, 2u, t2Tex.token_id,
++                t2Tex.token_generation, t2Tex.token_kind, t2Tex.token_flags);
++            if (rc == NM_V2_OK)
++                rc = nm_v2_batch_set_compute_bindless(_cmdBuf->_batch, 3u, t2Smp.token_id,
++                    t2Smp.token_generation, t2Smp.token_kind, t2Smp.token_flags);
++            if (rc != NM_V2_OK) {
++                NMV2_LOCK(_cmdBuf) {
++                    _cmdBuf->_error = nm_make_error(rc, @"Tier 2 compute descriptor binding failed");
++                }
++                return;
++            }
+             _tier2HeapsBound = YES;
+         }
+     }
+@@ -30458,10 +30507,17 @@
+         NMV2DeviceState *devSt = nm_v2_state(_cmdBuf->_device);
+         NmV2ResourceInfo t2Tex{}, t2Smp{};
+         if (devSt && [devSt _getTier2HeapTokensTex:&t2Tex smp:&t2Smp]) {
+-            (void)nm_v2_batch_set_graphics_bindless(_cmdBuf->_batch, 2u, t2Tex.token_id,
+-                                                    t2Tex.token_generation, t2Tex.token_kind, t2Tex.token_flags);
+-            (void)nm_v2_batch_set_graphics_bindless(_cmdBuf->_batch, 3u, t2Smp.token_id,
+-                                                    t2Smp.token_generation, t2Smp.token_kind, t2Smp.token_flags);
++            int32_t rc = nm_v2_batch_set_graphics_bindless(_cmdBuf->_batch, 2u, t2Tex.token_id,
++                t2Tex.token_generation, t2Tex.token_kind, t2Tex.token_flags);
++            if (rc == NM_V2_OK)
++                rc = nm_v2_batch_set_graphics_bindless(_cmdBuf->_batch, 3u, t2Smp.token_id,
++                    t2Smp.token_generation, t2Smp.token_kind, t2Smp.token_flags);
++            if (rc != NM_V2_OK) {
++                NMV2_LOCK(_cmdBuf) {
++                    _cmdBuf->_error = nm_make_error(rc, @"Tier 2 graphics descriptor binding failed");
++                }
++                return NO;
++            }
+             _tier2HeapsBound = YES;
+             tier2JustBound = YES;
+         }
+@@ -32368,6 +32424,10 @@
+     NMV2DeviceState *st = nm_v2_state(device);
+     return (st && nm_chip_is_gen8(st->_devInfo.chip_id) != 0) ? YES : NO;
+ }
++static bool nm_v2_a840_trial(id device) {
++    NMV2DeviceState *st = nm_v2_state(device);
++    return st && nm_v2_a840_process(st->_devInfo.chip_id);
++}
+ // f884d7e had no method of its own for some getters; the device class's superclass answered them.
+ static BOOL nm_v2_device_superclass_bool(id device, SEL sel) {
+     Class superCls = nm_v2_device_superclass();
+@@ -32628,21 +32688,12 @@
+ - (NSUInteger)sparseTexturesSupport { return 0; }
+ - (MTLReadWriteTextureTier)readWriteTextureSupport { return MTLReadWriteTextureTier2; }
+ - (MTLArgumentBuffersTier)argumentBuffersSupport {
+-    // W4 (NMNATIVE R7 / A840CAP W4): ONE consistent truth on gen8. The device answers
+-    // supportsArgumentBuffers=NO / Tier2=NO / maxArgumentBufferSamplerCount=0. Tier1
+-    // lowering exists host-side (non-tier2 argbuf field resolution in air_to_nir, real
+-    // handles from the basic encoder setters) but has never been device-verified on
+-    // A840 silicon; per the audit the YES flip waits for that device test. The SDK
+-    // enum has no TierNone case (only Tier1/Tier2; CI 48926760353), so gen8 returns
+-    // the inert Tier1 value here and the NO is carried by supportsArgumentBuffers /
+-    // supportsArgumentBuffersTier2 / maxArgumentBufferSamplerCount above; loud error
+-    // on fake/null encode writes (see NMV2ArgumentEncoder). The AIR compile-flag pick
+-    // above only tests ==Tier2, so gen8 shader compilation is unchanged.
+-    return nm_v2_device_is_gen8(self) ? MTLArgumentBuffersTier1 : MTLArgumentBuffersTier2;
++    return nm_v2_device_is_gen8(self) && !nm_v2_a840_trial(self)
++        ? MTLArgumentBuffersTier1 : MTLArgumentBuffersTier2;
+ }
+ - (BOOL)areRasterOrderGroupsSupported { return NO; }
+-- (BOOL)areBarycentricCoordsSupported { return nm_v2_device_is_gen8(self) ? NO : YES; }
+-- (BOOL)supportsShaderBarycentricCoordinates { return nm_v2_device_is_gen8(self) ? NO : YES; }
++- (BOOL)areBarycentricCoordsSupported { return !nm_v2_device_is_gen8(self) || nm_v2_a840_trial(self); }
++- (BOOL)supportsShaderBarycentricCoordinates { return !nm_v2_device_is_gen8(self) || nm_v2_a840_trial(self); }
+ - (BOOL)supportsPullModelInterpolation { return NO; }
+ - (BOOL)supportsDynamicLibraries { return NO; }
+ - (BOOL)supportsRenderDynamicLibraries { return NO; }
+@@ -32733,8 +32784,8 @@
+ - (BOOL)supportsViewportAndScissorArray { return YES; }
+ - (BOOL)supportsArrayOfTextures { return YES; }
+ - (BOOL)supportsArrayOfSamplers { return YES; }
+-- (BOOL)supportsArgumentBuffers { return nm_v2_device_is_gen8(self) ? NO : YES; }
+-- (BOOL)supportsArgumentBuffersTier2 { return nm_v2_device_is_gen8(self) ? NO : YES; }
++- (BOOL)supportsArgumentBuffers { return !nm_v2_device_is_gen8(self) || nm_v2_a840_trial(self); }
++- (BOOL)supportsArgumentBuffersTier2 { return !nm_v2_device_is_gen8(self) || nm_v2_a840_trial(self); }
+ - (BOOL)supportsNativeHardwareFP16 { return YES; }
+ - (BOOL)supportsSIMDGroup { return YES; }
+ - (BOOL)supportsSIMDShufflesAndBroadcast { return YES; }
+@@ -37750,6 +37801,20 @@
+             }
+         }
+     }
++    uint32_t vertexFlags = 0;
++    if (fsFn && fsFn->_hasAirCompiled && nm_v2_a840_trial(self)) {
++        const auto &reflection = fsFn->_airCompiled.reflection;
++        for (uint32_t i = 0; i < reflection.input_count; ++i) {
++            if (strcmp(reflection.inputs[i].name, "user(__nm_first_corner)") != 0) continue;
++            vertexFlags = NM_AIR_FLAG_VERTEX_NUMBERS;
++            NMV2Function *numbered = nm_v2_clone_function_for_compile(vsFn);
++            if (!nm_v2_compile_air_function_ex(st, numbered, nil, descriptor.vertexLinkedFunctions,
++                                              NO, NO, nullptr, error, 1u, nullptr, vsPreloaded, vertexFlags))
++                return nil;
++            vsFn = numbered;
++            break;
++        }
++    }
+     // iceland 0014: VS and FS share one const file (Mesa max_const_pipeline = 512 vec4s), but each stage is
+     // compiled alone and ir3 lets UBO push + preamble fill up to 512 vec4s in either. CoreAnimation's
+     // one fragment shader alone reaches 508..512, so nm_air_link_vs_fs() returned -13 for every WindowServer
+@@ -37765,7 +37830,7 @@
+         if ((trim & NM_AIR_TRIM_VS) != 0u && vsHasAirSource) {
+             NMV2Function *safeVs = nm_v2_clone_function_for_compile(vsFn);
+             if (!nm_v2_compile_air_function_ex(st, safeVs, nil, descriptor.vertexLinkedFunctions, NO, NO, nullptr,
+-                                               error, 1u, nullptr, vsPreloaded, NM_AIR_FLAG_SAFE_CONSTLEN)) {
++                                               error, 1u, nullptr, vsPreloaded, vertexFlags | NM_AIR_FLAG_SAFE_CONSTLEN)) {
+                 nm_v2_diag_logf("newRenderPipelineState -> nil (vs safe-constlen compile failed vs=%s err=%s)",
+                                 vsFn->_name.UTF8String ?: "",
+                                 (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
+@@ -38932,7 +38997,7 @@
+ // fallback in sampleTimestamps: is scaled into the same tick units, so this frequency
+ // is a hardware constant and never changes over a device's lifetime.
+ - (uint64_t)queryTimestampFrequency { return NM_V2_GPU_TIMESTAMP_FREQUENCY_HZ; }
+-- (NSUInteger)maxArgumentBufferSamplerCount { return nm_v2_device_is_gen8(self) ? 0u : 2048u; }
++- (NSUInteger)maxArgumentBufferSamplerCount { return nm_v2_device_is_gen8(self) && !nm_v2_a840_trial(self) ? 0u : 2048u; }
+ // No FP-capability bits are claimed for any precision.
+ - (NSUInteger)singleFPConfig { return 0; }
+ - (NSUInteger)halfFPConfig { return 0; }

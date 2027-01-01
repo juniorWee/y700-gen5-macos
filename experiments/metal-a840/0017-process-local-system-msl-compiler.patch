@@ -1,0 +1,25 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -36049,7 +36049,12 @@
+     // In-process MTLCompiler.framework request 13 (works inside Chromium gpu.sb / strict sandboxes
+     // where MTLCompilerService XPC is denied!), gated to modeled executable options and backed by
+     // a sandbox-aware persistent SHA-256 AIR MTLB cache (validated before publish, evicted on corruption).
+-    NSData *srcUtf8 = nm_v2_msl_options_supported_inprocess(options)
++    // Use the existing system compiler fallback when an application brings
++    // its own LLVM. Keep WindowServer on its existing path.
++    const char *compilerMode = getenv("NATIVE_METAL_MSL_COMPILER");
++    const bool useSystemCompiler = compilerMode && strcmp(compilerMode, "xpc") == 0 &&
++                                    !nm_v2_is_window_server_proc();
++    NSData *srcUtf8 = !useSystemCompiler && nm_v2_msl_options_supported_inprocess(options)
+         ? [source dataUsingEncoding:NSUTF8StringEncoding]
+         : nil;
+     if (srcUtf8 && srcUtf8.length > 0) {
+@@ -36223,7 +36228,7 @@
+             return nil;
+         }
+     }
+-    // Fallback to _MTLDevice XPC only if MTLCompiler.framework could not be loaded in-process.
++    // Use _MTLDevice XPC for excluded options, explicit opt-in, or an unavailable in-process compiler.
+     Class superCls = nm_v2_device_superclass();
+     if (!superCls || !class_respondsToSelector(superCls, @selector(newLibraryWithSource:options:error:))) {
+         nm_v2_oslog_err("newLibraryWithSource failed: _MTLDevice online MSL compiler unavailable");
