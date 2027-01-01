@@ -94,6 +94,7 @@ volatile uint64_t native_adreno_fence_phys = 0;
 #include "BaldurGpuPower.h"
 #include "BaldurGpuRecover.h"
 #include "GpuFloor.h"
+#include "GpuCeiling.h"
 #include "GpuThermal.h"
 
 extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdrenoRing *, const NativeAdrenoRingClock *,
@@ -1373,6 +1374,7 @@ static uint32_t gpuDcvsLevelFor(uint64_t hz, uint32_t top) {
     return l;
 }
 extern "C" void iceland_gpu_activity_notify(uint32_t busyPct) __attribute__((weak_import));
+extern "C" uint32_t y700_gpu_percent(void);
 extern "C" bool baldur_load_follows(void) __attribute__((weak_import));   // BaldurPower: false in the other half of baldur-cpu-ab's comparison
 extern "C" int32_t iceland_soc_max_temp_deci(void) __attribute__((weak_import));
 extern "C" int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
@@ -1456,6 +1458,14 @@ static void gpuDcvsThread(void *, wait_result_t) {
     __atomic_store_n(&gDcvsBootEndTicks, mach_absolute_time() + bootBwTicks, __ATOMIC_RELEASE);
     const uint32_t standbyLvl = gpuRowAtMost(342u, topMax);     // gentle wake standby
     const uint32_t uiFloorLvl = gpuRowAtMost(646u, topMax);     // LPM UI cap
+    uint32_t thermalTop = topMax;
+    const auto lowPowerMode = [&]() {
+        return (&iceland_pm_lpm != nullptr) &&
+               (__atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) != 0u);
+    };
+    const auto effectiveTop = [&](bool lpmOn) {
+        return baldur_gpu_ceiling::top(thermalTop, topMax, y700_gpu_percent(), minLevel, uiFloorLvl, lpmOn);
+    };
     // baldur: iceland-gpu-floor=<MHz>, a clock of the table (GpuFloor.h); absent: 902 MHz as before. The memory's full speed stays tied to 902.
     arg = 0;
     const bool floorGiven = PE_parse_boot_argn("iceland-gpu-floor", &arg, sizeof arg);
@@ -1464,8 +1474,8 @@ static void gpuDcvsThread(void *, wait_result_t) {
     const uint32_t fastMemoryLvl = gpuRowAtMost(902u, topMax);
     if (floorAsked.refused) IOLog("iceland-gpu: iceland-gpu-floor=%u is no clock of the table and not taken\n", arg);
     if (floorGiven) IOLog("iceland-gpu: while pictures move the clock stays at %u MHz or more\n", ihf_gpu_levels[uiDragFloorLvl].khz / 1000);
-    const uint32_t start = standbyLvl;
-    uint32_t cur = minLevel > start ? minLevel : start;
+    const uint32_t start = baldur_gpu_ceiling::within(standbyLvl, effectiveTop(lowPowerMode()), minLevel);
+    uint32_t cur = start;
     gDcvsLevel = cur;
     gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_AO_GPU_CX_BUSY_MASK), 0xff000000u);
     uint32_t sel = 0;
@@ -1494,7 +1504,6 @@ static void gpuDcvsThread(void *, wait_result_t) {
     uint64_t lastBusy = gpuDcvsBusyTicks(), lastT = mach_absolute_time(), idleSince = lastT;
     uint64_t runNs = 0, wakeUntil = 0, uiBurstUntil = 0;
     uint32_t down = 0, hold = 0;
-    uint32_t thermalTop = topMax;
     uint64_t lastThermalT = lastT, lastLogT = lastT;
     uint64_t heldNs = 0, heldMHzMs = 0, heldHighNs = 0;     // baldur: for the log, what clock the time since the last line went by at
     auto floorRow = [&](uint32_t mhz) {const uint32_t l = gpuRowAtMost(mhz, topMax); return l > minLevel ? l : minLevel;};
@@ -1584,9 +1593,10 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 }
             }
             __atomic_store_n(&gGpuSleepParked, 0u, __ATOMIC_RELEASE);
-            // Immediately restore snappy UI floor + BW9 on system wake before display lights up.
-            if (gpuDcvsVote(uiFloorLvl, 9u)) {
-                cur = uiFloorLvl;
+            // Immediately restore the UI floor + BW9 on wake, capped by the user, thermal and Low Power Mode limits.
+            const uint32_t wakeLevel = baldur_gpu_ceiling::within(uiFloorLvl, effectiveTop(lowPowerMode()), minLevel);
+            if (gpuDcvsVote(wakeLevel, 9u)) {
+                cur = wakeLevel;
                 gDcvsLevel = cur;
                 prevMinBw = 9u;
                 __atomic_store_n(&gGpuLiveMHz, ihf_gpu_levels[cur].khz / 1000u, __ATOMIC_RELEASE);
@@ -1706,10 +1716,8 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 }
             }
         }
-        const bool lpmOn = (&iceland_pm_lpm != nullptr) &&
-                           (__atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) != 0u);
-        uint32_t top = (thermalTop < topMax) ? thermalTop : topMax;
-        if (lpmOn && uiFloorLvl < top) top = uiFloorLvl;
+        const bool lpmOn = lowPowerMode();
+        const uint32_t top = effectiveTop(lpmOn);
         const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
         const bool uiActive = inputActive || uiBurstActive;
         uint32_t floor = minLevel;

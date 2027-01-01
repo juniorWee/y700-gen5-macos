@@ -15,6 +15,7 @@ namespace {
 }
 static uint32_t iceland_pm_lpm;
 static int gTemps[2];
+static int32_t temps[2] = {-1000, -1000};
 static int hottest(unsigned d) { return gTemps[d]; }
 static struct { uint64_t warm[2]; } gLoads;
 static baldur_heat::Watch gHeat;
@@ -94,6 +95,7 @@ template <class Heat> static unsigned compare(unsigned looks, unsigned minute, b
         uint32_t before[2] = {rule.now[0], rule.now[1]};
         rule.look(ms, rest);
         for (unsigned d = 0; d < 2; ++d) {
+            CHECK(temps[d] == gTemps[d]);                                      // the sysctl-visible sensor copy matches this look
             const uint32_t low = rule.top[d] / 3, warm = rule.top[d] * rule.battery / 100;
             uint32_t other = std::min(rule.ceiling[d], std::max(warm, low));                // written anew, not taken from the header
             if (iceland_pm_lpm) other = std::min(other, rule.top[d] * kSaving[d] / 100);
@@ -166,6 +168,13 @@ int main()
     using namespace baldur_heat;
     char line[480];
     int n;
+    {
+        Rule rule;
+        gTemps[0] = 612, gTemps[1] = 947;
+        rule.look(1000, false);
+        CHECK(temps[0] == 612 && temps[1] == 947);
+        gHeat = {};
+    }
     // By hand, cluster 1 (26 levels): 104.3 C, one more hot look, then cool. 1, 1, then four levels a look: 5, 9, 13, 17, 21, 25, 26.
     {
         Rule rule;

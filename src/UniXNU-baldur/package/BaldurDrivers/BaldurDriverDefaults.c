@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Stand-ins for board drivers whose archive board.toml does not list. A real definition wins over these (weak, hidden).
+#include <stdint.h>
 #include "BaldurDrivers.h"
 extern void IOLog(const char *format, ...) __attribute__((format(printf, 1, 2)));
 #define STAND_IN(name) \
@@ -43,3 +44,4 @@ __attribute__((weak, visibility("hidden"))) unsigned baldur_sensors_pace(unsigne
 __attribute__((weak, visibility("hidden"))) bool baldur_wifi_ethernet_start(void) { return false; }
 __attribute__((weak, visibility("hidden"))) int baldur_platform_battery_temp_deci(void) { return -1000; }   // "not known"
 __attribute__((weak, visibility("hidden"))) int baldur_platform_battery_charge(void) { return -1; }         // the same
+__attribute__((weak, visibility("hidden"))) uint32_t y700_gpu_percent(void) { return 100; }               // no user cap when BaldurPower is absent
