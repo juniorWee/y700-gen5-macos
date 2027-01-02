@@ -501,15 +501,23 @@ def main():
         ('        vm->noteHang(vm!=vm_);out->guilty=vm;\n',
          '        vm->noteHang(vm!=vm_);out->guilty=vm;\n        baldurNoteLostFence(hung);\n'),
         # baldur: the board is told that the GPU is needed before a single word of the ring is written: that is
-        # what takes the GX vote back (IFPC) and what brings the GPU out of a slumber, with the caller's lock
-        # keeping every other ring user out. Null without baldur-gpupower.
+        # what takes the GX vote back (IFPC), what brings the GPU out of a slumber and what ends its rest on a dark
+        # panel, with the caller's lock keeping every other ring user out; and again when the job is in the ring or
+        # refused. Null without baldur-gpupower.
         ('    if(!attached_ || poisoned_)return kIOReturnNotReady;\n'
          '    /* msm_ioctl_gem_submit refuses a VM a hang made unusable. */\n',
          '    if(!attached_ || poisoned_)return kIOReturnNotReady;\n'
-         '    if(native_adreno_board_wake)native_adreno_board_wake();\n'
+         '    const BaldurBoardJob board;\n'
          '    /* msm_ioctl_gem_submit refuses a VM a hang made unusable. */\n'),
         ('static uint32_t baldur_lost_fences[256];\n',
-         'extern "C" {void (*native_adreno_board_wake)(void);}\n'
+         'extern "C" {void (*native_adreno_board_job)(bool comes);}\n'
+         'struct BaldurBoardJob {\n'
+         '    void (*const tell)(bool);\n'
+         '    BaldurBoardJob():tell(native_adreno_board_job) {if(tell)tell(true);}\n'
+         '    ~BaldurBoardJob() {if(tell)tell(false);}\n'
+         '    BaldurBoardJob(const BaldurBoardJob &)=delete;\n'
+         '    BaldurBoardJob &operator=(const BaldurBoardJob &)=delete;\n'
+         '};\n'
          'static uint32_t baldur_lost_fences[256];\n'),
         # baldur-gpuhang-mode=2 (BaldurGpuHang.h): a job may work for 30 s (baldur-gpuhang-long=<s>) as long as the status register says that it works.
         ('static bool baldurFenceLost(uint32_t fence)\n',

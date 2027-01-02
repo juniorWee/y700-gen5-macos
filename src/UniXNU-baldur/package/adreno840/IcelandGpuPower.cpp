@@ -20,6 +20,8 @@
 //                             long GX is really off: one line a minute); 2 IFPC while the panel is dark; 3 IFPC
 //                             while it is lit too, held under load, when a wake was too slow, or while a finger is
 //                             on the glass; 4 and the GMU stopped on a dark panel (CX, the SMMU and the zap kept).
+//                             From 2 on a job that comes on a dark panel gets a clock and memory (DarkRest.h), and the
+//                             whole block can go off in a sleep of the tablet (GpuKept.h, baldur-sleep-lists=4).
 //   baldur-gpupower-wake=<us> A measured wake above this keeps the vote while the panel is lit (default 1500).
 //   baldur-gpupower-busy=<%>  At or above this busy share the vote is held (default 25).
 //   baldur-gpupower-quiet=<ms> Quiet time before the vote is given back (default 200).
@@ -43,6 +45,8 @@
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
 #include <stdarg.h>
+#include "../BaldurQcom/PlainIo.h"
+#include "DarkRest.h"
 
 extern "C" {
 void baldur_gpu_result(bool metal, bool working);
@@ -92,6 +96,7 @@ volatile uint64_t native_adreno_fence_phys = 0;
 #include "NativeAdrenoUserClient.h"
 #include "NativeAdrenoMemory.h"
 #include "BaldurGpuPower.h"
+#include "GpuKept.h"
 #include "BaldurGpuRecover.h"
 #include "GpuFloor.h"
 #include "GpuThermal.h"
@@ -100,8 +105,8 @@ extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *
     const NativeAdrenoTimer *, const NativeAdrenoAbiDeviceInfo *, uint32_t, uint32_t);
 extern "C" IOService *native_adreno_published_service();
 extern "C" void native_adreno_set_restart(NativeAdrenoRestart restart, void *cookie);
-// baldur: NativeAdrenoSubmit calls this before it writes a single word of the ring (the build script's patch).
-extern "C" {extern void (*native_adreno_board_wake)(void);}
+// baldur: NativeAdrenoSubmit calls this before it writes a single word of the ring, and when it is through with it (the build script's patch).
+extern "C" {extern void (*native_adreno_board_job)(bool comes);}
 extern "C" void baldur_gpu_free_start(void);                  // GpuFree.cpp
 extern "C" void baldur_gpu_use_start(IOService *accelerator);  // GpuUse.cpp
 extern "C" void baldur_gpu_calls_start(void);                 // GpuCalls.cpp
@@ -160,9 +165,9 @@ unsigned mapWindows(Window *windows, unsigned count) {
 int mmio(Window *windows, unsigned count, unsigned base, unsigned window, uint32_t offset, uint32_t *out, const uint32_t *in) {
     if (window >= count || !windows[window].va || offset + 4 > windows[window].length || (offset & 3)) return -1;
     iceland_gpu_stage = (base + window + 1) << 24 | offset | (in ? 1u << 23 : 0);
-    volatile uint32_t *reg = reinterpret_cast<volatile uint32_t *>(windows[window].va + offset);
-    if (in) { *reg = *in; __asm__ volatile("dsb sy" ::: "memory"); }
-    else *out = *reg;
+    const uintptr_t reg = windows[window].va + offset;
+    if (in) baldur_io::store32(reg, *in);
+    else *out = baldur_io::load32(reg);
     return 0;
 }
 int rd(void *, unsigned window, uint32_t offset, uint32_t *out) { return mmio(gWindows, IG_WINDOWS, 0, window, offset, out, nullptr); }
@@ -1233,6 +1238,7 @@ static void corePostAgain() {
     if (powerWantedLevel() >= BGP_IFPC_DARK && gM6.ifpc_armed) powerFillPwrup();
 }
 
+static volatile uint32_t gSupplyLost;                    // the block's CX side was new after a sleep: the secure world is asked once more
 // --- the slumber's five jobs ---------------------------------------------------------------------------------
 static int powerHfiPrepareSlumber(void *) {
     const uint32_t words[3] = {0, 0, 0};
@@ -1247,6 +1253,11 @@ static int powerGmuStart(void *) {
     igm_io io = {nullptr, grd, gwr, barrier, delayUs};
     static igm_result result;
     if (!gGmuMemoryReady) return 1;
+    // The supply was off (GpuKept.h): what the secure world had set there is gone too, as before the first start.
+    if (__atomic_exchange_n(&gSupplyLost, 0u, __ATOMIC_ACQ_REL)) {
+        (void)scmCall(kScmGpuInitRegs, 1, kGpuInitRegsArg);
+        openCpAperture();
+    }
     // The cold start refuses a GMU that still says its HFI is up; after a CM3 reset that bit means nothing, and
     // the real guard is CM3_SYSRESET, which the way down set.
     gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_HFI_CTRL_STATUS), 0);
@@ -1407,12 +1418,14 @@ static void powerTickOnce(uint64_t t, uint64_t ns, uint64_t busyNs, uint32_t lev
     gPowerLastSubmitted = submitted;
     if (gPower.phase != BGP_PHASE_DOWN)
         (void)grd(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_PWR_CLK_STATUS), &sample.pwr_clk);
+    // The lock first: a restart holds it from before it locks the others out until its end, and waits for gPowerInHfi in between.
+    powerLock();
     __atomic_store_n(&gPowerInHfi, 1u, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&gPowerQuiesced, __ATOMIC_SEQ_CST)) {
         __atomic_store_n(&gPowerInHfi, 0u, __ATOMIC_RELEASE);
+        powerUnlock();
         return;
     }
-    powerLock();
     (void)bgp_tick(&gPowerIo, &gPower, &gPowerOps, &sample);
     __atomic_store_n(&gPowerHeld, gPower.held ? 1u : 0u, __ATOMIC_RELEASE);
     if (gPower.phase == BGP_PHASE_LOST) powerFail("the idle policy");
@@ -1438,6 +1451,28 @@ static void powerTickOnce(uint64_t t, uint64_t ns, uint64_t busyNs, uint32_t lev
               (unsigned long long)(st.level_ns[16] / 1000000ull), (unsigned long long)(st.level_ns[18] / 1000000ull));
     }
 }
+
+// baldur: the chip on a dark panel, with baldur-gpupower=2 or more (DarkRest.h). Without, it is parked there whatever it has to do.
+struct DarkPort {
+    IOLock *way;                            // nullptr: not wanted
+    uint32_t least, work;                   // the clock's rows
+    void lock() { IOLockLock(way); }
+    void unlock() { IOLockUnlock(way); }
+    bool busy() { return ringPending(gRing.lastSubmitted()); }
+    bool away() { return set(least, 0u) || set(least, 1u); }
+    bool back() { return set(work, IHF_BWS); }                  // as much memory as that clock may ask for
+    void tell() { thread_wakeup(event_t(&gDcvsWait)); }
+    static bool set(uint32_t level, uint32_t bw) {
+        if (!gpuDcvsVoteRaw(level, bw)) return false;
+        gDcvsLevel = level;
+        __atomic_store_n(&gGpuLiveMHz, ihf_gpu_levels[level].khz / 1000u, __ATOMIC_RELEASE);
+        native_gpu_dcvs[1] = level;
+        __atomic_store_n(&gGpuLivePerfLvl, level, __ATOMIC_RELEASE);
+        return true;
+    }
+};
+static DarkPort gDarkPort;
+static baldur_dark_rest::Rest gDarkRest;
 
 static void gpuDcvsThread(void *, wait_result_t) {
     uint32_t topMax = gTableTop, arg = 0, minLevel = 1;
@@ -1528,13 +1563,22 @@ static void gpuDcvsThread(void *, wait_result_t) {
     uint64_t lastSubmitT = 0;
     bool isIdleFloor = false;
     bool bootBwDone = false;
+    const bool rests = gDarkPort.way != nullptr;             // baldur: on a dark panel only while there is nothing to do
+    uint64_t darkWorkT = 0, darkQuietTicks = 0;
+    nanoseconds_to_absolutetime(250ull * NSEC_PER_MSEC, &darkQuietTicks);
+    gDarkPort.least = minLevel;
+    gDarkPort.work = standbyLvl > minLevel ? standbyLvl : minLevel;
+    unsigned parks = 0;
     __atomic_store_n(&gGpuDcvsReady, 1u, __ATOMIC_RELEASE);
     for (;;) {
-        if (__atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE) != 0u) {
+        // baldur: with baldur-gpupower=2 or more a job ends the park and then runs by the rules of the loop below, those for the heat included, until
+        // there has been nothing to do for a while.
+        if (__atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE) != 0u &&
+            (!rests || (mach_absolute_time() - darkWorkT >= darkQuietTicks && gDarkRest.rest(gDarkPort)))) {
             // Safe system sleep park: drop GPU to L1 (160 MHz) and release GPU SH0/MC0/ACV DDR bandwidth
             // vote (bw=0, fallback bw=1) while backlight is dark so LPDDR5X/NoC can enter low power.
-            uint32_t sleepBw = 0u;
-            bool ok = gpuDcvsVoteRaw(minLevel, 0u);
+            uint32_t sleepBw = rests ? __atomic_load_n(&gGpuLiveBwLvl, __ATOMIC_ACQUIRE) : 0u;
+            bool ok = rests || gpuDcvsVoteRaw(minLevel, 0u);
             if (!ok) {
                 sleepBw = 1u;
                 ok = gpuDcvsVoteRaw(minLevel, 1u);
@@ -1548,17 +1592,20 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
             }
             __atomic_store_n(&gGpuLiveBusyPct, 0u, __ATOMIC_RELEASE);
-            IOLog("[iceland-gpu] sleep park L%u(%uMHz) bw=%u (ok=%u)\n",
-                  cur, ihf_gpu_levels[cur].khz / 1000u, sleepBw, ok ? 1u : 0u);
-            __atomic_store_n(&gGpuSleepParked, 1u, __ATOMIC_RELEASE);
+            if (!rests || parks++ < 20)
+                IOLog("[iceland-gpu] sleep park L%u(%uMHz) bw=%u (ok=%u)\n",
+                      cur, ihf_gpu_levels[cur].khz / 1000u, sleepBw, ok ? 1u : 0u);
             uint64_t parkBusy = gpuDcvsBusyTicks(), parkT = mach_absolute_time();
-            while (__atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE) != 0u) {
+            while (__atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE) != 0u && (!rests || gDarkRest.rests())) {
+                __atomic_store_n(&gGpuSleepParked, 1u, __ATOMIC_RELEASE);     // each time: a sleep of the tablet asks anew
                 uint64_t sleepDl = 0;
                 clock_interval_to_deadline(200, NSEC_PER_MSEC, &sleepDl);
                 __atomic_store_n(&gDcvsIdleSleep, 1u, __ATOMIC_RELEASE);
                 (void)assert_wait_deadline(event_t(&gDcvsWait), THREAD_UNINT, sleepDl);
+                if (rests && !gDarkRest.rests()) (void)clear_wait(current_thread(), THREAD_AWAKENED);     // a job came between the look and the wait
                 thread_block(THREAD_CONTINUE_NULL);
                 __atomic_store_n(&gDcvsIdleSleep, 0u, __ATOMIC_RELEASE);
+                if (rests && gDarkPort.busy()) (void)gDarkRest.wake(gDarkPort);                          // its hand-in could not
                 // baldur: the panel is dark, which is the whole point of levels 2 and 4; the policy keeps ticking
                 // here, where the old code only slept.
                 if (__atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE)) {
@@ -1577,8 +1624,15 @@ static void gpuDcvsThread(void *, wait_result_t) {
                 }
             }
             __atomic_store_n(&gGpuSleepParked, 0u, __ATOMIC_RELEASE);
+            if (rests) {
+                while (!gDarkRest.wake(gDarkPort)) IOSleep(20);               // only one of us sends votes: no further before the rest is over
+                cur = gDcvsLevel;
+                prevMinBw = 3u;
+            }
+            const bool stillDark = rests && __atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE) != 0u;    // a job ended it
+            darkWorkT = stillDark ? mach_absolute_time() : 0;
             // Immediately restore snappy UI floor + BW9 on system wake before display lights up.
-            if (gpuDcvsVote(uiFloorLvl, 9u)) {
+            if (!stillDark && gpuDcvsVote(uiFloorLvl, 9u)) {
                 cur = uiFloorLvl;
                 gDcvsLevel = cur;
                 prevMinBw = 9u;
@@ -1629,6 +1683,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
         }
         const bool pending = ringPending(submitted);
         const bool active = (busyNs * 100ull >= ns * 2ull) || pending;
+        if (active) darkWorkT = t;
         const uint32_t busyPct = static_cast<uint32_t>((busyNs * 100ull) / ns);
         const uint32_t clampedBusy = busyPct > 100u ? 100u : busyPct;
         // Smooth GPU busy % with fast EWMA (alpha=1/4) so 1s UI polling doesn't flicker between 0% and 100%
@@ -1785,10 +1840,13 @@ static void gpuDcvsThread(void *, wait_result_t) {
     }
 }
 void powerHangTest(void *argument, wait_result_t);
-// What NativeAdrenoSubmit::submit calls before it writes the ring: take the GX vote back, and bring the GPU out
-// of a slumber if it is in one. Its caller holds the lock that keeps every other ring user out.
-void powerBoardWake() {
+// What NativeAdrenoSubmit::submit calls before it writes the ring (true): take the GX vote back, bring the GPU out
+// of a slumber if it is in one, and give it memory if it rests on a dark panel; and when it is through with the
+// ring (false). Its caller holds the lock that keeps every other ring user out.
+void powerBoardJob(bool comes) {
+    if (!comes) return gDarkRest.given();
     (void)powerHold(true);
+    gDarkRest.comes(gDarkPort);             // the hold keeps the idle policy from talking to the GMU at the same time
     powerRelease();
 }
 IOReturn baldurGpuRestartHook(void *cookie, NativeAdrenoRing *ring, uint32_t completed);
@@ -1815,10 +1873,13 @@ static void powerStart() {
         if (policy.level) IOLog("BALDUR GpuPower: no lock: off\n");
         return;
     }
-    if (policy.level >= BGP_IFPC_DARK) powerFillPwrup();
+    if (policy.level >= BGP_IFPC_DARK) {
+        powerFillPwrup();
+        gDarkPort.way = IOLockAlloc();      // before the clock thread starts
+    }
     __atomic_store_n(&gPowerHeld, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&gPowerOn, policy.level, __ATOMIC_RELEASE);
-    native_adreno_board_wake = policy.level >= BGP_IFPC_DARK ? powerBoardWake : nullptr;
+    native_adreno_board_job = policy.level >= BGP_IFPC_DARK ? powerBoardJob : nullptr;
     IOLog("BALDUR GpuPower: level %u (wake<=%uus busy>=%u%% quiet=%ums dark=%ums), pwrup list %u words "
           "(ifpc=%u pwr=%u ext=%u)\n", policy.level, policy.max_wake_us, policy.pause_busy_pct, policy.resume_ms,
           policy.slumber_ms, gPwrupWords, gPwrupIfpc, gPwrupPwr, gPwrupExt);
@@ -2617,6 +2678,93 @@ extern "C" void iceland_gpu_sleep(bool entering) {
         // Briefly allow DCVS thread to restore BW9 before backlight turns on.
         IOSleep(4);
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A sleep of the whole tablet in which the chip's main supply goes (GpuKept.h; BaldurSleep.cpp asks, with baldur-sleep-lists=4). In a thread, before the cores
+// stop: the controller goes into its slumber, at whatever level baldur-gpupower lets it work. False: it did not, and the supply has to stay.
+extern "C" bool iceland_gpu_rest(void) {
+    if (__atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE) < BGP_IFPC_DARK || !powerMaySleep()) return false;
+    for (unsigned tries = 0; tries < 50; ++tries) {
+        uint32_t pwr = 0;
+        powerLock();
+        // Parked: then the clock thread sends the GMU nothing but what it does under this lock.
+        const bool parked = !__atomic_load_n(&gGpuDcvsReady, __ATOMIC_ACQUIRE) || __atomic_load_n(&gGpuSleepParked, __ATOMIC_ACQUIRE);
+        const bool free = parked && !__atomic_load_n(&gPowerQuiesced, __ATOMIC_ACQUIRE) && gPower.phase != BGP_PHASE_LOST && !gPower.holders &&
+                          !ringPending(gRing.lastSubmitted());
+        if (free && gPower.phase == BGP_PHASE_HELD && bgp_oob_drop(&gPowerIo, &gPower)) powerFail("the vote, before a sleep");
+        else if (free && gPower.phase == BGP_PHASE_FREE && !bgpGmuRd(nullptr, BGP_GMU_PWR_CLK_STATUS, &pwr) && (pwr & BGP_GX_OFF_MASK) == BGP_GX_OFF_MASK &&
+                 bgp_slumber(&gPowerIo, &gPower, &gPowerOps))
+            tries = 50;
+        const bool down = gPower.phase == BGP_PHASE_DOWN;
+        __atomic_store_n(&gPowerHeld, gPower.held ? 1u : 0u, __ATOMIC_RELEASE);
+        powerUnlock();
+        if (down) return true;
+        IOSleep(10);
+    }
+    return false;
+}
+static uint32_t gWayWas;                                 // the clock of the block's way to the memory, in the main clock controller, as it was before; 0: not touched
+// On the last core, all others stopped and no interrupt.
+struct KeptPort {
+    uint32_t cc(uint32_t at) {
+        uint32_t way = 0, v = 0;
+        if (::rd(nullptr, IG_WIN_GCC_GPU, IG_GCC_GPU_CFG_AHB, &way) || (way & IG_CBCR_CLK_OFF) || ::rd(nullptr, IG_WIN_GPUCC, at, &v))
+            return at == baldur_gpu_kept::kDomainState ? 0 : baldur_gpu_kept::kStands;
+        return v;
+    }
+    uint32_t rd(uint32_t at) { return baldur_io::load32(gSmmu.va + at); }
+    void wr(uint32_t at, uint32_t value) { baldur_io::store32(gSmmu.va + at, value); }
+    void us(unsigned n) { IODelay(n); }
+    uint64_t now() { return __builtin_arm_rsr64("CNTVCT_EL0"); }
+    // GMUCX and CX_MISC AO_COUNTER: one clock, read here and set there (Linux KGSL's gen8_cx_timer_init).
+    uint64_t time() {
+        uint32_t hi = 0, lo = 0, again = 0;
+        do {
+            (void)grd(nullptr, IGM_WIN_GMU, IGM_GMU(0x1f841), &hi);
+            (void)grd(nullptr, IGM_WIN_GMU, IGM_GMU(0x1f840), &lo);
+            (void)grd(nullptr, IGM_WIN_GMU, IGM_GMU(0x1f841), &again);
+        } while (hi != again);
+        return uint64_t(hi) << 32 | lo;
+    }
+    void time(uint64_t value) {
+        (void)gwr(nullptr, IGM_WIN_CXMISC, 0x200, uint32_t(value));
+        (void)gwr(nullptr, IGM_WIN_CXMISC, 0x204, uint32_t(value >> 32));
+    }
+    bool wake() {
+        const ig_io io = {nullptr, ::rd, ::wr, delayUs};
+        static ig_result r;
+        static ig_gmu_clocks clocks;
+        if (!ig_back_on(&io, &r, &clocks)) return false;
+        return !gWayWas || !::wr(nullptr, IG_WIN_GCC_GPU, IG_GCC_GPU_GEMNOC_GFX, gWayWas);
+    }
+};
+static baldur_gpu_kept::Kept gKept;
+// The same core, once nothing keeps the chip's main supply up any more: the block's clocks, its PLL and its domain go before that supply does.
+extern "C" bool iceland_gpu_off(void) {
+    if (!gKept.known) return false;
+    const ig_io io = {nullptr, ::rd, ::wr, delayUs};
+    static ig_result r;
+    uint32_t way = 0;
+    gWayWas = !::rd(nullptr, IG_WIN_GCC_GPU, IG_GCC_GPU_GEMNOC_GFX, &way) && way & IG_CBCR_ENABLE ? way & ~IG_CBCR_CLK_OFF : 0;
+    if (gWayWas) (void)::wr(nullptr, IG_WIN_GCC_GPU, IG_GCC_GPU_GEMNOC_GFX, gWayWas & ~IG_CBCR_ENABLE);
+    return ig_switch_off(&io, &r) != 0;
+}
+extern "C" bool iceland_gpu_keep(const char **why) {
+    KeptPort port;
+    gKept.known = false;
+    *why = __atomic_load_n(&gPowerOn, __ATOMIC_ACQUIRE) < BGP_IFPC_DARK || gPower.phase != BGP_PHASE_DOWN || gPowerOwner ? "its controller works" :
+           !gSmmu.va || !bank0() ? "its address unit is not known" : baldur_gpu_kept::keep(port, gKept);
+    return !*why;
+}
+// After a sleep for which iceland_gpu_keep said yes. Nullptr: it is as it was. LOST: how many settings had to be written again.
+extern "C" const char *iceland_gpu_back(uint32_t *lost) {
+    KeptPort port;
+    const baldur_gpu_kept::Back back = baldur_gpu_kept::back(port, gKept);
+    gKept.known = false;
+    *lost = back.lost + back.domain + back.clock;
+    if (*lost) __atomic_store_n(&gSupplyLost, 1u, __ATOMIC_RELEASE);
+    return back.wrong;
 }
 
 extern "C" void iceland_gpu_input_boost(uint32_t ms) {

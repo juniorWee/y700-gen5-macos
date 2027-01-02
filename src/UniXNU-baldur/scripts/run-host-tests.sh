@@ -41,6 +41,7 @@ one BaldurBacklight/backlight_host "$cpp package/BaldurBacklight/tests/backlight
 one BaldurClock/clock_host "$c package/BaldurClock/tests/clock_host.c"
 for t in swap_kind panel_color panel_night panel_timing quiet_bar panel_pace panel_tiles panel_turn panel_lift panel_sleep; do one BaldurGopDisplay/$t "$cpp -I$panel $panel/tests/$t.cpp"; done
 one BaldurGopDisplay/panel_turn_ways "$cpp -I$panel/tests/stub $panel/tests/panel_turn_ways.cpp"
+one BaldurGopDisplay/panel_scan "$cpp -O1 -Wno-bitwise-op-parentheses -Wno-missing-field-initializers -I$panel/tests/stub_scan -I$panel -Ipackage/BaldurQcom $panel/tests/panel_scan.cpp -x c++ package/BaldurQcom/QcomRpmh.c package/BaldurQcom/RpmhTurn.c package/BaldurQcom/PmicBus.c"
 for n in "" 0 1; do one "BaldurGopDisplay/panel_lift_node${n:+-$n}" "$cpp -I$panel/tests/stub_lift $panel/tests/panel_lift_node.cpp" $n; done    # as baldur-osk-lift
 one BaldurGopDisplay/panel_hold "$cpp -DBALDUR_HOLD_API -I$panel/tests/stub_hold $panel/tests/panel_hold.cpp"
 one BaldurIdle/idle_policy "$cpp -Ipackage/BaldurIdle package/BaldurIdle/tests/idle_policy.cpp"
@@ -92,6 +93,8 @@ one BaldurQcom/pmic_pin "$cpp -Ipackage/BaldurQcom package/BaldurQcom/tests/pmic
 one adreno840/gpu_turn_packets "$cpp package/adreno840/tests/gpu_turn_packets.cpp"
 one adreno840/gpu_thermal "$cpp package/adreno840/tests/gpu_thermal.cpp"
 one adreno840/gpu_floor "$cpp package/adreno840/tests/gpu_floor.cpp"
+one adreno840/dark_rest "$cpp package/adreno840/tests/dark_rest.cpp"
+one adreno840/gpu_kept "$cpp package/adreno840/tests/gpu_kept.cpp"
 one adreno840/gpu_queue "$cpp package/adreno840/tests/gpu_queue.cpp"
 one adreno840/gpu_submit_budget "$cpp package/adreno840/tests/gpu_submit_budget.cpp"
 one adreno840/gpu_submit_runtime "$cpp package/adreno840/tests/gpu_submit_runtime.cpp"
