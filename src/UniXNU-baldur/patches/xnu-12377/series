@@ -64,3 +64,8 @@
 0135-baldur-more-memory.patch
 # Measuring: who waits how long for the lock of a driver's connection (boot argument baldur-gpu-calls, off).
 0136-baldur-connection-lock-times.patch
+# Sleep: an app that takes its registration back while it is asked is not waited for (30 s).
+0139-pm-app-leaves-while-asked.patch
+# Measuring: who keeps the cores awake, by name (sysctl debug.baldur_wakers); nothing before somebody asks.
+0140-baldur-who-wakes.patch
+0141-baldur-idle-latency.patch
