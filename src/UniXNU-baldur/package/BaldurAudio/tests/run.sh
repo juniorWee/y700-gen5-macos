@@ -28,7 +28,7 @@ echo "parameter file: $("$out/pure" acf "$acf" | wc -l | tr -d " ") registers fo
 "$out/amp" "$acf" | grep -v '^BALDUR'
 
 for h in IOKit/IOBufferMemoryDescriptor.h IOKit/IODeviceMemory.h IOKit/IOLib.h IOKit/IOLocks.h IOKit/IOMessage.h IOKit/IOService.h IOKit/pwr_mgt/RootDomain.h \
-         kern/clock.h kern/thread.h libkern/c++/OSMetaClass.h mach/kmod.h pexpert/pexpert.h; do
+         kern/clock.h kern/thread.h libkern/c++/OSMetaClass.h mach/kmod.h pexpert/pexpert.h IOKit/IOKitKeysPrivate.h IOKit/IOUserClient.h sys/sysctl.h; do
     mkdir -p "$out/kernel/$(dirname $h)"; echo '#include "mock_kernel.h"' > "$out/kernel/$h"
 done
 sdk=$(xcrun --sdk macosx --show-sdk-path)

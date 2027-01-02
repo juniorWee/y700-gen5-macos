@@ -22,6 +22,7 @@
 //   baldur-audio-fw    firmware partition: 0 the active slot's, 1 modem_a, 2 modem_b
 //   baldur-mic         the microphones: BaldurAudioMic.cpp
 //   baldur-dp-audio    2: sound for a monitor on the USB-C connector: BaldurAudioDp.cpp
+//   baldur-audio-rest  1: while macOS sleeps the DSP holds no graph and no clock for us; it would keep the chip's main supply on (default 0)
 //   baldur-adsp        stop early: 1 after the votes, 2 after the DSP's device tree, 3 DSP running, 4 DSP's audio framework ready
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
@@ -43,6 +44,7 @@
 
 extern "C" uint32_t baldur_panel_turn(void);                        // PanelTurn.cpp: 90 or 270
 #include "BaldurAudioReach.h"
+#include "BaldurPlatform/BaldurSwitch.h"
 #include "BaldurSensors/BaldurSensors.h"
 #include "ShengAudioAbi.h"
 extern "C" {
@@ -121,7 +123,10 @@ struct Audio {
     ShengAudioControl *page;
     uint32_t *frame;                                                // the ring, left | right << 16
     uint64_t anchor, hz;                                            // kept here: the page is writable for the plug-in
-    volatile uint32_t want, generation, published, serving, quiet;
+    volatile uint32_t want, generation, published, serving, quiet;  // quiet: kGoesDown, kSleeps
+    volatile uint32_t open;                                         // the path: the DSP has the graphs and holds the clocks for us
+    uint64_t raiseAt;                                               // it did not come back after a sleep: when to try again, and how long to wait
+    uint32_t patience, granted;                                     // granted: 1 the macros' block, 2 the codec's, 4 the bit clock
 
     // The stream; periods are numbered on the time line that starts at anchor.
     BaldurSpeaker filter[2];
@@ -136,6 +141,8 @@ struct Audio {
 
 IOLock *gWaitLock;
 bool gWoken;
+uint32_t gGiveBack = 0;                                             // baldur-audio-rest, debug.baldur_audio_rest: 1 gives graphs and clocks back while macOS sleeps
+enum : uint32_t {kGoesDown = 1, kSleeps = 2};
 volatile uint32_t gEffect = 2;                                      // which sound (hal/SpeakerEffect.h): 0 as it is, 1 corrected, 2 music, 3 film
 
 uint64_t now()                                                      // milliseconds
@@ -587,7 +594,7 @@ void pins(bool on)
             BA_LOG("pin %u does not take its setting", pin);
 }
 
-// Votes and the bit clock at the DSP's resource manager. Refusals are only noted: the I2S endpoint may vote for itself.
+// Votes and the bit clock at the DSP's resource manager. Refusals are only noted: the I2S endpoint may vote for itself. What was not given is not given back.
 void clocks(bool on, uint32_t hz)
 {
     uint8_t b[WGPR_MAX_PACKET];
@@ -599,10 +606,11 @@ void clocks(bool on, uint32_t hz)
         if (!command(b, baldur_audio_ar_prm_clock(b, sizeof b, WAR_PRM_IID, ++a->token, WAR_CLK_PRI_MI2S_IBIT, hz, WAR_CLK_ATTR_COUPLE_NO), op))
             refused |= 4;
     } else {
-        (void)command(b, baldur_audio_ar_prm_clock(b, sizeof b, WAR_PRM_IID, ++a->token, WAR_CLK_PRI_MI2S_IBIT, 0, 0), op);
-        (void)command(b, baldur_audio_ar_prm_vote(b, sizeof b, WAR_PRM_IID, ++a->token, WAR_HW_DCODEC, 0), op);
-        (void)command(b, baldur_audio_ar_prm_vote(b, sizeof b, WAR_PRM_IID, ++a->token, WAR_HW_MACRO, 0), op);
+        if (a->granted & 4) (void)command(b, baldur_audio_ar_prm_clock(b, sizeof b, WAR_PRM_IID, ++a->token, WAR_CLK_PRI_MI2S_IBIT, 0, 0), op);
+        if (a->granted & 2) (void)command(b, baldur_audio_ar_prm_vote(b, sizeof b, WAR_PRM_IID, ++a->token, WAR_HW_DCODEC, 0), op);
+        if (a->granted & 1) (void)command(b, baldur_audio_ar_prm_vote(b, sizeof b, WAR_PRM_IID, ++a->token, WAR_HW_MACRO, 0), op);
     }
+    a->granted = on ? 7 & ~refused : 0;
     native_audio_stats[11] = refused;
     BA_LOG("DSP clocks %s: bit clock %u Hz, refused %#x", on ? "on" : "off", hz, refused);
 }
@@ -623,22 +631,14 @@ void closePath()                                                    // with the 
     (void)graphs(WAR_OP_GRAPH_CLOSE);
     clocks(false, 0);
     pins(false);
+    a->open = 0;                                                    // whoever sees it may stop the machine
 }
 
-bool openPath()
+// What a sleep takes away and gives back. The DSP keeps its handle of the buffer.
+bool raisePath()
 {
     static const WarFormat kStream = {kRate, 16, 2}, kWire = {kRate, 32, 2};        // 32-bit slots: 3.072 MHz, what the profile sets
     static const WarI2s kI2s = {WAR_I2S_PRIMARY, WAR_I2S_SD1, WAR_WS_INTERNAL};
-    const int smmu = openStreams(true);
-    native_audio_stats[9] = smmu;
-    if (smmu < 0) return audioFailed(AuSmmu, smmu);
-    a->samples = baldur_audio_map(BA_DMA_PA, BA_DMA_BYTES);
-    if (!a->samples) return audioFailed(AuSmmu, -12);
-    for (uint32_t i = 0; i < BA_DMA_BYTES / 4; ++i) a->samples[i] = 0;
-    barrier();
-    native_audio_pa = BA_DMA_PA;
-    a->samplesForDsp = BA_DMA_PA | static_cast<uint64_t>(BA_DSP_STREAM) << 32;
-    native_audio_stats[0] = AuSmmu;
     pins(true);
     native_audio_stats[0] = AuPins;
     clocks(true, kRate * 2 * 32);
@@ -651,16 +651,32 @@ bool openPath()
     else if (!command(b, baldur_audio_ar_open_playback_stream(b, sizeof b, kPort, ++a->token), WAR_OP_GRAPH_OPEN)) refused = 4;
     else if (!command(b, baldur_audio_ar_config_playback_stream(b, sizeof b, kPort, ++a->token, &kStream, &kWire), WAR_OP_SET_CFG)) refused = 8;
     else if (!command(b, baldur_audio_ar_config_playback_shmem(b, sizeof b, kPort, ++a->token, &kStream), WAR_OP_SET_CFG)) refused = 16;
-    else if (!command(b, baldur_audio_ar_map(b, sizeof b, kPort, ++a->token, a->samplesForDsp, BA_DMA_BYTES), WAR_OP_MEM_MAP)) refused = 32;
+    else if (!a->handle && !command(b, baldur_audio_ar_map(b, sizeof b, kPort, ++a->token, a->samplesForDsp, BA_DMA_BYTES), WAR_OP_MEM_MAP)) refused = 32;
     native_audio_stats[8] = refused;
     BA_LOG("DSP graph %s (step %#x), sample buffer %#llx handle %#x", refused ? "REFUSED" : "open", refused, a->samplesForDsp, a->handle);
     if (!refused) {
         native_audio_stats[0] = AuMapped;
+        a->open = 1;
         return true;
     }
     const int32_t status = native_audio_stats[1];
     closePath();
     return audioFailed(AuGraphs, status);
+}
+
+bool openPath()
+{
+    const int smmu = openStreams(true);
+    native_audio_stats[9] = smmu;
+    if (smmu < 0) return audioFailed(AuSmmu, smmu);
+    a->samples = baldur_audio_map(BA_DMA_PA, BA_DMA_BYTES);
+    if (!a->samples) return audioFailed(AuSmmu, -12);
+    for (uint32_t i = 0; i < BA_DMA_BYTES / 4; ++i) a->samples[i] = 0;
+    barrier();
+    native_audio_pa = BA_DMA_PA;
+    a->samplesForDsp = BA_DMA_PA | static_cast<uint64_t>(BA_DSP_STREAM) << 32;
+    native_audio_stats[0] = AuSmmu;
+    return raisePath();
 }
 
 // ---- the stream --------------------------------------------------------------------------------------------------------------------
@@ -941,7 +957,12 @@ bool start()
             return fail();
         }
         if (!healthy()) return fail();
-        if (a->quiet || baldur_audio_amp_power(BaAmpUnmute) != 3) {
+        if (__atomic_load_n(&a->quiet, __ATOMIC_ACQUIRE)) {         // macOS goes to sleep just now: no fault of anybody's, again when it is back
+            halt("gave way to macOS's sleep");
+            a->retryAt = now();
+            return false;
+        }
+        if (baldur_audio_amp_power(BaAmpUnmute) != 3) {
             a->broken = true;
             a->why = "an amplifier does not unmute";
             return fail();
@@ -1013,6 +1034,21 @@ bool publish()
     return native_audio_service[0] == 1;
 }
 
+// After a sleep. The microphones' block runs on clocks that are asked for here: without them they stay at rest.
+bool comeBack()
+{
+    if (now() < a->raiseAt) return false;
+    if (!raisePath()) {
+        a->patience = !a->patience ? kRetryMs : a->patience < 64000 ? 2 * a->patience : a->patience;
+        a->raiseAt = now() + a->patience;
+        return false;
+    }
+    a->raiseAt = a->patience = 0;
+    native_audio_stats[0] = AuServing;
+    if (!(native_audio_stats[11] & 3)) (void)baldur_mic_rest(false);
+    return true;
+}
+
 void serve()
 {
     native_audio_stats[0] = AuServing;
@@ -1023,8 +1059,14 @@ void serve()
     baldur_monitor_serving(a->samples, a->samplesForDsp, a->handle);
     while (!(a->slave & kFatal)) {
         const uint32_t generation = __atomic_load_n(&a->generation, __ATOMIC_ACQUIRE);
-        if (a->quiet) {                                             // macOS goes down: nothing is played any more
+        if (const uint32_t quiet = __atomic_load_n(&a->quiet, __ATOMIC_ACQUIRE)) {      // macOS goes down: nothing is played any more
             if (a->running) stop();
+            if (quiet == kSleeps && a->open && __atomic_load_n(&gGiveBack, __ATOMIC_RELAXED) && baldur_mic_rest(true)) closePath();
+            nap(250);                                               // the microphones ring when they are off
+            drain();
+            continue;
+        }
+        if (!a->open && !comeBack()) {
             nap(250);
             drain();
             continue;
@@ -1065,17 +1107,18 @@ void serve()
 IOReturn powerEvent(void *, void *, UInt32 type, IOService *, void *, vm_size_t)
 {
     if (type == kIOMessageSystemWillPowerOff || type == kIOMessageSystemWillRestart) {
-        a->quiet = 1;
+        __atomic_store_n(&a->quiet, kGoesDown, __ATOMIC_RELEASE);
         wake();
         for (unsigned i = 0; i < 60 && a->powered; ++i) IOSleep(5);
         baldur_mic_quiet();
         baldur_monitor_quiet(true);
         baldur_audio_quiesce();
     } else if (type == kIOMessageSystemWillSleep) {                 // baldur-sleep: no amplifier stays on while nobody feeds it
-        __atomic_store_n(&a->quiet, 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&a->quiet, kSleeps, __ATOMIC_RELEASE);
         wake();
         for (unsigned i = 0; i < 60 && a->powered; ++i) IOSleep(5);
         baldur_monitor_quiet(true);
+        for (unsigned i = 0; i < 100 && a->open && a->serving && __atomic_load_n(&gGiveBack, __ATOMIC_RELAXED); ++i) IOSleep(5);     // the DSP holds the chip's main supply as long as it holds clocks for us
     } else if (type == kIOMessageSystemWillNotSleep || type == kIOMessageSystemHasPoweredOn) {
         __atomic_store_n(&a->quiet, 0u, __ATOMIC_RELEASE);
         baldur_monitor_quiet(false);
@@ -1158,6 +1201,17 @@ void run(void *, wait_result_t)
 
 }  // namespace
 
+static int restSwitch SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    uint32_t wanted;
+    int changed;
+    const int error = baldur_switch::number(oidp, req, __atomic_load_n(&gGiveBack, __ATOMIC_RELAXED), 0, 1, &wanted, &changed);
+    if (!error && changed) __atomic_store_n(&gGiveBack, wanted, __ATOMIC_RELAXED);
+    return error;
+}
+static struct sysctl_oid gRestOid;
+
 // The menu's switch (through the backlight's service, which takes the desktop's settings).
 extern "C" bool baldur_audio_effect(uint32_t which)
 {
@@ -1190,6 +1244,9 @@ extern "C" void baldur_audio_start(void)
     if (s->slot > 2) s->slot = 0;
     s->failed = ~0u;
     a = s;
+    if (PE_parse_boot_argn("baldur-audio-rest", &gGiveBack, sizeof gGiveBack) && gGiveBack > 1) gGiveBack = 0;
+    baldur_switch::publish(gRestOid, "baldur_audio_rest", restSwitch, "while macOS sleeps: 1 the audio DSP gets its graphs closed and its clocks back, 0 it keeps them",
+                           baldur_switch::Who::Screen);
     baldur_mic_start(level, wake);
     baldur_monitor_start(level, wake);
     thread_t t = nullptr;

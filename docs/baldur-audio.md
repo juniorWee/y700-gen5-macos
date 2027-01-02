@@ -87,6 +87,7 @@ processor time per second of sound.
 | `baldur-adsp=1..4` | with `baldur-audio=2` or `3`, stop: 1 after the votes, 2 after the DSP's device tree (both undone), 3 DSP running, 4 its audio framework ready |
 | `baldur-audio-tone=1` | once, before macOS gets the speaker: 0.5 s of 1 kHz left, 0.5 s right, -12 dBFS on top of the 20 dB |
 | `baldur-audio-db=12..60` | decibels below Android, default 20 |
+| `baldur-audio-rest=1` | while macOS sleeps the DSP gets its graphs closed and its clocks back; else it keeps the chip's main supply on. Live: `debug.baldur_audio_rest`. Default 0 |
 | `baldur-audio-fw=0/1/2` | firmware from the active slot / modem_a / modem_b |
 
 First boots: `baldur-audio=1`; then `baldur-audio=3`; then `baldur-audio=2 baldur-audio-tone=1`. `BaldurDrivers` starts this driver last, with

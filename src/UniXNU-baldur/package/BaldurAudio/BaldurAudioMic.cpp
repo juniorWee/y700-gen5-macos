@@ -57,6 +57,7 @@ struct Mic {
     WarAnswer answer[kAnswers];
     volatile uint32_t postIn, postOut, answerIn, answerOut;
     volatile uint32_t serving, clocks, dead, quiet, want, generation, up, busy;
+    volatile uint32_t rest, rested, ended;                              // rest: odd while the clocks are away, a new number each time; rested: the one the thread went down for
 
     ShengAudioControl *page;
     IOBufferMemoryDescriptor *ring;
@@ -107,6 +108,7 @@ void nap(uint32_t ms)
     IOLockUnlock(m->lock);
 }
 bool gone() {return __atomic_load_n(&m->dead, __ATOMIC_ACQUIRE);}
+bool resting() {const uint32_t r = __atomic_load_n(&m->rest, __ATOMIC_ACQUIRE); return (r & 1) && (__atomic_load_n(&m->ended, __ATOMIC_ACQUIRE) || __atomic_load_n(&m->rested, __ATOMIC_ACQUIRE) == r);}
 bool told() {return m->runs <= 12 || !(m->runs % 32);}
 
 // ---- to the DSP and back ---------------------------------------------------------------------------------------------------------------
@@ -601,9 +603,8 @@ bool listen()                                                           // baldu
     return true;
 }
 
-void run(void *, wait_result_t)
+void live()
 {
-    thread_set_thread_name(current_thread(), "baldur-mic");
     while (!__atomic_load_n(&m->serving, __ATOMIC_ACQUIRE) && !gone()) nap(60000);
     if (gone()) return;
     if (!m->clocks) {
@@ -621,6 +622,12 @@ void run(void *, wait_result_t)
         const uint32_t generation = __atomic_load_n(&m->generation, __ATOMIC_ACQUIRE);
         if (m->quiet) {
             if (m->running) halt("ended");
+            nap(60000);
+            continue;
+        }
+        if (const uint32_t rest = __atomic_load_n(&m->rest, __ATOMIC_ACQUIRE); rest & 1) {      // macOS sleeps and the clocks go: from the answer on nothing here is touched
+            if (m->running) halt("ended");
+            if (__atomic_exchange_n(&m->rested, rest, __ATOMIC_ACQ_REL) != rest) m->wakeLink();
             nap(60000);
             continue;
         }
@@ -651,6 +658,13 @@ void run(void *, wait_result_t)
         m->why = "the DSP has gone";
         halt("ABORTED");
     }
+}
+
+void run(void *, wait_result_t)
+{
+    thread_set_thread_name(current_thread(), "baldur-mic");
+    live();
+    __atomic_store_n(&m->ended, 1u, __ATOMIC_RELEASE);                  // nobody is left who could touch anything
 }
 
 IOBufferMemoryDescriptor *shared(uint32_t bytes)
@@ -726,6 +740,17 @@ void baldur_mic_serving(bool on, bool clocks)
     wake();
 }
 
+bool baldur_mic_rest(bool on)
+{
+    if (!m || !m->ring) return true;
+    const uint32_t rest = m->rest;                                      // only the link's owner writes it
+    if (bool(rest & 1) != on) {
+        __atomic_store_n(&m->rest, rest + 1, __ATOMIC_RELEASE);
+        wake();
+    }
+    return !on || resting();
+}
+
 void baldur_mic_link(QcomGlink *link, QcomGlinkChannel *channel, uint32_t slave)
 {
     if (!m || !m->ring) return;
@@ -744,8 +769,8 @@ void baldur_mic_link(QcomGlink *link, QcomGlinkChannel *channel, uint32_t slave)
 
 bool baldur_mic_answer(const WarAnswer *r)
 {
-    // The speakers' thread asks the resource manager only before and after it serves; in between its answers are ours.
-    if (!m || !m->ring || (r->dst_port != kPort && !(r->dst_port == WAR_PRM_IID && m->serving))) return false;
+    // The speakers' thread asks the resource manager only before and after it serves and while we rest; in between its answers are ours.
+    if (!m || !m->ring || (r->dst_port != kPort && !(r->dst_port == WAR_PRM_IID && m->serving && !resting()))) return false;
     const uint32_t in = m->answerIn;
     if (in - __atomic_load_n(&m->answerOut, __ATOMIC_ACQUIRE) < kAnswers) {
         m->answer[in % kAnswers] = *r;

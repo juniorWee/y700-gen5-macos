@@ -3,14 +3,15 @@
 //
 // From UniXNU-wuji's WujiAudioI2c.c (sister tablet, same SoC, same bus, same pins): the order pins -> clock votes -> branch status ->
 // clock source -> engine, the 19.2 MHz source search and the 400 kHz timing. The transfer engine is GeniI2c.c of package/BaldurQcom.
-// Different here: the vote is looked at before every transfer (Wi-Fi's driver changes other bits of the same register and there is no
-// common lock), windows are IOKit mappings, and the 1.2 s pauses that wuji needed to find hangs are gone.
+// Different here: the vote is looked at before every transfer, and given under the lock that all drivers with votes in this word share
+// (BaldurQcom/ClockVotes.h); windows are IOKit mappings, and the 1.2 s pauses that wuji needed to find hangs are gone.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <machine/machine_routines.h>
 #include "BaldurAudio.h"
 #include "BaldurAudioBoard.h"
+#include "ClockVotes.h"
 extern "C" {
 #include "GeniI2c.h"
 }
@@ -56,18 +57,11 @@ volatile uint32_t *pinRegisters(unsigned pin)
     return nullptr;                                 // more pins than this driver has
 }
 
-// The vote register serves PCIe 0 (Wi-Fi) as well: our bits are added with interrupts off, read back and added again if they got lost.
 bool vote()
 {
-    for (unsigned attempt = 0; attempt < 8; ++attempt) {
-        const boolean_t were = ml_set_interrupts_enabled(FALSE);
-        const uint32_t now = rd(gVote, 0);
-        if ((now & BA_GCC_VOTE_BITS) != BA_GCC_VOTE_BITS) wr(gVote, 0, now | BA_GCC_VOTE_BITS);
-        (void)ml_set_interrupts_enabled(were);
-        if ((rd(gVote, 0) & BA_GCC_VOTE_BITS) == BA_GCC_VOTE_BITS) return true;
-        IODelay(10);
-    }
-    return false;
+    const BaldurClockVotes turn;
+    wr(gVote, 0, rd(gVote, 0) | BA_GCC_VOTE_BITS);
+    return (rd(gVote, 0) & BA_GCC_VOTE_BITS) == BA_GCC_VOTE_BITS;
 }
 
 bool branchOn(const volatile uint32_t *base, uint32_t offset, uint32_t name)
