@@ -160,6 +160,8 @@ public:
     bool streaming() const {return state_ == On;}
     // What it said last can still be believed. A sample may come before the answer to the request: not the same as streaming.
     bool alive() const {return state_ != Absent && state_ != GaveUp;}
+    // Nothing is asked of the hub and nothing streams, as far as this side knows.
+    bool idle() const {return pending_ == None && !dirty_;}
 
     // The service came, went or moved: the hub has forgotten this client.
     void service(bool there)

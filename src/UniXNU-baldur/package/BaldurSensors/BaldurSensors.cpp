@@ -150,6 +150,7 @@ struct Sensors {
     Turn turn;
     uint32_t node, port, announced;
     Flag streaming;
+    uint32_t rest, quiet;                                           // baldur_sensors_rest: odd, a sleep is wished; the wish for which the DSP waits for nothing
     uint32_t turned, turns, faults;
     Hub::Sample last, lastLight;
     uint64_t firstAt, publishedAt;
@@ -283,6 +284,33 @@ extern "C" void baldur_sensors_service(uint32_t state)
         }
     }
     IOLockUnlock(gLock);
+}
+
+// No message of either side is under way, and no file is being read.
+static bool linkIdle()
+{
+    IOLockLock(gLock);
+    const bool idle = !g->filesOut.count && !g->routerOut.count && !g->routerIn.count && now() >= g->busyUntil;
+    IOLockUnlock(gLock);
+    return idle;
+}
+
+extern "C" bool baldur_sensors_dead(void) {return __atomic_load_n(&gStarted, __ATOMIC_ACQUIRE) == 2 && g && g->dead;}
+
+extern "C" bool baldur_sensors_rest(bool rest, uint32_t ms)
+{
+    if (__atomic_load_n(&gStarted, __ATOMIC_ACQUIRE) != 2 || !g || g->level < 2 || g->dead) return true;    // no sensor domain that waits for us
+    IOLockLock(gLock);
+    if ((g->rest & 1) != rest) __atomic_store_n(&g->rest, g->rest + 1, __ATOMIC_RELEASE);
+    const uint32_t wish = g->rest;
+    signal(g->sensorEvent);
+    IOLockUnlock(gLock);
+    if (!rest) return true;
+    for (uint32_t waited = 0; __atomic_load_n(&g->quiet, __ATOMIC_ACQUIRE) != wish && !g->dead; waited += 10) {
+        if (!g->serving || waited >= ms) return false;
+        IOSleep(10);
+    }
+    return true;
 }
 
 extern "C" uint32_t baldur_sensors_pace(uint32_t ms)
@@ -610,7 +638,8 @@ void sensorThread(void *, wait_result_t)
             g->lightFlow.answer();
         }
         if (g->level >= 2 && g->serving) {
-            const bool lit = baldur_screen_lit();
+            const uint32_t wish = __atomic_load_n(&g->rest, __ATOMIC_ACQUIRE);
+            const bool still = wish & 1, lit = baldur_screen_lit() && !still;
             if (!lit) g->turn.forget();
             g->hub.tick(now(), lit);                                // not ms: samples have come since, and turning the picture takes half a second
             if (g->hub.failures != g->failures && g->reports++ < 8) report("trouble");
@@ -619,6 +648,7 @@ void sensorThread(void *, wait_result_t)
                 g->lightHub.tick(now(), lit);
                 rest = baldur_light_tick(now(), lit && g->lightHub.alive());
             }
+            if (still && g->hub.idle() && g->lightHub.idle() && linkIdle()) __atomic_store_n(&g->quiet, wish, __ATOMIC_RELEASE);
             g->streaming = g->hub.streaming() || g->lightHub.streaming();
         }
         uint64_t address = 0;
