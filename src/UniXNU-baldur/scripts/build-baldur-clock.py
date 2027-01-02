@@ -47,7 +47,7 @@ def compile_objects(device: Path, tree: Path, framework: Path, output: Path) -> 
     target = load_helper("kernel_target", framework / "scripts/kernel_target.py")
     record = load_compile_record(tree, "iokit/DEVELOPMENT/IOPlatformExpert.cpo.json")
     package = device / "package/BaldurClock"
-    includes = [output, package, tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
+    includes = [output, package, device / "package/BaldurQcom", tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
     flags = ["-Os", "-Dconstinit=", "-Wno-sign-conversion", "-Wno-shorten-64-to-32", "-Wno-missing-field-initializers"]
     source, obj = package / "BaldurClock.cpp", output / "BaldurClock.o"
     result = subprocess.run(build_compile_cmd(record, source, obj, includes, flags), cwd=record["directory"], text=True,

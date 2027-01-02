@@ -11,8 +11,8 @@
 // every other source.
 //
 // The PMIC is never written. The counter is read through the observer channel of our own execution environment, which cannot write,
-// and the channel belongs to the RTC alone, so no lock with the other users of the arbiter is needed. When macOS sets the time (network
-// time, System Settings) the new offset is kept in memory only.
+// one command at a time with the other drivers' (package/BaldurQcom/PmicBus.h). When macOS sets the time (network time, System Settings) the
+// new offset is kept in memory only.
 //
 // Registering the hooks from a static initialiser follows the sheng board's BoardClock.cpp; the register facts are in UPSTREAM.
 #include <IOKit/IODeviceMemory.h>
@@ -25,6 +25,7 @@
 #include "BaldurClockInput.h"       // written by scripts/build-baldur-clock.py from local/clock/rtc-offset.json
 #include "ClockMath.h"
 #include "Ext4Lite.h"
+#include "PmicBus.h"
 
 extern "C" {
 // UniXNU drivers/ArmDTPlatform: read returns 0 with the seconds since 1970; the platform never starts before the kernel's build date.
@@ -107,20 +108,21 @@ int openArbiter()
 // One to four bytes of the RTC, least significant first.
 int observe(uint8_t reg, unsigned bytes, uint32_t *value)
 {
-    volatile uint32_t *channel = gObserver.va + static_cast<uint32_t>(gChannel) * kObserverStride / 4;
-    channel[0] = 1u << 27 | static_cast<uint32_t>(reg) << 4 | (bytes - 1);      // "extended long read"
-    __asm__ volatile("dsb sy" ::: "memory");
-    for (unsigned i = 0; i < 5000; ++i) {
-        const uint32_t status = channel[2];
-        if (status & 1u) {
-            if (status & 0xeu) return -5;                               // failed, denied or dropped
-            const uint32_t data = channel[6];
-            *value = bytes >= 4 ? data : data & ((1u << (8 * bytes)) - 1);
-            return 0;
+    struct Channel {
+        volatile uint32_t *va;
+        uint32_t get(uint32_t at) const {return va[at / 4];}
+        void put(uint32_t at, uint32_t put) const
+        {
+            va[at / 4] = put;
+            __asm__ volatile("dsb sy" ::: "memory");
         }
-        IODelay(1);
-    }
-    return -110;
+        static void microsecond() {IODelay(1);}
+    };
+    const baldur_pmic::Answer answer = baldur_pmic::exchange(Channel{gObserver.va + static_cast<uint32_t>(gChannel) * kObserverStride / 4},
+                                                             baldur_pmic::read(reg, bytes));
+    if (!answer.ok()) return answer.status & baldur_pmic::Done ? -5 : -110;
+    *value = bytes >= 4 ? answer.data : answer.data & ((1u << (8 * bytes)) - 1);
+    return 0;
 }
 
 int readCounter(uint32_t *counter)

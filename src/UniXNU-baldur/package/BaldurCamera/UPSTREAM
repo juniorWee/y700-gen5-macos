@@ -7,7 +7,7 @@ repository's LICENSE file is empty)
 mzakamin-hub/UniXNU-iceland a059578 (the same files, further on)
     a comparison: its notes say which of these steps gave pictures on that board
 yzddmr6/onepluspad-2pro-macos f28ed30f (BSD-2-Clause-Patent)
-    drivers/common/include/Sm8750MmVotes.h, copied unchanged; userland/camera-extension/ErhaiCameraExtension.m and its launchd job: form of the
+    drivers/common/include/Sm8750MmVotes.h, now in package/BaldurQcom; userland/camera-extension/ErhaiCameraExtension.m and its launchd job: form of the
     extension, buffer count, discontinuity flags; the PLL set up from reset each time
 joonhoekim/tb323fu-linux 26d6c91
     kernel/patches/0045 (GPL-2.0) and 0063: register tables of exactly these two sensors, power-up order, colour order. The tables are NOT in this

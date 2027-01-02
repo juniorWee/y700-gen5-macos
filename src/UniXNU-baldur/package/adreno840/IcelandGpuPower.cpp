@@ -555,11 +555,10 @@ void mode5(ig_result &r) {
     m.ran = 1;
     Window &smmu = gSmmu;
     if (!mapOne(smmu, kIOMapInhibitCache)) { m.ctx_status = kIOReturnNoMemory; return; }
-    volatile uint32_t *s2cr = reinterpret_cast<volatile uint32_t *>(smmu.va + IG_SMMU_S2CR(kGmuSlot));
-    m.s2cr_before = *s2cr;
+    const uintptr_t s2cr = smmu.va + IG_SMMU_S2CR(kGmuSlot);
+    m.s2cr_before = baldur_io::load32(s2cr);
     if (((m.s2cr_before >> 16) & 3) != 2 && !(p.smr[kGmuSlot] & (1u << 31))) {
-        *s2cr = 0x20000;
-        __asm__ volatile("dsb sy" ::: "memory");
+        baldur_io::store32(s2cr, 0x20000);
         m.s2cr_fixed = 1;
     }
     m.ctx_status = NativeAdrenoGmuContextBringup(reinterpret_cast<volatile uint8_t *>(smmu.va), kSmmuWindow, kGmuBank, kGmuAsid,
@@ -758,11 +757,11 @@ volatile uint32_t *gGpuCpu[GpuBufferCount];
 void gpuCtxProgress(uint32_t step) { iceland_gpu_stage = 0x80000000u | step; }
 
 size_t bank0() {
-    const uint32_t id1 = *reinterpret_cast<volatile uint32_t *>(gSmmu.va + 0x24);
+    const uint32_t id1 = baldur_io::load32(gSmmu.va + 0x24);
     const size_t page = (id1 >> 31) ? 0x10000 : 0x1000, bank = page << (((id1 >> 28) & 7) + 1);
     return bank + 0x1000 <= kSmmuWindow ? bank : 0;
 }
-uint32_t smmuRd(size_t offset) { return gSmmu.va && offset ? *reinterpret_cast<volatile uint32_t *>(gSmmu.va + offset) : 0xdead; }
+uint32_t smmuRd(size_t offset) { return gSmmu.va && offset ? baldur_io::load32(gSmmu.va + offset) : 0xdead; }
 
 bool cpPrepare() {
     Mode8 &m = gM8;
@@ -770,13 +769,10 @@ bool cpPrepare() {
     m.ran = 1;
     m.step = 1;
     for (unsigned i = 0; i < 2; ++i) {
-        volatile uint32_t *smr = reinterpret_cast<volatile uint32_t *>(gSmmu.va + IG_SMMU_SMR(i));
-        volatile uint32_t *s2cr = reinterpret_cast<volatile uint32_t *>(gSmmu.va + IG_SMMU_S2CR(i));
-        m.s2cr_before[i] = *s2cr;
-        if (*smr & (1u << 31)) return false;
+        m.s2cr_before[i] = baldur_io::load32(gSmmu.va + IG_SMMU_S2CR(i));
+        if (baldur_io::load32(gSmmu.va + IG_SMMU_SMR(i)) & (1u << 31)) return false;
         if (((m.s2cr_before[i] >> 16) & 3) != 2) {
-            *s2cr = 0x20000;
-            __asm__ volatile("dsb sy" ::: "memory");
+            baldur_io::store32(gSmmu.va + IG_SMMU_S2CR(i), 0x20000);
             m.s2cr_fixed |= 1u << i;
         }
     }
@@ -790,15 +786,12 @@ bool cpPrepare() {
     PE_parse_boot_argn("iceland-gpu-actlr", &actlr, sizeof actlr);
     m.actlr_set = m.actlr;
     if (b && actlr) {
-        volatile uint32_t *cb = reinterpret_cast<volatile uint32_t *>(gSmmu.va + b);
-        cb[0x4 / 4] = actlr;
-        __asm__ volatile("dsb sy" ::: "memory");
-        cb[0x618 / 4] = 0;
-        __asm__ volatile("dsb sy" ::: "memory");
-        cb[0x7f0 / 4] = 0;
-        __asm__ volatile("dsb sy" ::: "memory");
-        for (unsigned t = 0; t < 1000 && (cb[0x7f4 / 4] & 1); ++t) IODelay(1);
-        m.actlr_set = cb[0x4 / 4];
+        const uintptr_t cb = gSmmu.va + b;
+        baldur_io::store32(cb + 0x4, actlr);
+        baldur_io::store32(cb + 0x618, 0);
+        baldur_io::store32(cb + 0x7f0, 0);
+        for (unsigned t = 0; t < 1000 && (baldur_io::load32(cb + 0x7f4) & 1); ++t) IODelay(1);
+        m.actlr_set = baldur_io::load32(cb + 0x4);
     }
     m.step = 3;
     m.buf_status = NativeAdrenoGpuContextBuffers(m.buf);
@@ -1974,13 +1967,13 @@ static int recoverGpuRd(void *, uint32_t dword, uint32_t *out) { return grd(null
 static int recoverGmuRd(void *, uint32_t dword, uint32_t *out) { return grd(nullptr, IGM_WIN_GMU, IGM_GMU(dword), out); }
 static int recoverSmmuRd(void *, uint32_t offset, uint32_t *out) {
     if (!gSmmu.va) return -1;
-    *out = *reinterpret_cast<volatile uint32_t *>(gSmmu.va + offset);
+    *out = baldur_io::load32(gSmmu.va + offset);
     return 0;
 }
 static int recoverSmmuCtxRd(void *, unsigned bank, uint32_t offset, uint32_t *out) {
     const size_t base = gSmmu.va ? bank0() : 0;
     if (!base) return -1;
-    *out = *reinterpret_cast<volatile uint32_t *>(gSmmu.va + base + bank * 0x1000 + offset);
+    *out = baldur_io::load32(gSmmu.va + base + bank * 0x1000 + offset);
     return 0;
 }
 static void recoverPipe(void *, unsigned pipe) { aperture(pipe); }

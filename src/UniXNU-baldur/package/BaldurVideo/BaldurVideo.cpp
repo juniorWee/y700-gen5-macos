@@ -33,9 +33,8 @@ extern "C" {
 #include "Sm8750MmVotes.h"
 // The last stage reached, negative when it failed there (for a reader of the kernel's memory; also in the log).
 volatile int32_t baldur_video_stage = 0;
-// Upstream's names, for the camera driver too (Sm8750MmVotes.h): who wants how much of MXC, MMCX and the multimedia bus. For RPMh both
-// drivers are one voter, so one's "off" would switch the other's off as well.
-volatile uint32_t sm8750_rpmh_drv2_owner = 0, sm8750_mm_votes_owner = 0, sm8750_mm_votes[SM8750_MM_WORDS] = {};
+// Who wants how much of MXC, MMCX and the multimedia bus (Sm8750MmVotes.h): one voter for RPMh, so one's "off" would switch the others' off as well.
+extern volatile uint32_t sm8750_rpmh_drv2_owner, sm8750_mm_votes_owner, sm8750_mm_votes[SM8750_MM_WORDS];     // BaldurQcom/RpmhTurn.c
 // The owner's vpu40_2v.mbn, put in by scripts/build-baldur-video.py when it has the file (length 0 when not).
 extern const uint32_t baldur_video_fw_len;
 extern const uint8_t baldur_video_fw[];

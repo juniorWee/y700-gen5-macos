@@ -22,9 +22,6 @@ extern "C" bool baldur_sd_shutdown(void);
 
 inline void *operator new(size_t, void *place) noexcept {return place;}
 
-// The video driver's; this one counts only in a kernel without it.
-extern "C" __attribute__((weak, visibility("hidden"))) volatile uint32_t sm8750_rpmh_drv2_owner = 0;
-
 namespace {
 
 class Gate {

@@ -24,12 +24,6 @@
 namespace {constexpr SensorTables kSensorTables[kBaldurCameraCount] = {};}
 #endif
 
-// The video driver's; these count only in a kernel without it.
-extern "C" {
-__attribute__((weak, visibility("hidden"))) volatile uint32_t sm8750_rpmh_drv2_owner = 0;
-__attribute__((weak, visibility("hidden"))) volatile uint32_t sm8750_mm_votes_owner = 0;
-__attribute__((weak, visibility("hidden"))) volatile uint32_t sm8750_mm_votes[SM8750_MM_WORDS] = {};
-}
 extern "C" uint32_t baldur_panel_turn(void) __attribute__((weak_import));
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" void baldur_camera_service_init(void) __asm__("__GLOBAL__sub_I_BaldurCameraService.cpp");
