@@ -34,6 +34,7 @@ struct Engine {
     Sound sound;                                                    // on only between shows() and the next change of anything
     ModeList list;
     PlugReport now;                                                 // the bottom connector's last report
+    void (*controller)(bool on);                                    // the display controller's clock is needed, or no longer: the panel may sleep meanwhile
     bool pulse, used, connected, plain, narrow;                     // pulse: the monitor wants to be asked; used: the session below runs
     bool usedReversed;
     uint8_t usedLanes;
@@ -117,6 +118,7 @@ struct Engine {
         if (used) {
             link.down();
             used = false;
+            if (controller) controller(false);
             dp_log("everything is given back");
         }
     }
@@ -276,6 +278,7 @@ struct Engine {
     {
         usedReversed = now.orientation == 1;
         usedLanes = now.lanes();
+        if (!used && controller) controller(true);
         used = true;
         pulse = false;
         restarts = 0;
