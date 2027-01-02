@@ -39,7 +39,7 @@ if [ -f "${BALDUR_UFS_DIR:-$lab/src/ShengUfs}/PinnedMap.h" ]; then
 else skip ufs/run.sh "needs tools/setup-sources.sh"; fi
 one BaldurBacklight/backlight_host "$cpp package/BaldurBacklight/tests/backlight_host.cpp"
 one BaldurClock/clock_host "$c package/BaldurClock/tests/clock_host.c"
-for t in panel_color panel_night panel_timing quiet_bar panel_pace panel_tiles panel_turn panel_lift; do one BaldurGopDisplay/$t "$cpp -I$panel $panel/tests/$t.cpp"; done
+for t in swap_kind panel_color panel_night panel_timing quiet_bar panel_pace panel_tiles panel_turn panel_lift panel_sleep; do one BaldurGopDisplay/$t "$cpp -I$panel $panel/tests/$t.cpp"; done
 one BaldurGopDisplay/panel_turn_ways "$cpp -I$panel/tests/stub $panel/tests/panel_turn_ways.cpp"
 for n in "" 0 1; do one "BaldurGopDisplay/panel_lift_node${n:+-$n}" "$cpp -I$panel/tests/stub_lift $panel/tests/panel_lift_node.cpp" $n; done    # as baldur-osk-lift
 one BaldurGopDisplay/panel_hold "$cpp -DBALDUR_HOLD_API -I$panel/tests/stub_hold $panel/tests/panel_hold.cpp"

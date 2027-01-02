@@ -283,7 +283,7 @@ def transform_display(source):
     if text.count(request_include) != 1:
         raise SystemExit('NativeLegacyDisplay.cpp request include changed')
     text = text.replace(request_include,
-                        request_include + '#include "GopDisplayLayout.h"\n', 1)
+                        request_include + '#include "SwapKind.h"\n#include "GopDisplayLayout.h"\n', 1)
     macro = 'OSDefineMetaClassAndStructors(NativeLegacyDisplay,IOMobileFramebufferLegacy)'
     if text.count(macro) != 1:
         raise SystemExit('NativeLegacyDisplay.cpp metaclass macro changed')
@@ -456,19 +456,6 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '            attached?"attached":"not attached",(int)loaded,(void *)object,(void *)display,\n'
          '            display && display->getMetaClass()?display->getMetaClass()->getClassName():"none",\n'
          '            (int)abstractBase,(int)inited,(int)attached,(int)(edid!=nullptr));\n'),
-        ('        IOReturn status=native_legacy_parent_set_power_state(this,ordinal,device);\n'
-         '        if(status==kIOReturnSuccess) {\n'
-         '            if(ordinal==0){__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(true);}\n'
-         '            else if(ordinal==1 && !gPanelBlanked){__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(&sheng_display_standby_notify)sheng_display_standby_notify(false);}\n'
-         '        }\n'
-         '        native_legacy_pm_observed(4,status,ordinal);return status;\n',
-         '        IOReturn status=native_legacy_parent_set_power_state(this,ordinal,device);\n'
-         '        if(status==kIOReturnSuccess) {\n'
-         '            if(ordinal==0){__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);}\n'
-         '            else if(ordinal==1 && !gPanelBlanked){__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);}\n'
-         '            native_legacy_power_transition(ordinal!=0);\n'
-         '        }\n'
-         '        native_legacy_pm_observed(4,status,ordinal);return status;\n'),
         ('    IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {\n'
          '        if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID)return kIOReturnBadArgument;\n'
          '        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
@@ -1143,8 +1130,25 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
         ('            bool options=true;for(unsigned offset=kRequestOptions;offset<=kRequestOptions+8;offset+=4)options=options && word(offset)==0;\n'
          '            if(!none[0] && !none[1] && !none[2] && !none[3] && width && height && options &&\n'
          '               word(kRequestDims)==width && word(kRequestDims+4)==height && native_legacy_blank_state(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8))) {\n',
-         '            if(!none[0] && !none[1] && !none[2] && !none[3] && width && height &&\n'
-         '               native_legacy_blank_state(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8))) {\n'),
+         '            const baldur_swap_kind kind=baldur_swap_without_picture(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8));\n'
+         '            if(!none[0] && !none[1] && !none[2] && !none[3] && width && height && kind==kSwapQuiet) {\n'
+         '                reason=6;accepted=true;\n'
+         '            } else if(!none[0] && !none[1] && !none[2] && !none[3] && width && height && kind==kSwapBlack) {\n'),
+        # SwapKind.h: what the screen shows stays. Remembered from the check: the family changes the masks before the request is shown.
+        ('            addValidated(request);stat(0);', '            addValidated(request);markQuiet(request,reason==6);stat(0);'),
+        ('    void removeValidated(const OriginalLegacySwapRequest *request) {',
+         '    uint32_t quietSwaps;   // no initializer (see validatedAt): bit i: validated[i] changes nothing on the screen\n'
+         '    void markQuiet(const OriginalLegacySwapRequest *request,bool quiet) {\n'
+         '        for(unsigned i=0;i<8;++i)if(validated[i]==request)quietSwaps=quiet?quietSwaps|1u<<i:quietSwaps&~(1u<<i);\n'
+         '    }\n'
+         '    bool isQuiet(const OriginalLegacySwapRequest *request) const {\n'
+         '        for(unsigned i=0;i<8;++i)if(validated[i]==request)return quietSwaps>>i&1;\n'
+         '        return false;\n'
+         '    }\n'
+         '    void removeValidated(const OriginalLegacySwapRequest *request) {'),
+        ('        if(!surface) {\n            // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.\n',
+         '        if(isQuiet(request)){finishTransfer(request,true);return;}\n'
+         '        if(!surface) {\n            // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.\n'),
         ('        if(!request || !isValidated(request)){stat(4);return;}\n'
          '        if(presentNotDue(request))return;\n',
          '        if(!request){stat(4);return;}\n'
@@ -1210,6 +1214,12 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '               !native_legacy_surface_bounds(panelWidth(bw,bh),panelHeight(bw,bh),blank.v_rowBytes,'),
         ('                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {\n',
          '                bootMapping->getLength(),blank.v_rowBytes,panelWidth(bw,bh),panelHeight(bw,bh),0xff000000U)) {\n'),
+        # Black is the display's sleep only while nothing newer was accepted: "on" is told when a picture is accepted, so a black that was
+        # still queued then would say "off" after it, and with its display awake macOS never says "on" again. Both hold the work loop.
+        ('            if(&sheng_display_standby_notify)sheng_display_standby_notify(true);\n'
+         '            return;\n',
+         '            if(gPanelBlanked && &sheng_display_standby_notify)sheng_display_standby_notify(true);\n'
+         '            return;\n'),
         ('           video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||\n'
          '           !native_legacy_surface_bounds(width,height,video.v_rowBytes,',
          '           !panelIs(video,width,height) || video.v_depth!=32 || video.v_rotate ||\n'
@@ -1511,7 +1521,7 @@ def main():
     for source in (device / 'package/BaldurGopDisplay/GopDisplayStart.cpp', device / 'package/BaldurGopDisplay/GopDisplaySupport.cpp',
                    device / 'package/BaldurGopDisplay/PanelTurn.cpp', device / 'package/BaldurGopDisplay/PanelScan.cpp',
                    device / 'package/BaldurGopDisplay/PanelPace.cpp', device / 'package/BaldurGopDisplay/PanelLiftNode.cpp',
-                   device / 'package/BaldurGopDisplay/PanelHold.cpp',
+                   device / 'package/BaldurGopDisplay/PanelHold.cpp', device / 'package/BaldurGopDisplay/MacDisplayPower.cpp',
                    device / 'package/BaldurGopDisplay/QuietStart.cpp',
                    output / 'GopDisplayTraits.cpp'):
         obj = output / (source.stem + '.o')

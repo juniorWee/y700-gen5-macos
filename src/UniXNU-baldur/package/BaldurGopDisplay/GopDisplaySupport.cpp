@@ -28,6 +28,7 @@
 #include <pexpert/pexpert.h>
 #include <ptrauth.h>
 #include "GopDisplayTraits.h"
+#include "../BaldurPlatform/BaldurSwitch.h"
 
 namespace {
 /* IOMobileFramebufferLegacy instance +0x2380 (26C5035r): the word
@@ -536,8 +537,6 @@ extern "C" uint32_t native_legacy_surface_planes(OSObject *surface)
     return (uint32_t)surfaceField(surface, BALDUR_GOP_SURFACE_PLANES, BALDUR_GOP_SURFACE_PLANES_WIDTH);
 }
 
-extern "C" bool baldur_backlight_power(bool on);     // package/BaldurPlatform/BaldurScreen.cpp
-
 namespace {
 volatile uintptr_t gBootScanoutVa = 0;
 uint64_t gBootScanoutBytes = 0;
@@ -572,20 +571,41 @@ extern "C" void baldur_gop_blank_now(void)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-extern "C" void native_legacy_power_transition(bool on)
+/* How deep the panel sleeps while it is dark, and whether it wakes up from its reset (PanelScan.cpp, PanelSleep.h, PanelStart.h). */
+extern "C" bool baldur_panel_depth(uint32_t *depth, bool tell);
+extern "C" uint32_t baldur_panel_anew(const uint32_t *tell);
+namespace {
+struct sysctl_oid gPanelSleepOid;
+int panelSleepSysctl(struct sysctl_oid *oid, void *, int, struct sysctl_req *request)
 {
-    static int lastState = -1;
-    const int next = on ? 1 : 0;
-    if (lastState == next) {
-        return;
-    }
-    lastState = next;
-    printf("BALDUR GopDisplay: pm transition -> %s\n", on ? "ON" : "OFF");
-    (void)baldur_backlight_power(on);
+    int changed;
+    uint32_t now = 0, wanted;
+    (void)baldur_panel_depth(&now, false);
+    const int error = baldur_switch::number(oid, request, now, 0, 7, &wanted, &changed);
+    return error || !changed ? error : baldur_panel_depth(&wanted, true) ? 0 : ENOTSUP;
+}
+struct sysctl_oid gPanelStartOid;
+int panelStartSysctl(struct sysctl_oid *oid, void *, int, struct sysctl_req *request)
+{
+    int changed;
+    uint32_t wanted;
+    const int error = baldur_switch::number(oid, request, baldur_panel_anew(nullptr), 0, 1, &wanted, &changed);
+    if (!error && changed) (void)baldur_panel_anew(&wanted);
+    return error;
+}
+void publishPanelSwitches()
+{
+    baldur_switch::publish(gPanelSleepOid, "baldur_panelsleep", panelSleepSysctl, "The panel while it is dark: 0 only without light, 1 the glass sleeps, "
+                           "2 its links' clocks stand still as well, 3 the display controller's too, 4 their transmitters are off, 5 the controller's generators and supplies go down, 6 its way to the memory is given back, 7 the display's whole power is off", baldur_switch::Who::Screen);
+    baldur_switch::publish(gPanelStartOid, "baldur_panel_start", panelStartSysctl, "The panel wakes up: 0 out of its sleep, 1 from its reset, with everything Android's start has",
+                           baldur_switch::Who::Screen);
+}
 }
 
 extern "C" void native_legacy_registration_observed(IOService *display)
 {
+    static bool once;
+    if (!once) once = true, publishPanelSwitches();
     if (display) {
         printf("BALDUR GopDisplay: registered %s\n", display->getName());
     }
@@ -666,7 +686,7 @@ extern "C" void native_legacy_swap_validation_observed(bool accepted, unsigned r
 {
     /* Reasons: 1 gate off or no request, 2 no single surface, 3 layers/rects/
      * options/dimensions refused, 4 surface format/geometry/backing refused,
-     * 5 accepted blank swap, 0 accepted. */
+     * 5 accepted blank swap, 6 accepted and nothing new to show (SwapKind.h), 0 accepted. */
     if (accepted) {
         if (!gAcceptLogged) {
             gAcceptLogged = true;
@@ -1441,11 +1461,6 @@ extern "C" __attribute__((weak)) void sheng_dpu_vblank_arm(bool enable)
 extern "C" __attribute__((weak)) uint64_t sheng_dpu_vblank_last_abs(void)
 {
     return 0;
-}
-
-extern "C" __attribute__((weak)) void sheng_display_standby_notify(bool off)
-{
-    (void)off;
 }
 
 extern "C" __attribute__((weak)) void sheng_display_standby_wait_awake(void)
