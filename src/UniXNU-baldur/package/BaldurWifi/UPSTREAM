@@ -39,3 +39,9 @@ Licence of the files in this folder: BSD-2-Clause-Patent, see LICENSE; the patch
 core/0003 written here (2026-12-24): a faster AirDrop transfer with baldur-awdl-xfer; without the argument nothing changes.
 core/0004: UniXNU/Ath12kWifi eb9c033 (lihaoyun6, 28 December 2026): a cancel that meets its own running work comes back instead of stopping the radio;
     here it also takes out what waits in the queue, and prints the two places without their signature.
+core/0007, 0010, ath12k/0014 after UniXNU/Ath12kWifi 7a7ea62c (zus12873, 12 December 2026) and the order of Linux's ath12k/wow.c: the radio rests in a sleep of the
+    tablet, but stays joined; off without baldur-wifi-sleep. The test (tests/radio_rest.c) is ours.
+core/0008, LinkOff.h written here (2026-12-30) after Linux: ath12k/core.c (ath12k_core_suspend to ath12k_core_resume) for the order of the firmware's end and
+    new start, pcie-designware-host.c, pcie-qcom.c and phy-qcom-qmp-pcie.c for the link's. Off without baldur-wifi-sleep=2. core/0009, EndpointState.h: written here.
+ath12k/0009, its second form (2026-12-28): the firmware's offer of a country scan is taken out where it is read, so that no job waits for one when the radio goes off.
+LinkRest.h written here after the rules of the PCI Express specification and the numbers of Linux's drivers/pci/pcie/aspm.c. Off without baldur-wifi-link.

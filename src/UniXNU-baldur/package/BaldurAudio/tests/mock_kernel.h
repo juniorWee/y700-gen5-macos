@@ -35,6 +35,29 @@ enum {kIOMessageSystemWillPowerOff = 0x250, kIOMessageSystemWillSleep = 0x280, k
 struct SimTask;
 extern SimTask *const kernel_task;
 
+// A switch of the running system (BaldurPlatform/BaldurSwitch.h).
+#include <errno.h>
+#define kIOClientPrivilegeAdministrator "root"
+#define kIOClientPrivilegeConsoleUser "console"
+#define SYSCTL_HANDLER_ARGS (sysctl_oid *oidp, void *arg1, int arg2, sysctl_req *req)
+inline void *current_task() {return nullptr;}
+struct IOUserClient {static IOReturn clientHasPrivilege(void *, const char *) {return 0;}};
+struct sysctl_req {bool newptr; long long value; long long out;};
+struct sysctl_oid_list {int unused;};
+struct sysctl_oid {
+    sysctl_oid_list *oid_parent;
+    int oid_number, oid_kind;
+    const char *oid_name;
+    int (*oid_handler)(sysctl_oid *, void *, int, sysctl_req *);
+    const char *oid_fmt, *oid_descr;
+    int oid_version;
+};
+extern sysctl_oid_list sysctl__debug_children;
+enum {OID_AUTO = -1, CTLTYPE_INT = 2, CTLTYPE_STRING = 3, CTLFLAG_RD = 0x80000000, CTLFLAG_RW = 0x30000, CTLFLAG_ANYBODY = 0x10000000, CTLFLAG_LOCKED = 0x800000,
+      CTLFLAG_OID2 = 0x400000, SYSCTL_OID_VERSION = 1};
+void sysctl_register_oid(sysctl_oid *oid);
+int sysctl_io_number(sysctl_req *request, long long now, size_t bytes, void *value, int *changed);
+
 uint64_t mach_absolute_time(void);
 void absolutetime_to_nanoseconds(uint64_t ticks, uint64_t *ns);
 void clock_interval_to_deadline(uint32_t interval, uint32_t scale, uint64_t *deadline);

@@ -5,6 +5,7 @@
 #include "BaldurSdBoard.h"
 #include "BaldurSdIo.h"
 extern "C" {
+#include "ClockVotes.h"
 #include "QcomRpmh.h"
 extern volatile uint32_t sm8750_rpmh_drv2_owner;        // 0: nobody uses the request slot, else the mark of who does
 }
@@ -176,7 +177,10 @@ public:
         const Rate &wanted = kRates[index];
         const uint32_t source = (wanted.config >> 8) & 7u;
         const uint32_t vote = source == 6 ? 1u << 0 : source == 2 ? 1u << 9 : 0;
-        if (vote && !(votes_.get(PllVotes) & vote)) votes_.set(PllVotes, vote);
+        if (vote) {
+            const BaldurClockVotes turn;
+            votes_.set(PllVotes, vote);
+        }
         if (source == 2 && !pll_.wait(0, 1u << 31, 1u << 31, 2000, 10)) {       // GPLL9's lock bit
             sd_log("the PLL for %u Hz does not lock (%08x)", wanted.hz, pll_.get(0));
             return false;

@@ -1,0 +1,103 @@
+Subject: [PATCH] baldur: tell a board driver who keeps the cores awake (sysctl debug.baldur_wakers)
+
+The kernel counts for each thread how often an interrupt made it run, and keeps that to itself; for a timer's thread it does not say
+which function it was called for. package/BaldurIdle wants both by name, to find what wakes a dark tablet. The pointer is NULL until
+somebody asks: then these three places cost one load and one branch each.
+
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -842,6 +842,37 @@
+ }
+ 
+ /*
++ * baldur: who keeps the cores awake, told to package/BaldurIdle once somebody asks (sysctl debug.baldur_wakers). Kind 0: an interrupt makes
++ * THREAD run, FUNCTION is where it goes on; 1: a timer's thread calls FUNCTION; 2: a driver's timer calls FUNCTION. It is called with the
++ * thread's lock held and must not wait. NULL, the default: nobody asks.
++ */
++void (*baldur_waker)(uint32_t kind, thread_t thread, void *function) = NULL;
++
++/*
++ * baldur: where the kernel's stack of a THREAD lies that waits, and its last frame, for the same: what a nameless thread waits in. Its lock is
++ * held, so the stack stays. false: it has none, it goes on with a continuation.
++ */
++bool baldur_waiting_stack(thread_t thread, uintptr_t *low, uintptr_t *high, uintptr_t *frame);
++bool
++baldur_waiting_stack(thread_t thread, uintptr_t *low, uintptr_t *high, uintptr_t *frame)
++{
++#if __arm64__
++	const arm_kernel_saved_state_t *state = (const arm_kernel_saved_state_t *)thread->machine.kstackptr;
++
++	if (!thread->kernel_stack || !state) {
++		return false;
++	}
++	*low = (uintptr_t)thread->kernel_stack;
++	*high = *low + kernel_stack_size;
++	*frame = (uintptr_t)state->fp;
++	return true;
++#else
++	(void)thread; (void)low; (void)high; (void)frame;
++	return false;
++#endif
++}
++
++/*
+  *	thread_unblock:
+  *
+  *	Unblock thread on wake up.
+@@ -950,6 +981,10 @@
+ 	 */
+ 
+ 	if (__improbable(aticontext && !(thread_get_tag_internal(thread) & THREAD_TAG_CALLOUT))) {
++		void (*waker)(uint32_t, thread_t, void *) = os_atomic_load(&baldur_waker, acquire);
++		if (__improbable(waker != NULL)) {
++			waker(0, thread, (void *)thread->continuation);
++		}
+ 		DTRACE_SCHED2(iwakeup, struct thread *, thread, struct proc *, current_proc());
+ 
+ 		uint64_t ttd = current_processor()->timer_call_ttd;
+--- a/osfmk/kern/thread_call.c
++++ b/osfmk/kern/thread_call.c
+@@ -1663,6 +1663,8 @@
+ 
+ 	return repend;
+ }
++
++extern void (*baldur_waker)(uint32_t kind, thread_t thread, void *function);    /* sched_prim.c */
+ 
+ /*
+  * thread_call_invoke
+@@ -1805,6 +1807,11 @@
+ 
+ 		thc_state.thc_call_start = mach_absolute_time();
+ 
++		void (*waker)(uint32_t, thread_t, void *) = os_atomic_load(&baldur_waker, acquire);
++		if (__improbable(waker != NULL && self->callout_woken_from_icontext)) {
++			waker(1, self, (void *)func);
++		}
++
+ 		thread_call_invoke(func, param0, param1, call);
+ 
+ 		thc_state.thc_call = NULL;
+--- a/iokit/Kernel/IOTimerEventSource.cpp
++++ b/iokit/Kernel/IOTimerEventSource.cpp
+@@ -101,6 +101,8 @@
+ // the timeout interval expires.
+ //
+ 
++extern "C" void (*baldur_waker)(uint32_t kind, thread_t thread, void *function);        // osfmk/kern/sched_prim.c
++
+ __inline__ void
+ IOTimerEventSource::invokeAction(IOEventSource::Action _action, IOTimerEventSource * ts,
+     OSObject * _owner, IOWorkLoop * _workLoop)
+@@ -114,6 +116,11 @@
+ 		address = ptrauth_nop_cast(void *, _action);
+ 	}
+ 
++	void (*waker)(uint32_t, thread_t, void *) = __atomic_load_n(&baldur_waker, __ATOMIC_ACQUIRE);
++	if (__improbable(waker != NULL)) {
++		waker(2, current_thread(), address);
++	}
++
+ 	if (trace) {
+ 		IOTimeStampStartConstant(IODBG_TIMES(IOTIMES_ACTION),
+ 		    VM_KERNEL_ADDRHIDE(address),

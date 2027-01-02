@@ -1,7 +1,7 @@
 Changes to https://github.com/UniXNU/ShengUfs at 31f953f472bc6c06a0483585583283a7fb3ff2ce
 
 diff --git a/NativeUfs.cpp b/NativeUfs.cpp
-index f40f0a9..2854e3a 100644
+index f40f0a9..abbbee3 100644
 --- a/NativeUfs.cpp
 +++ b/NativeUfs.cpp
 @@ -15,6 +15,7 @@
@@ -38,13 +38,18 @@ index f40f0a9..2854e3a 100644
      panic ("NATIVE_UFS cb: unexpected geometry idr1=%08x", idr1);
    }
    unsigned cbarZero = 0, sctlrZero = 0, mSet = 0, bothZero = 0;
-@@ -1093,7 +1094,34 @@ static bool hostInterruptMode (void);
+@@ -1093,7 +1094,39 @@ static bool hostInterruptMode (void);
  static void hostWaitCompletion (unsigned slot, uint32_t seen, uint64_t started);
  static void hostWaitDone (uint64_t started);
  static uint64_t hostDmaAddress (const void *va);
 -#include "RootCommands.h"
 +#include "PinnedMap.h"
 +#include "RootCommands.h"   // and RootRecover.h
++#include "RootRest.h"
++static ufs_rest::Kept gRest;
++static uintptr_t gRestPages[2];      // of the clock controller: 0x77000 and 0x9e000
++static uintptr_t gRestReference;                       // TCSR, its reference clocks
++static bool gLinkAsked = false;      // a thread is in the middle of a command to the link: the rest must not write over it
 +
 +// baldur: result of the HIBERN8 exit (bits 0-7 UIC result code, 0x100 UCCS seen, 0x200 UHXS seen, 0x400 UCRDY was clear,
 +// bits 16-18 HCS.UPMCRS after), shown in the storage diagnostics.
@@ -74,7 +79,7 @@ index f40f0a9..2854e3a 100644
  
  // ---- Completion interrupt ------------------------------------------------------------------------------------------
  // The controller's interrupt (GIC SPI 265, level) with only UTRCS enabled (IE bit 0), as in UFSHCI's legacy doorbell mode under Linux
-@@ -1196,7 +1224,7 @@ static void hostInterrupt (void *)
+@@ -1196,7 +1229,7 @@ static void hostInterrupt (void *)
    }
    __atomic_add_fetch (&gIrqCount, 1, __ATOMIC_RELEASE);
    __atomic_fetch_add (&native_ufs_irqs, 1, __ATOMIC_RELAXED);
@@ -83,7 +88,7 @@ index f40f0a9..2854e3a 100644
    const uint64_t now = done ? mach_absolute_time () : 0;
    while (done) {
      const unsigned entry = static_cast<unsigned> (__builtin_ctz (done));
-@@ -1256,6 +1284,8 @@ static void ufsSmmuRollbackBypass (uintptr_t cb)
+@@ -1256,6 +1289,8 @@ static void ufsSmmuRollbackBypass (uintptr_t cb)
    write32 (cb, 0x7f0, 0);
    __asm__ volatile ("dsb sy; isb" ::: "memory");
    for (unsigned spin = 0; spin < 100000U && (read32 (cb, 0x7f4) & 1U); ++spin) { }
@@ -92,7 +97,7 @@ index f40f0a9..2854e3a 100644
  }
  
  static bool enableUfsStage1Coherent (uint64_t probePhys)
-@@ -1279,11 +1309,22 @@ static bool enableUfsStage1Coherent (uint64_t probePhys)
+@@ -1279,11 +1314,22 @@ static bool enableUfsStage1Coherent (uint64_t probePhys)
    ufsSmmuFillIdentityL1 (l1, tblPa);
    cacheCivac (l1, 4096);
  
@@ -117,7 +122,7 @@ index f40f0a9..2854e3a 100644
    write32 (cb, 0x10, tcr2);
    write32 (cb, 0x30, kUfsSmmuTcr36);
    write32 (cb, 0x38, kUfsSmmuMairWb);
-@@ -1296,7 +1337,8 @@ static bool enableUfsStage1Coherent (uint64_t probePhys)
+@@ -1296,7 +1342,8 @@ static bool enableUfsStage1Coherent (uint64_t probePhys)
    }
    const uint32_t fsrPre = read32 (cb, 0x58);
    if (fsrPre & kUfsSmmuFaults) write32 (cb, 0x58, fsrPre);
@@ -127,7 +132,7 @@ index f40f0a9..2854e3a 100644
      ufsSmmuRollbackBypass (cb);
      tbl->release ();
      return false;
-@@ -1319,6 +1361,7 @@ static bool enableUfsStage1Coherent (uint64_t probePhys)
+@@ -1319,6 +1366,7 @@ static bool enableUfsStage1Coherent (uint64_t probePhys)
      return false;
    }
    gUfsSmmuTable = tbl;
@@ -135,7 +140,7 @@ index f40f0a9..2854e3a 100644
    return true;
  }
  
-@@ -1393,6 +1436,7 @@ static bool probeUfsCoherence (unsigned regionSlots, unsigned entries, bool wide
+@@ -1393,6 +1441,7 @@ static bool probeUfsCoherence (unsigned regionSlots, unsigned entries, bool wide
    }
    if (ref) IOFree (ref, 4096);
    gUfsCoherentProbed = outcome;
@@ -143,7 +148,7 @@ index f40f0a9..2854e3a 100644
    return usable;
  }
  
-@@ -1444,6 +1488,7 @@ extern "C" int native_ufs_ah8_control (int set, int value)
+@@ -1444,6 +1493,7 @@ extern "C" int native_ufs_ah8_control (int set, int value)
    if (__atomic_load_n (&gUfsAh8Cap, __ATOMIC_ACQUIRE) == 0U) return -3;
    const uint32_t enc = ufsAhitEncodeMs (static_cast<uint32_t> (value));
    IOLockLock (gHost.lock);
@@ -151,7 +156,7 @@ index f40f0a9..2854e3a 100644
    write32 (gHost.hc, 0x18, enc);
    __asm__ volatile ("dsb sy" ::: "memory");
    const uint32_t rb = read32 (gHost.hc, 0x18);
-@@ -1476,6 +1521,73 @@ static void hostConfigureWriteBooster (void)
+@@ -1476,6 +1526,76 @@ static void hostConfigureWriteBooster (void)
      });
  }
  
@@ -173,6 +178,9 @@ index f40f0a9..2854e3a 100644
 +  IODelay (20);
 +  return true;
 +}
++// For who watches the storage from outside (SourceStorage.cpp): how many repairs there were, twice, and 1 more while one goes on; each ends by itself.
++extern "C" uint32_t native_ufs_repairs (void) { return static_cast<uint32_t> (gRecoverStats.events << 1) | (__atomic_load_n (&gRecoverBusy, __ATOMIC_ACQUIRE) != 0); }
++
 +// debug.baldur_ufs_recover_test: 1 the next READ(10) counts as never completed and is taken back, 2 it leads to a host reset, 3 to one with the
 +// device's reset line. Reads as the test that still waits for its read, or 0.
 +extern "C" int native_ufs_recover_test (int level)
@@ -225,7 +233,7 @@ index f40f0a9..2854e3a 100644
  // The request list on a write-combined page of its own (RootTransportLayout.h): every entry serves a slot, and region A's slots use
  // entries 0..n-1. With 32 entries and region A's 16 slots, region B adds slots 16..31. Any refusal (allocation, address beyond the
  // stream's bypass width or 32 bits without 64-bit addressing, mapping) keeps region A's list and entries 0, 2, ...
-@@ -1832,6 +1944,11 @@ static bool hostBringUp (const char **why)
+@@ -1832,6 +1952,11 @@ static bool hostBringUp (const char **why)
    }
    hostSlotsUpgrade (regionSlots, entries, wide, !ufsCoherenceWanted ());
    if (!hostStartQueue (why)) return false;
@@ -237,7 +245,7 @@ index f40f0a9..2854e3a 100644
    gRootDiagnostic.stage = "NOP OUT";
    // NOP OUT proves the transport before touching the SCSI layer.
    if (hostNop () != kIOReturnSuccess) {
-@@ -1872,6 +1989,7 @@ static bool hostBringUp (const char **why)
+@@ -1872,6 +1997,7 @@ static bool hostBringUp (const char **why)
        hostEnableInterrupt ();
        hostConfigureAutoHibern8 ();
        hostConfigureWriteBooster ();
@@ -245,8 +253,11 @@ index f40f0a9..2854e3a 100644
        return true;
      }
      if (gHost.poisoned) break;
-@@ -2396,7 +2514,8 @@ extern "C" int native_ufs_dme_get (uint32_t attribute, uint32_t selector, uint32
+@@ -2394,9 +2520,11 @@ extern "C" int native_ufs_dme_get (uint32_t attribute, uint32_t selector, uint32
+ {
+   if (!gHost.ready || !value || gHostPanic) return 0;
    IOLockLock (gHost.lock);
++  __atomic_store_n (&gLinkAsked, true, __ATOMIC_SEQ_CST);
    int ok = 0;
    *value = 0xffffffffU;
 -  if (hostWaitRegister (0x30, 1U << 3, 1U << 3)) {
@@ -255,7 +266,96 @@ index f40f0a9..2854e3a 100644
      hostWrite (0x20, 1U << 10);                       // clear a stale UIC completion
      hostWrite (0x94, (attribute << 16) | (selector & 0xffff));
      hostWrite (0x98, 0);
-@@ -2576,6 +2695,12 @@ static void rootDiagnosticFailure (const char *reason)
+@@ -2409,10 +2537,79 @@ extern "C" int native_ufs_dme_get (uint32_t attribute, uint32_t selector, uint32
+       hostWrite (0x20, 1U << 10);
+     }
+   }
++  __atomic_store_n (&gLinkAsked, false, __ATOMIC_SEQ_CST);
+   IOLockUnlock (gHost.lock);
+   return ok;
+ }
+ 
++// ---- The storage in macOS's sleep (RootRest.h) ----------------------------------------------------------------------
++struct UfsRestPort {
++  uint32_t rd (uint32_t at) const { return read32 (gHost.hc, at); }
++  void wr (uint32_t at, uint32_t value) const { hostWrite (at, value); }
++  static uintptr_t page (uint32_t at) { return at >= 0x9e000 ? gRestPages[1] - 0x9e000 : gRestPages[0] - 0x77000; }
++  uint32_t clock (uint32_t at) const { return read32 (page (at), at); }
++  void clock (uint32_t at, uint32_t value) const
++  {
++    __asm__ volatile ("dsb sy" ::: "memory");
++    write32 (page (at), at, value);
++    (void) read32 (page (at), at);                      // it has arrived
++  }
++  bool reference () const { return read32 (gRestReference, 0x54) & 1; }          // TCSR, tcsr_ufs_clkref_en: bit 0, the rest is not ours
++  void reference (bool on) const
++  {
++    __asm__ volatile ("dsb sy" ::: "memory");
++    write32 (gRestReference, 0x54, (read32 (gRestReference, 0x54) & ~1U) | (on ? 1U : 0U));
++    (void) read32 (gRestReference, 0x54);
++  }
++  uint32_t smmu (uint32_t at) const { return read32 (gHost.smmu, at); }
++  uint32_t bank (unsigned n) const { static constexpr uint16_t kAt[] = { 0x00, 0x20, 0x30 }; return read32 (gHost.cb, kAt[n]); }   // SCTLR, TTBR0, TCR
++  static void us (unsigned n)                           // by the counter: the kernel's clock stands still
++  {
++    uint64_t from, at, hz;
++    __asm__ volatile ("isb\n\tmrs %0, cntvct_el0\n\tmrs %1, cntfrq_el0" : "=r" (from), "=r" (hz));
++    do __asm__ volatile ("isb\n\tmrs %0, cntvct_el0" : "=r" (at)); while (at - from < n * hz / 1000000 + 1);
++  }
++  // To the chip, in the slot that is kept for a crash: a stopped thread may have half a command in any other.
++  uint32_t packet (uint8_t type, const uint8_t *body) const { return hostStillPut (type, body); }
++  int answer (uint8_t type, uint32_t *value) const { return hostStillTake (type, value); }
++};
++static_assert (ufs_rest::kNotYet == kNoAnswerYet);
++// A thread, before the first rest: the clocks' registers. How deep this storage can rest of what is WANTED; 0: not at all.
++extern "C" unsigned native_ufs_rest_open (unsigned wanted)
++{
++  const unsigned able = wanted < ufs_rest::kChip || gSlotCount > 1 ? wanted : unsigned (ufs_rest::kReference);      // the chip's command needs a slot of its own
++  if (gRestPages[1]) return able;
++  if (!gHost.ready || gHost.poisoned || !gHost.smmu || !gHost.cb) return 0;
++  static OSSharedPtr<IOMemoryMap> maps[3];
++  gRestPages[0] = mapPhys (GCC_BASE + 0x77000, 0x1000, maps[0]);
++  if (!gRestReference) gRestReference = mapPhys (0x1fd5000, 0x1000, maps[2]);
++  if (gRestPages[0] && gRestReference) gRestPages[1] = mapPhys (GCC_BASE + 0x9e000, 0x1000, maps[1]);
++  return gRestPages[1] ? able : 0;
++}
++// The last core, all others stopped, interrupts masked. nullptr: at rest. Else why not; it works on, unless native_ufs_resting says otherwise.
++extern "C" const char *native_ufs_rest (unsigned depth, uint32_t *code)     // ufs_rest::Depth
++{
++  *code = 0;
++  if (!gRestPages[1] || !gHost.ready || gHost.poisoned || gHostPanic) return "it is not open";
++  if (gRest.resting) return "it rests already";
++  if (__atomic_load_n (&gRecoverBusy, __ATOMIC_ACQUIRE) || (__atomic_load_n (&gOutstanding, __ATOMIC_ACQUIRE) & kUfsGate)) return "a repair is under way";
++  if (__atomic_load_n (&gLinkAsked, __ATOMIC_ACQUIRE)) return "a thread was stopped while it spoke to the link";
++  UfsRestPort port;
++  const char *why = ufs_rest::down (port, gRest, static_cast<ufs_rest::Depth> (depth));
++  *code = why ? gRest.code : (gRest.timed ? 1U : 0U) | static_cast<uint32_t> (gRest.domains) << 1 | (gRest.reference ? 8U : 0U) |
++                             (gRest.chip ? 16U : 0U) | gRest.refused << 8;                      // the chip sleeps, or why it would not
++  return why;
++}
++// The same core, before any other runs. Not nullptr: nobody may use the storage again, and only a restart helps.
++extern "C" const char *native_ufs_wake (uint32_t *code)
++{
++  UfsRestPort port;
++  const char *why = ufs_rest::up (port, gRest);
++  *code = gRest.code;
++  return why;
++}
++extern "C" bool native_ufs_resting (void) { return gRest.resting; }
++
+ // Command slots: in use, the most taken at once, takes that waited for a free slot (RootCommands.h), for the log.
+ extern "C" void native_ufs_slot_stats (uint32_t *slots, uint32_t *peak, uint64_t *waits)
+ {
+@@ -2427,6 +2624,8 @@ extern "C" int native_ufs_log_sync (void)
+ // From a panic, before the log writes that keep its message: later host commands no longer wait on the host lock. 1 = the log is open.
+ extern "C" int native_ufs_log_panic (void)
+ {
++  UfsRestPort port;
++  if (!ufs_rest::forCrash (port, gRest)) return 0;      // without its clocks the controller answers nobody, and the core that asks would stand still
+   gHostPanic = true;
+   return gLogRegionBlocks != 0;
+ }
+@@ -2576,6 +2775,12 @@ static void rootDiagnosticFailure (const char *reason)
    gRootDiagnostic.failures = native_ufs_block_failures;
    formatUfsRootDiagnostics (gRootDiagnosticText, sizeof (gRootDiagnosticText), gRootDiagnostic, reason);
    strlcat (gRootDiagnosticText, gRootMediaText, sizeof (gRootDiagnosticText));
@@ -268,7 +368,7 @@ index f40f0a9..2854e3a 100644
    panic ("%s", gRootDiagnosticText);
  }
  
-@@ -2855,11 +2980,11 @@ bool NativeUfsBlock::configureVerification ()
+@@ -2855,11 +3060,11 @@ bool NativeUfsBlock::configureVerification ()
    }
    gRootDiagnostic.stage = "policy storage";
    vm_size_t tableBytes = round_page (static_cast<vm_size_t> (manifestBytes));
@@ -282,7 +382,7 @@ index f40f0a9..2854e3a 100644
    gRootDiagnostic.stage = "policy allocation";
    if (kmem_alloc (kernel_map, &verifiedStorage, verifiedStorageBytes,
                    static_cast<kma_flags_t> (KMA_KOBJECT | KMA_DATA), VM_KERN_MEMORY_SECURITY) != KERN_SUCCESS) {
-@@ -3132,7 +3257,7 @@ extern "C" void native_ufs_stats_text (char *out, size_t size)
+@@ -3132,7 +3337,7 @@ extern "C" void native_ufs_stats_text (char *out, size_t size)
    const uint64_t now = mach_absolute_time ();
    for (unsigned slot = 0; slot < kSlots; ++slot) {
      const uint64_t at = __atomic_load_n (&gSlotIssuedAt[slot], __ATOMIC_RELAXED);
@@ -291,7 +391,7 @@ index f40f0a9..2854e3a 100644
    }
    snprintf (out, size, "UFS direct=%llu staged=%llu busy=%llu long=%c/%u pauses=%llu/%lluus spins=%llu/%lluus yields=%llu "
              "done=%llu/%llu/%llu/%llu/%llu old=%llu/%x/%u takers=%u poison=%u/%x/%x irqs=%llu sleeps=%llu wakes=%llu/%lluus "
-@@ -3153,6 +3278,14 @@ extern "C" void native_ufs_stats_text (char *out, size_t size)
+@@ -3153,6 +3358,14 @@ extern "C" void native_ufs_stats_text (char *out, size_t size)
              __atomic_load_n (&gUfsAh8Reg, __ATOMIC_RELAXED));
  }
  
@@ -306,7 +406,7 @@ index f40f0a9..2854e3a 100644
  void NativeUfsBlock::free ()
  {
  #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
-@@ -3537,7 +3670,8 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -3537,7 +3750,8 @@ bool NativeUfs::startRoot (IOService *provider)
      IOFree (layout, sizeof (RootLayout));
      return false;
    }
@@ -317,7 +417,7 @@ index f40f0a9..2854e3a 100644
    gRootObjects = layout->objects;
    for (unsigned i = 0; i < layout->objects; ++i) gRootObject[i] = layout->object[i];
 diff --git a/RootCommands.h b/RootCommands.h
-index 565c864..309552e 100644
+index 565c864..65a1285 100644
 --- a/RootCommands.h
 +++ b/RootCommands.h
 @@ -18,11 +18,17 @@ static bool gUfsCoherent = false;
@@ -528,7 +628,50 @@ index 565c864..309552e 100644
      if (quarantine) {
        gHost.poisoned = true;
        gHost.ready = false;
-@@ -497,59 +564,90 @@ static bool hostRetryable (IOReturn status, uint32_t scsi, unsigned attempt)
+@@ -320,6 +387,22 @@ static IOReturn hostScsiIssue (const UfsSlot &slot, uint8_t lun, const uint8_t *
+   return hostIssue (slot, direction ? direction : 0U, dataBytes, timeoutUs, deadline, &ocs, prd, prds, buffer, quarantine);
+ }
+ 
++// What the device said about a command it did not do: key << 16 | code << 8 | qualifier, 0 if nothing. False: the answer is not one.
++static bool hostSense (const uint8_t *rsp, uint32_t *said)
++{
++  const unsigned length = (unsigned (rsp[10]) << 8) | rsp[11];
++  *said = 0;
++  if (!length) return true;
++  const unsigned senseLength = (unsigned (rsp[32]) << 8) | rsp[33];
++  if (length < 2 || senseLength > length - 2) return false;
++  const uint8_t *sense = rsp + 34;
++  if (senseLength >= 14 && ((sense[0] & 0x7f) == 0x70 || (sense[0] & 0x7f) == 0x71))
++    *said = (uint32_t (sense[2] & 15) << 16) | (uint32_t (sense[12]) << 8) | sense[13];
++  else if (senseLength >= 4 && ((sense[0] & 0x7f) == 0x72 || (sense[0] & 0x7f) == 0x73))
++    *said = (uint32_t (sense[1] & 15) << 16) | (uint32_t (sense[2]) << 8) | sense[3];
++  return true;
++}
++
+ static IOReturn hostScsiAwait (const UfsSlot &slot, uint8_t lun, uint32_t dataBytes, uint64_t deadline, uint32_t *scsiStatus,
+                                const void *buffer = nullptr, unsigned direction = 2)
+ {
+@@ -334,16 +417,9 @@ static IOReturn hostScsiAwait (const UfsSlot &slot, uint8_t lun, uint32_t dataBy
+   *scsiStatus = (uint32_t (rsp[6]) << 8) | rsp[7];
+   gRootDiagnostic.scsi = *scsiStatus;
+   gRootDiagnostic.residual = loadBe32 (rsp + 12);
+-  unsigned length = (unsigned (rsp[10]) << 8) | rsp[11];
+-  if (length) {
+-    unsigned senseLength = (unsigned (rsp[32]) << 8) | rsp[33];
+-    if (length < 2 || senseLength > length - 2) return hostProtocolError (4);
+-    const uint8_t *sense = rsp + 34;
+-    if (senseLength >= 14 && ((sense[0] & 0x7f) == 0x70 || (sense[0] & 0x7f) == 0x71))
+-      gRootDiagnostic.sense = (uint32_t (sense[2] & 15) << 16) | (uint32_t (sense[12]) << 8) | sense[13];
+-    else if (senseLength >= 4 && ((sense[0] & 0x7f) == 0x72 || (sense[0] & 0x7f) == 0x73))
+-      gRootDiagnostic.sense = (uint32_t (sense[1] & 15) << 16) | (uint32_t (sense[2]) << 8) | sense[3];
+-  }
++  uint32_t sense;
++  if (!hostSense (rsp, &sense)) return hostProtocolError (4);
++  if (sense) gRootDiagnostic.sense = sense;
+   if (!*scsiStatus && ((rsp[1] & 0x60) || gRootDiagnostic.residual)) return hostProtocolError (6);
+   IOReturn result = *scsiStatus == 0 ? kIOReturnSuccess : kIOReturnNotReady;
+   gRootDiagnostic.result = static_cast<uint32_t> (result);
+@@ -497,59 +573,90 @@ static bool hostRetryable (IOReturn status, uint32_t scsi, unsigned attempt)
  // The PRDT of a buffer for zero copy: its pages' DMA addresses (hostDmaAddress, supplied by the port; 0 = not reachable), adjacent
  // pages merged. 0 when the buffer does not qualify (not page aligned, a partial page, longer than kXferMax, an unreachable page, more
  // than kMaxPrds entries): the caller then uses the slot's data area.
@@ -652,7 +795,7 @@ index 565c864..309552e 100644
  }
  
  // A pooled slot only when one is free now: never waits, never in a panic. A caller that already holds slots must not queue behind takers
-@@ -583,7 +681,6 @@ static IOReturn hostReadRuns (uint8_t lun, const UfsReadRun *runs, unsigned coun
+@@ -583,7 +690,6 @@ static IOReturn hostReadRuns (uint8_t lun, const UfsReadRun *runs, unsigned coun
      if (!runs[i].dst || !runs[i].blocks || runs[i].lba > 0xffffffffULL - (runs[i].blocks - 1)) return kIOReturnBadArgument;
    }
    IOReturn result = kIOReturnSuccess;
@@ -660,7 +803,7 @@ index 565c864..309552e 100644
    for (unsigned base = 0; base < count; base += kReadPipe) {
      const unsigned n = count - base < kReadPipe ? count - base : kReadPipe;
      UfsSlot slot[kReadPipe];
-@@ -593,15 +690,21 @@ static IOReturn hostReadRuns (uint8_t lun, const UfsReadRun *runs, unsigned coun
+@@ -593,15 +699,21 @@ static IOReturn hostReadRuns (uint8_t lun, const UfsReadRun *runs, unsigned coun
      for (unsigned i = 0; i < n; ++i) {
        const UfsReadRun &r = runs[base + i];
        if (r.blocks > kXferMax / 4096) continue;
@@ -686,7 +829,7 @@ index 565c864..309552e 100644
                           prds ? r.dst : nullptr) == kIOReturnSuccess) {
          inFlight[i] = true;
          zeroCopy[i] = prds != 0;
-@@ -636,6 +739,9 @@ static uint64_t gStoreFirst = 0, gStoreBlocks = 0, gLogFirst = 0, gLogBlocks = 0
+@@ -636,6 +748,9 @@ static uint64_t gStoreFirst = 0, gStoreBlocks = 0, gLogFirst = 0, gLogBlocks = 0
  
  static bool hostLogOpen (uint64_t first, uint64_t blocks)
  {
@@ -696,7 +839,7 @@ index 565c864..309552e 100644
    if (gLogOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
    if (gStoreOpen && first < gStoreFirst + gStoreBlocks && gStoreFirst < first + blocks) return false;
    gLogFirst = first;
-@@ -652,6 +758,9 @@ static bool hostInWindow (uint64_t lba, uint32_t blocks)
+@@ -652,6 +767,9 @@ static bool hostInWindow (uint64_t lba, uint32_t blocks)
  
  static bool hostStoreOpen (uint64_t first, uint64_t blocks)
  {
@@ -706,7 +849,7 @@ index 565c864..309552e 100644
    if (gStoreOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
    if (gLogOpen && first < gLogFirst + gLogBlocks && gLogFirst < first + blocks) return false;
    gStoreFirst = first;
-@@ -661,36 +770,77 @@ static bool hostStoreOpen (uint64_t first, uint64_t blocks)
+@@ -661,36 +779,77 @@ static bool hostStoreOpen (uint64_t first, uint64_t blocks)
  }
  
  // WRITE(10) of `blocks` 4096-byte blocks from src to lba on LUN 0; the range must lie inside one open window.
@@ -807,7 +950,7 @@ index 565c864..309552e 100644
  }
  
  // SYNCHRONIZE CACHE(10) for the whole LUN: every write that completed before this call is on the medium when it returns.
-@@ -702,12 +852,13 @@ static IOReturn hostSyncCache (void)
+@@ -702,12 +861,13 @@ static IOReturn hostSyncCache (void)
    uint8_t cdb[10] = { 0x35 };
    uint32_t scsi = 0;
    IOReturn status;
@@ -823,7 +966,7 @@ index 565c864..309552e 100644
  }
  
  // Runtime UFS Read Descriptor (opcode 0x01) on a pooled slot: safe alongside active block I/O.
-@@ -786,7 +937,7 @@ static bool hostRestartQueue (const char **why, SetUp setUp)
+@@ -786,7 +946,7 @@ static bool hostRestartQueue (const char **why, SetUp setUp)
      }
    }
    hostWrite (0x20, read32 (gHost.hc, 0x20));
@@ -832,7 +975,7 @@ index 565c864..309552e 100644
    if (!hostStopQueue (why)) return false;
    setUp ();
    if (!hostStartQueue (why)) return false;
-@@ -811,20 +962,25 @@ static bool hostProbeSnoop (uint8_t *probe, uint64_t phys, const uint8_t *ref, F
+@@ -811,20 +971,25 @@ static bool hostProbeSnoop (uint8_t *probe, uint64_t phys, const uint8_t *ref, F
    bool ok = true;
    gUfsCoherent = false;
    gUfsProbing = true;
@@ -861,7 +1004,7 @@ index 565c864..309552e 100644
    if (!ok) cacheCivac (probe, 4096);
    gUfsCoherent = ok && !gHost.poisoned;
    return gUfsCoherent;
-@@ -1071,3 +1227,5 @@ static IOReturn hostQuerySetWbFlagSafe (uint8_t idn)
+@@ -1071,3 +1236,5 @@ static IOReturn hostQuerySetWbFlagSafe (uint8_t idn)
    if (rsp[12] != 0x06 || rsp[13] != idn || rsp[14] || rsp[15]) return rpmbReject (5);
    return rsp[6] ? kIOReturnError : kIOReturnSuccess;
  }
@@ -992,10 +1135,10 @@ index 0000000..fdf2574
 +}
 diff --git a/RootRecover.h b/RootRecover.h
 new file mode 100644
-index 0000000..7d15aee
+index 0000000..e9f29f0
 --- /dev/null
 +++ b/RootRecover.h
-@@ -0,0 +1,906 @@
+@@ -0,0 +1,931 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// baldur: error recovery of the command path (included at the end of RootCommands.h; boot-arg native-ufs-recover: 0 off, 1 report only, 2 on).
 +//
@@ -1201,11 +1344,11 @@ index 0000000..7d15aee
 +
 +// ---- The recovery's own commands ----------------------------------------------------------------------------------------
 +// Without data, on the slot kept for the panic path (in a panic on slot 0: nothing else runs), past the gate. -1: no answer. NOP OUT: 0.
-+// Query (body: opcode, idn): the response code, *value. SCSI (body: 6 bytes): the status.
-+static int hostOwn (uint8_t type, uint8_t lun, const uint8_t *body, unsigned ms, uint32_t *value = nullptr)
++// Query (body: opcode, idn): the response code, *value. SCSI (body: 6 bytes): the status, *value the sense bytes.
++// In two halves, because the last core uses them too, when all others stand still for macOS's sleep (RootRest.h): it waits by the counter.
++static constexpr int kNoAnswerYet = -2;
++static void hostOwnPut (const UfsSlot &slot, uint8_t type, uint8_t lun, const uint8_t *body)
 +{
-+  const UfsSlot slot = ufsSlot (gHostPanic ? 0 : gSlotCount - 1);
-+  if (hostDoorbell (slot)) return -1;
 +  uint32_t *words = reinterpret_cast<uint32_t *> (slot.ucd);
 +  for (unsigned i = 0; i < kPrdtOffset / 4; ++i) words[i] = 0;
 +  const uint8_t tag = static_cast<uint8_t> (slot.entry);
@@ -1213,7 +1356,7 @@ index 0000000..7d15aee
 +  slot.ucd[2] = lun;
 +  slot.ucd[3] = tag;
 +  if (type == 0x16) {
-+    slot.ucd[5] = body[0] == 0x06 ? 0x81 : 0x01;
++    slot.ucd[5] = body[0] == 0x06 || body[0] == 0x07 ? 0x81 : 0x01;          // SET and CLEAR FLAG write
 +    slot.ucd[12] = body[0];
 +    slot.ucd[13] = body[1];
 +  } else if (type == 0x01) {
@@ -1231,15 +1374,38 @@ index 0000000..7d15aee
 +  if (!gListUncached && !gUfsCoherent) cacheCivac (slot.utrd, 32);
 +  cacheCivac (slot.ucd, kPrdtOffset);
 +  if (gUfsCoherent) ufsCoherentRelease ();
++}
++static int hostOwnTake (const UfsSlot &slot, uint8_t type, uint32_t *value)
++{
++  if (hostFatal ()) return -1;
++  if (hostDoorbell (slot)) return kNoAnswerYet;
++  const uint32_t ocs = hostOcs (slot);
++  if (ocs == 15) return kNoAnswerYet;
++  if (ocs) return -1;
++  if (gUfsCoherent) ufsCoherentAcquire (); else cacheInvalidate (slot.ucd, kPrdtOffset);
++  const uint8_t *rsp = slot.ucd + kRspOffset;
++  if (rsp[0] != type + 0x20 || rsp[3] != static_cast<uint8_t> (slot.entry)) return -1;
++  if (type == 0x01) {
++    uint32_t sense;
++    if (!hostSense (rsp, &sense)) return -1;
++    if (value) *value = sense;
++  } else if (value) {
++    *value = loadBe32 (rsp + 20);
++  }
++  return type == 0x16 ? rsp[6] : rsp[6] << 8 | rsp[7];
++}
++static int hostOwn (uint8_t type, uint8_t lun, const uint8_t *body, unsigned ms, uint32_t *value = nullptr)
++{
++  const UfsSlot slot = ufsSlot (gHostPanic ? 0 : gSlotCount - 1);
++  if (hostDoorbell (slot)) return -1;
++  hostOwnPut (slot, type, lun, body);
 +  uint64_t deadline = 0;
 +  clock_interval_to_deadline (ms * 1000, kMicrosecondScale, &deadline);
 +  hostWrite (0x58, slot.bit);
-+  uint32_t ocs = 15;
-+  for (unsigned polls = 0; ocs == 15; ++polls) {
++  for (unsigned polls = 0;; ++polls) {
 +    const bool late = mach_absolute_time () >= deadline;
-+    if (hostFatal ()) return -1;
-+    if (!hostDoorbell (slot)) ocs = hostOcs (slot);
-+    if (ocs != 15) break;
++    const int answer = hostOwnTake (slot, type, value);
++    if (answer != kNoAnswerYet) return answer;
 +    if (late) {
 +      hostWrite (0x5c, ~slot.bit);
 +      hostWaitBits (0x58, slot.bit, 0, 100);
@@ -1247,13 +1413,15 @@ index 0000000..7d15aee
 +    }
 +    if (polls < 200) IODelay (5); else hostPause ();
 +  }
-+  if (ocs) return -1;
-+  if (gUfsCoherent) ufsCoherentAcquire (); else cacheInvalidate (slot.ucd, kPrdtOffset);
-+  const uint8_t *rsp = slot.ucd + kRspOffset;
-+  if (rsp[0] != type + 0x20 || rsp[3] != tag) return -1;
-+  if (value) *value = loadBe32 (rsp + 20);
-+  return type == 0x16 ? rsp[6] : rsp[6] << 8 | rsp[7];
 +}
++// The same from the last core (RootRest.h), to the device's own unit or a query. It rings the slot's bit itself.
++static uint32_t hostStillPut (uint8_t type, const uint8_t *body)
++{
++  const UfsSlot slot = ufsSlot (gSlotCount - 1);
++  hostOwnPut (slot, type, type == 0x01 ? 0xd0 : 0, body);
++  return slot.bit;
++}
++static int hostStillTake (uint8_t type, uint32_t *value) { return hostOwnTake (ufsSlot (gSlotCount - 1), type, value); }
 +static int hostOwnQuery (uint8_t opcode, uint8_t idn, uint32_t *value)
 +{
 +  const uint8_t body[2] = { opcode, idn };
@@ -1902,3 +2070,304 @@ index 0000000..7d15aee
 +            count (s.late), count (s.aborts), count (s.resets), count (s.resetTries), count (s.sent), count (s.gaveUp), count (s.failed),
 +            count (s.doubts), count (s.checked), s.lost);
 +}
+diff --git a/RootRest.h b/RootRest.h
+new file mode 100644
+index 0000000..4b421aa
+--- /dev/null
++++ b/RootRest.h
+@@ -0,0 +1,295 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// The storage while every core stands still, for macOS's sleep (BaldurIdle/BaldurSleep.cpp). The last core calls this with interrupts masked and all others
++// stopped: no command can come in, so the queue needs no gate, and nothing here may lock, sleep or ask the kernel's clock.
++//
++// Down: the commands under way end; auto-hibernate off; the link into Hibern8; the nine clocks off, in Linux's order (ufs-qcom.c, gcc-kaanapali.c); with
++// kDomains also the two power domains, which keep their registers (RETAIN_FF; the queues' memory by FORCE_MEM_CORE_ON), with kReference also the crystal's
++// clock for the PHY (tcsrcc-kaanapali.c, tcsr_ufs_clkref_en), as Linux, Android and yzddmr6's port do. Up: the reverse. Before anybody
++// may ring a doorbell again, the registers that say where commands lie, and the SMMU's, are compared with what they held: a controller that lost its
++// list would fetch commands from anywhere. What does not come back as it was is the caller's to stop the machine for; the disk has not been asked for anything.
++//
++// With kChip the storage's chip itself sleeps, before the link: START STOP UNIT with the power condition SLEEP to its device unit, and ACTIVE once the link is back
++// (ufshcd.c, __ufshcd_wl_suspend and _resume). Until then only the link rested, and the chip stayed in its active state all night. It writes its cache first. Asleep
++// it does nothing but that one command, so it goes last of all and is back before anybody runs; a thread could not do that. Only then may its supply go as well.
++//
++// The way down and up, and what to look at, as RootPower.h and UfsSleepClocks.h of yzddmr6/onepluspad-2pro-macos do it on SM8750 while threads run
++// (BSD-2-Clause-Patent, from lenzhang/UniXNU-xiaomipad8pro); written anew for this place.
++#pragma once
++#include <stdint.h>
++
++namespace ufs_rest {
++
++// Offsets from the clock controller (0x100000).
++constexpr uint32_t kAxi = 0x77018, kIce = 0x7707c, kDomain = 0x77004, kPhyDomain = 0x9e000;
++struct Clock { uint32_t at; bool answers; };             // answers: its status says when it runs (BRANCH_HALT_VOTED); the others get their time
++constexpr Clock kClocks[] = {
++  { 0x7702c, false }, { 0x77030, false }, { 0x770d8, false },          // tx symbol 0, rx symbol 0 and 1
++  { kIce, true }, { 0x7706c, true }, { kAxi, true }, { 0x770f0, true },  // ice core, unipro core, axi, aggre axi
++  { 0x77028, true }, { 0x770bc, true },                                // ahb: without it the controller answers nobody; phy aux
++};
++constexpr unsigned kClockCount = sizeof (kClocks) / sizeof (kClocks[0]);
++// Where the three symbol clocks come from: 0 the PHY, 2 the crystal. A branch only stops while its source runs, and the PHY's ends with the link's sleep. So the
++// source moves to the crystal once the branches are off (Linux, clk_regmap_phy_mux_ops; Android has 2 in all three). Without that they never report that they
++// stand, and the chip waits for that before its main supply goes down.
++constexpr uint32_t kSources[] = { 0x77058, 0x77068, 0x770ec };
++constexpr unsigned kSourceCount = sizeof (kSources) / sizeof (kSources[0]);
++constexpr uint32_t kSourceMask = 3, kCrystal = 2;
++enum Depth : unsigned { kNone, kLinkAndClocks, kDomains, kReference, kChip };   // each has the ones before it
++constexpr uint32_t kOn = 1, kHardware = 2, kKeepMemory = 1U << 14, kOff = 1U << 31;      // of a clock
++constexpr uint32_t kCollapse = 1, kKeepFlops = 1U << 11, kIsDown = 1U << 15, kIsUp = 1U << 16;      // of a power domain; the last two at +4
++
++// Of the controller. What has to read the same afterwards: interrupts, enable, both lists and their run bits, ufs-qcom's own settings.
++constexpr uint32_t kStatus = 0x20, kState = 0x30, kIdle = 0x18, kDoorbell = 0x58, kTaskDoorbell = 0x78;
++constexpr uint16_t kHeld[] = { 0x24, 0x34, 0x50, 0x54, 0x60, 0x70, 0x74, 0x80, 0xc0, 0xc4, 0xd0, 0xd8, 0xdc, 0xe0, 0xf8, 0x284c };
++constexpr unsigned kHeldCount = sizeof (kHeld) / sizeof (kHeld[0]);
++constexpr uint32_t kFatal = 0x30a00;                     // device, controller, system bus, crypto errors
++constexpr uint32_t kGet = 0x01, kEnter = 0x17, kExit = 0x18, kLane0 = 0x41U << 16, kHibern8 = 1;
++
++// Of the chip: power conditions, its flag for work of its own in the background, and the answers after which a command is sent again.
++constexpr uint8_t kScsi = 0x01, kQuery = 0x16, kActive = 1, kSleep = 2, kReadFlag = 5, kSetFlag = 6, kClearFlag = 7, kBackground = 4;
++constexpr int kNotYet = -2, kSilent = -1, kBusy = 0x08, kFull = 0x28, kCheck = 0x02;
++constexpr unsigned kChipMs = 5000, kChipTries = 4;       // it writes its cache first; the hypervisor's watchdog has 30 s
++
++// Of the SMMU: its global switch, the first 128 stream entries, and the storage's own bank.
++constexpr unsigned kEntries = 128;
++struct Kept {
++  uint32_t held[kHeldCount], timer, clocks[kClockCount];
++  uint32_t global, stream[kEntries], target[kEntries], bank[3];
++  unsigned entries, off;                                 // off: how many clocks went, from the first
++  bool resting, told, timed;                             // told: we sent the link to Hibern8; timed: it was there by its own timer
++  bool asked;                                            // the way back was tried
++  uint8_t domains;                                       // of how many of the two we said that they may go
++  bool reference;                                        // the PHY's reference clock was on and went
++  bool parked;                                           // the symbol clocks' sources stand on the crystal
++  uint32_t sources[kSourceCount];
++  bool chip;                                             // the chip has said that it sleeps
++  bool background;                                       // it may work in the background, and was told not to
++  uint32_t refused;                                      // it would not sleep: why, its sense bytes, or 0xf0000 and its status
++  uint32_t code;                                         // of a refused link command, or the register that has changed, or the chip's last answer
++};
++
++template <class P> bool until (P &p, uint32_t at, uint32_t mask, uint32_t value, unsigned ms)
++{
++  for (unsigned n = 0; n <= ms * 100; ++n) {
++    if ((p.rd (at) & mask) == value) return true;
++    p.us (10);
++  }
++  return false;
++}
++
++// One command to the link. ENTER and EXIT end twice: the command's own end, then the link's.
++template <class P> bool link (P &p, Kept &k, uint32_t command, uint32_t attribute, uint32_t *value)
++{
++  const uint32_t arrived = command == kEnter ? 1U << 6 : command == kExit ? 1U << 5 : 0;
++  if (!until (p, kState, 8, 8, 100)) return k.code = 0x1000, false;
++  p.wr (kStatus, 1U << 10 | arrived);
++  p.wr (0x94, attribute), p.wr (0x98, 0), p.wr (0x9c, 0);
++  p.wr (0x90, command);
++  if (!until (p, kStatus, 1U << 10, 1U << 10, 500)) return k.code = 0x2000, false;
++  k.code = p.rd (0x98) & 0xff;
++  if (value) *value = p.rd (0x9c);
++  p.wr (kStatus, 1U << 10);
++  if (k.code) return false;
++  if (!arrived) return true;
++  const bool there = until (p, kStatus, arrived, arrived, 500);
++  p.wr (kStatus, arrived);
++  if (there && (p.rd (kState) >> 8 & 7) == 1) return true;
++  k.code = 0x3000 | (p.rd (kState) >> 8 & 7);
++  return false;
++}
++template <class P> bool lane (P &p, Kept &k, uint32_t *state) { return link (p, k, kGet, kLane0, state); }
++
++template <class P> bool domain (P &p, uint32_t at, bool up)
++{
++  const uint32_t v = p.clock (at) | kKeepFlops, there = up ? kIsUp : kIsDown;
++  p.clock (at, up ? v & ~kCollapse : v | kCollapse);
++  for (unsigned n = 0; n <= 2000; ++n) {
++    if (p.clock (at + 4) & there) return true;
++    p.us (1);
++  }
++  return false;
++}
++
++// The clocks and domains that went, back in the reverse order. False: one does not run, and then the controller must not be asked for anything.
++template <class P> bool power (P &p, Kept &k)
++{
++  if (k.reference) p.reference (true), p.us (50), k.reference = false;
++  if (k.domains > 1 && !domain (p, kDomain, true)) return k.code = kDomain, false;
++  if (k.domains && !domain (p, kPhyDomain, true)) return k.code = kPhyDomain, false;
++  k.domains = 0;
++  if (k.parked) for (unsigned n = 0; n < kSourceCount; ++n) p.clock (kSources[n], k.sources[n]);
++  k.parked = false;
++  for (; k.off; --k.off) {
++    const Clock &c = kClocks[k.off - 1];
++    if (!(k.clocks[k.off - 1] & kOn)) continue;
++    p.clock (c.at, k.clocks[k.off - 1] & 0x7ffffff);     // without the status bits
++    bool runs = !c.answers || k.clocks[k.off - 1] & kHardware;
++    if (runs) p.us (10);
++    for (unsigned n = 0; !runs && n <= 200; ++n) {
++      const uint32_t v = p.clock (c.at);
++      runs = !(v & kOff) || (v >> 28 & 7) == 2;
++      if (!runs) p.us (1);
++    }
++    if (!runs) return k.code = c.at, false;
++  }
++  return true;
++}
++
++template <class P> void keep (P &p, Kept &k)
++{
++  for (unsigned n = 0; n < kHeldCount; ++n) k.held[n] = p.rd (kHeld[n]);
++  k.global = p.smmu (0);
++  k.entries = p.smmu (0x20) & 0xff;
++  if (k.entries > kEntries) k.entries = kEntries;
++  for (unsigned n = 0; n < k.entries; ++n) k.stream[n] = p.smmu (0x800 + 4 * n), k.target[n] = p.smmu (0xc00 + 4 * n);
++  for (unsigned n = 0; n < 3; ++n) k.bank[n] = p.bank (n);
++}
++template <class P> const char *changed (P &p, Kept &k)
++{
++  for (unsigned n = 0; n < kHeldCount; ++n) if (p.rd (kHeld[n]) != k.held[n]) return k.code = kHeld[n], "the controller has forgotten a register";
++  if (p.smmu (0) != k.global) return k.code = 0, "the SMMU's switch has changed";
++  for (unsigned n = 0; n < k.entries; ++n)
++    if (p.smmu (0x800 + 4 * n) != k.stream[n] || p.smmu (0xc00 + 4 * n) != k.target[n]) return k.code = n, "the SMMU has forgotten a stream";
++  for (unsigned n = 0; n < 3; ++n) if (p.bank (n) != k.bank[n]) return k.code = n, "the SMMU has forgotten the storage's bank";
++  return nullptr;
++}
++
++// One packet to the chip, and its answer: the port knows how both lie in the memory. kSilent: none, and then the controller still has it.
++template <class P> int chip (P &p, uint8_t type, const uint8_t *body, uint32_t *value)
++{
++  if (p.rd (kDoorbell)) return kSilent;
++  const uint32_t bell = p.packet (type, body);
++  if (!bell) return kSilent;
++  p.wr (kDoorbell, bell);
++  for (unsigned n = 0; n <= kChipMs * 100; ++n) {
++    const int said = p.answer (type, value);
++    if (said != kNotYet) return said;
++    p.us (10);
++  }
++  return kSilent;
++}
++template <class P> int flag (P &p, uint8_t what, uint8_t which, uint32_t *value = nullptr)
++{
++  const uint8_t body[2] = { what, which };
++  return chip (p, kQuery, body, value);
++}
++// Into a power condition. After a restart of its own the chip says so first (sense key 6), and a full queue is only a matter of time.
++template <class P> int condition (P &p, Kept &k, uint8_t wanted)
++{
++  const uint8_t body[6] = { 0x1b, 0, 0, 0, static_cast<uint8_t> (wanted << 4), 0 };
++  int said = kSilent;
++  for (unsigned n = 0; n < kChipTries; ++n) {
++    uint32_t sense = 0;
++    said = chip (p, kScsi, body, &sense);
++    k.code = said == kSilent ? 0x4000U | wanted : said && !sense ? 0xf0000U | static_cast<uint32_t> (said) : sense;
++    if (said != kBusy && said != kFull && !(said == kCheck && sense >> 16 == 6)) break;
++    p.us (1000);
++  }
++  return said;
++}
++// nullptr: it sleeps, or it would not (k.refused) and works on as before. Else it does not answer, and a command of ours is still out.
++template <class P> const char *chipDown (P &p, Kept &k)
++{
++  uint32_t may = 0;
++  const int known = flag (p, kReadFlag, kBackground, &may);
++  const int told = !known && may ? flag (p, kClearFlag, kBackground) : 0;      // as Linux before every sleep
++  if (known == kSilent || told == kSilent) return k.code = 0x5000, "the chip does not answer";
++  k.background = !known && may && !told;
++  const int said = condition (p, k, kSleep);
++  if (said == kSilent) return "the chip does not say whether it sleeps";
++  k.chip = !said;
++  if (said) k.refused = k.code;
++  if (said && k.background && flag (p, kSetFlag, kBackground) == kSilent) return k.code = 0x5001, "the chip does not answer";
++  return nullptr;
++}
++template <class P> const char *chipUp (P &p, Kept &k)
++{
++  if (!k.chip) return nullptr;
++  if (condition (p, k, kActive)) return "the chip does not wake up";
++  k.chip = false;
++  if (k.background && flag (p, kSetFlag, kBackground) == kSilent) return k.code = 0x5001, "the chip does not answer";
++  k.background = false;
++  return nullptr;
++}
++
++// The link's own timer as it was.
++template <class P> const char *timerBack (P &p, Kept &k)
++{
++  if (!k.timer) return nullptr;
++  p.wr (kStatus, 0x60);
++  p.wr (kIdle, k.timer);
++  return p.rd (kIdle) == k.timer ? nullptr : "the link's timer does not take its value";
++}
++// The link out of Hibern8, and then its timer.
++template <class P> const char *wakeLink (P &p, Kept &k)
++{
++  uint32_t state = 0;
++  if (!lane (p, k, &state)) return "the link does not answer";
++  if (state == kHibern8 && !link (p, k, kExit, 0, nullptr)) return "the link does not leave Hibern8";
++  return timerBack (p, k);
++}
++
++// nullptr: at rest. Else why not, and then everything is as before, unless k.resting: then it could not even be put back.
++template <class P> const char *down (P &p, Kept &k, Depth depth)
++{
++  k = Kept ();
++  if (!(p.rd (0x34) & 1) || !(p.rd (0x60) & 1)) return "the controller does not run";
++  if (!until (p, kDoorbell, ~0U, 0, 500) || !until (p, kTaskDoorbell, ~0U, 0, 100)) return "a command is still under way";
++  if (p.rd (kStatus) & kFatal) return "the controller reports an error";
++  if (depth >= kChip) if (const char *silent = chipDown (p, k)) return k.resting = true, silent;     // the link's timer still works: a command wakes it
++  k.timer = p.rd (kIdle);
++  p.wr (kIdle, 0);
++  uint32_t state = 0;
++  const char *why = p.rd (kIdle) ? "the link's timer stays on" : !lane (p, k, &state) ? "the link does not answer" : nullptr;
++  k.timed = state == kHibern8;
++  if (!why && !k.timed) {
++    k.told = true;
++    if (!link (p, k, kEnter, 0, nullptr) || !lane (p, k, &state) || state != kHibern8) why = "the link does not go into Hibern8";
++  }
++  if (why) {
++    const uint32_t code = k.code;
++    // Nobody has moved the link yet, it only did not answer: with its timer back it is what it was, and the next transfer wakes it as always.
++    k.resting = (k.told ? wakeLink (p, k) : timerBack (p, k)) != nullptr || chipUp (p, k) != nullptr;
++    k.code = code;
++    return why;
++  }
++  keep (p, k);
++  // The controller's memory and the crypto engine's keep their words without their domain only with this (joonhoekim's tb323fu-linux, patch 0128, on this tablet).
++  constexpr uint32_t kMemory[] = { kAxi, kIce };
++  if (depth >= kDomains) for (const uint32_t at : kMemory) p.clock (at, (p.clock (at) | kKeepMemory) & 0x7ffffff);
++  k.resting = true;                                      // from here on nobody may ask the controller for anything
++  for (k.off = 0; k.off < kClockCount; ++k.off) {
++    const uint32_t v = k.clocks[k.off] = p.clock (kClocks[k.off].at);
++    if (!(v & kOn)) continue;
++    p.clock (kClocks[k.off].at, v & 0x7ffffff & ~kOn);
++    p.us (10);
++  }
++  for (unsigned n = 0; n < kSourceCount; ++n) k.sources[n] = p.clock (kSources[n]), p.clock (kSources[n], (k.sources[n] & ~kSourceMask) | kCrystal);
++  k.parked = true;
++  p.us (10);
++  if (depth >= kReference && p.reference ()) k.reference = true, p.reference (false), p.us (10);
++  if (depth >= kDomains) {
++    k.domains = 1;
++    if (domain (p, kPhyDomain, false)) k.domains = 2, (void)domain (p, kDomain, false);  // somebody else may hold it: then it just stays
++  }
++  return nullptr;
++}
++
++// nullptr: as it was before down. Else the storage must not be used any more.
++template <class P> const char *up (P &p, Kept &k)
++{
++  if (!k.resting) return nullptr;
++  k.asked = true;
++  if (!power (p, k)) return "a clock or a power domain of the storage does not come back";
++  if (const char *why = changed (p, k)) return why;
++  if (const char *why = wakeLink (p, k)) return why;
++  if (const char *why = chipUp (p, k)) return why;
++  k.resting = false;
++  return nullptr;
++}
++
++// The machine stops and wants to write down why. True: the storage takes it. At rest it is brought back first, as after a sleep: whoever crashes then is the
++// last core, all others stand. Without that a crash in the sleep itself left nothing behind (30 December 2026). A way back that has failed is not tried again.
++template <class P> bool forCrash (P &p, Kept &k) { return !k.resting || (!k.asked && !up (p, k)); }
++
++}  // namespace ufs_rest

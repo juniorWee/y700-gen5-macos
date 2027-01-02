@@ -16,6 +16,7 @@
 // Without the argument, or if the call comes back: SYSTEM_RESET as before. A power off is not changed.
 // Both levels log at the start what the power chip wrote down about the last resets and starts (PonLog.h; read only).
 #include "BaldurPlatform.h"
+#include "PmicBus.h"
 #include "PonLog.h"
 #include <IOKit/IOMessage.h>
 #include <IOKit/IONotifier.h>
@@ -88,18 +89,9 @@ int32_t psci(uint32_t function, uint64_t argument = 0)
 // channel cannot write. It says how the restart before this start went: whether the supply was lost on the way (docs/baldur-restart.md).
 bool readByte(const BaldurPlatformWindow &channel, uint8_t reg, uint8_t *value)
 {
-    channel.wr(0x00, 1u << 27 | uint32_t(reg) << 4);        // command: read one byte
-    for (unsigned n = 0; n < 1000; ++n) {
-        const uint32_t status = channel.rd(0x08);
-        if (!(status & 1)) {
-            IODelay(1);
-            continue;
-        }
-        if (status & 0x7e) return false;
-        *value = uint8_t(channel.rd(0x18));
-        return true;
-    }
-    return false;
+    const baldur_pmic::Answer answer = baldur_pmic::exchange(BaldurPmicChannel{channel, 0}, baldur_pmic::read(reg));
+    if (answer.ok()) *value = uint8_t(answer.data);
+    return answer.ok();
 }
 
 bool openPonLog(BaldurPlatformWindow (&bank)[baldur_pon::kBanks])
@@ -312,6 +304,10 @@ extern "C" void baldur_platform_shutdown_begin(int halt)
 }
 
 bool baldur_platform_leaving(void) { return get(gStage) >= FileSystems; }
+// From the first word about a restart or power-off on, when the programs are still being ended; the guard's stage follows up to two seconds later.
+bool baldur_platform_ending(void) { return get(gStage) != Running || get_system_inshutdown() || IOPMRootDomainGetWillShutdown(); }
+// Why no sleep may begin now (package/BaldurIdle); nullptr: it may.
+extern "C" const char *baldur_platform_stays(void) { return baldur_platform_ending() ? "macOS is going down" : nullptr; }
 
 void baldur_platform_poweroff(uint32_t level)
 {

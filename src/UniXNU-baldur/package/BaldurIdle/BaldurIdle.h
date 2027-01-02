@@ -13,6 +13,9 @@ void baldur_idle_hold(bool on);        // while held no core retains: for hardwa
 // seen, all in ticks of the 19.2 MHz counter. False: nobody counts.
 bool baldur_idle_times(unsigned long long idle[8], unsigned long long *now, unsigned long long *touched);
 unsigned baldur_idle_level(void);      // in force now
+// Which core takes its cluster or the chip along: the firmware decides (as at the start), or it leaves it to us (PSCI's OS-initiated mode; the chip's deepest state needs it).
+bool baldur_idle_may_coordinate(void); // it can leave it to us
+bool baldur_idle_coordinate(bool ours);     // a thread; false: it is not so. Ours only around a sleep: with it always on, core 5 went to retention now and then and never came out (Overslept.h)
 int baldur_idle_power(void);           // mW the tablet takes; not from a driver's own thread that must not wait
 void baldur_sleep_start(void);         // BaldurSleep.cpp, called by baldur_idle_start
 #ifdef __cplusplus

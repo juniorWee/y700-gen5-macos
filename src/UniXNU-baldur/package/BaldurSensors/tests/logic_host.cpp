@@ -226,6 +226,57 @@ static std::vector<uint8_t> lux(float v)
     spb_put_varint(&o, 2, 3);
     return {b, b + spb_done(&o)};
 }
+static std::vector<uint8_t> magnet(int near, int status)
+{
+    uint8_t b[16];
+    SpbOut o;
+    spb_out(&o, b, sizeof b);
+    if (near >= 0) spb_put_varint(&o, 1, uint64_t(near));
+    if (status >= 0) spb_put_varint(&o, 2, uint64_t(status));
+    return {b, b + spb_done(&o)};
+}
+// The magnet's sensor speaks in a message of its own (sns_hall.proto), and only when the magnet comes or goes.
+static void cover()
+{
+    SscSuid to = {};
+    bool ten = false;
+    uint64_t ms = 1000;
+    hub = {};
+    sent.clear();
+    sendWorks = true;
+    seen = 0;
+    hub.begin(&kOps, 5, &kMagnetSensor);
+    hub.service(true);
+    hub.tick(ms, false);
+    CHECK(sent.empty());                                                        // the switch is off: not even a search
+    hub.tick(ms, true);
+    CHECK(sent.size() == 1 && asked(sent[0], &to, &ten) == SSC_MSG_SUID_REQ);
+    CHECK(std::string(sent[0].begin(), sent[0].end()).find("hall") != std::string::npos);
+    answer(0, ms);
+    event(ssc_suid_lookup, SSC_MSG_SUID_EVENT, list(true), ms);
+    hub.tick(ms, true);
+    CHECK(sent.size() == 2 && asked(sent[1], &to, &ten) == SSC_MSG_ON_CHANGE_CONFIG && ssc_suid_equal(&to, &kAccel));
+    answer(0, ms);
+    event(kAccel, SSC_MSG_SENSOR_EVENT, lux(1), ms);                            // another sensor's message is not a magnet
+    event(kAccel, SSC_MSG_HALL_EVENT, magnet(-1, 3), ms);                       // nor is half a message, or a third place
+    event(kAccel, SSC_MSG_HALL_EVENT, magnet(1, -1), ms);
+    event(kAccel, SSC_MSG_HALL_EVENT, magnet(2, 3), ms);
+    CHECK(!seen);
+    event(kAccel, SSC_MSG_HALL_EVENT, magnet(0, 3), ms);
+    CHECK(seen == 1 && last.x == 0 && last.y == 3);
+    for (int i = 0; i < 4000; ++i) hub.tick(ms += 250, true);                   // a quarter of an hour without a word: that is how it is
+    CHECK(hub.streaming() && sent.size() == 2);
+    event(kAccel, SSC_MSG_HALL_EVENT, magnet(1, 3), ms);
+    CHECK(seen == 2 && last.x == 1 && last.y == 3);
+    event(kAccel, SSC_MSG_HALL_EVENT, magnet(0, 0), ms);
+    CHECK(seen == 3 && last.x == 0 && last.y == 0);                             // the caller sees that it is not to be trusted
+    hub.tick(ms, false);
+    CHECK(sent.size() == 3 && asked(sent[2], &to, &ten) == SSC_MSG_DISABLE_REQ);
+    answer(0, ms);
+    event(kAccel, SSC_MSG_HALL_EVENT, magnet(1, 3), ms);
+    CHECK(seen == 3);
+    hub.service(false);
+}
 static void light()
 {
     SscSuid to = {};
@@ -452,6 +503,7 @@ int main()
     turn();
     client();
     light();
+    cover();
     lightUse();
     smmu();
     printf("logic: %d checks passed\n", checks);

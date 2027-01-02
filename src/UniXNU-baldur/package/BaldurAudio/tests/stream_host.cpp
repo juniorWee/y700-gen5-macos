@@ -52,6 +52,17 @@ int sim_service_there(void) {return native_audio_service[0] == 1;}
 }
 SimTask *const kernel_task = nullptr;
 
+// The driver's switches.
+sysctl_oid_list sysctl__debug_children;
+void sysctl_register_oid(sysctl_oid *) {}
+int sysctl_io_number(sysctl_req *request, long long now, size_t, void *value, int *changed)
+{
+    request->out = now;
+    *changed = request->newptr;
+    if (request->newptr) *static_cast<uint32_t *>(value) = static_cast<uint32_t>(request->value);
+    return 0;
+}
+
 namespace sim {
 
 constexpr uint64_t kMs = 24000, kStep = 2400, kPeriodTicks = 240000;
@@ -191,7 +202,9 @@ struct Dsp {
             if (mic) {
                 macroClock = false;
                 if (!sim_codec_reset() || !sim_codec_clean()) wrong("the macros' clock goes before the codec is off");
-            } else if (!names(WAR_CLK_PRI_MI2S_IBIT)) --votes;
+            } else if (names(WAR_CLK_PRI_MI2S_IBIT)) clockVote = false;
+            else if (votes) --votes;
+            else wrong("given back what was never given");
             answer(token, port, WAR_OP_PRM_RELEASE_DONE, {0, 0});
             return;
         case WAR_OP_GRAPH_OPEN:
@@ -874,6 +887,24 @@ static Result simulate(uint64_t seconds)
     return r;
 }
 
+// macOS sleeps for a second. all: nothing may be left at the DSP by then.
+static unsigned gRested;
+static void rest(bool all)
+{
+    static bool everything;
+    everything = all;
+    other.start([] {
+        const uint64_t since = gTicks;
+        (void)gPower(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
+        if (gTicks - since > 900 * kMs) wrong("going to sleep takes too long");
+        const bool held = dsp.votes || dsp.clockVote || dsp.macroClock || dsp.opened[0] || dsp.opened[1] || dsp.opened[2] || dsp.opened[3];
+        if (everything && held) wrong("the DSP holds something for us while macOS sleeps");
+        gRested += !held;
+        IOSleep(1000);
+        (void)gPower(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0);
+    });
+}
+
 struct Scenario {const char *name; const char *what; uint64_t seconds; std::function<void()> prepare; std::function<const char *(const Result &)> expect;};
 #define EXPECT(condition) if (!(condition)) return "expected: " #condition
 static const std::vector<Scenario> scenarios = {
@@ -986,6 +1017,48 @@ static const std::vector<Scenario> scenarios = {
             watch.faulted = true;
         });});
     }, [](const Result &) -> const char * {EXPECT(sim_chip_reset(0) && sim_chip_reset(1)); return nullptr;}},
+    {"dozes", "macOS goes to sleep just when a sound starts, at any moment of that: nothing is given up, and it plays afterwards", 160, [] {
+        gArguments = {{"baldur-audio", 2}};
+        for (uint64_t n = 0; n < 9; ++n) {
+            at(42000 + 12000 * n, [] {server.start();});
+            at(42020 + 12040 * n, [] {other.start([] {
+                (void)gPower(nullptr, nullptr, kIOMessageSystemWillSleep, nullptr, nullptr, 0);
+                if (sim_chip_audible(0) || sim_chip_audible(1)) wrong("an amplifier is on while macOS sleeps");
+                IOSleep(1000);
+                (void)gPower(nullptr, nullptr, kIOMessageSystemHasPoweredOn, nullptr, nullptr, 0);
+            });});
+            if (n < 8) at(45000 + 12000 * n, [] {server.stop();});
+        }
+    }, [](const Result &) -> const char * {EXPECT(!a->broken && !a->stalls && !a->dry && sim_chip_audible(0) && sim_chip_audible(1)); return nullptr;}},
+    {"rests", "macOS sleeps with sound and microphones in use, at any moment: the DSP holds nothing for us meanwhile, both work afterwards", 170, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}, {"baldur-audio-rest", 1}}; recorder.troubled = true;
+        for (uint64_t n = 0; n < 9; ++n) {
+            at(45000 + 12000 * n, [] {server.start(); recorder.start();});
+            at(45020 + 12040 * n, [] {rest(true);});
+            if (n < 8) at(50000 + 12000 * n, [] {server.stop(); recorder.stop();});
+        }
+    }, [](const Result &r) -> const char * {
+        EXPECT(gRested == 9 && !a->broken && !a->stalls && !a->dry && r.compared && sim_chip_audible(0) && sim_chip_audible(1) && dsp.votes == 2 && dsp.clockVote);
+        EXPECT(!sim_mic().faults && sim_mic().up && recorder.blocks > 1000); return nullptr;}},
+    {"probed", "macOS sleeps while the microphones are being tried at the start: their clocks stay until that is over", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}, {"baldur-mic-test", 5}, {"baldur-audio-rest", 1}};
+        watch.testing = true; at(50000, [] {watch.testing = false;}); at(42500, [] {rest(false);}); at(52000, [] {rest(true);});
+        at(60000, [] {server.start(); recorder.start();});
+    }, [](const Result &r) -> const char * {
+        EXPECT(gRested == 1 && r.compared && !a->stalls && sim_mic().ready && sim_mic().runs == 2 && sim_mic().up && !recorder.gaps); return nullptr;}},
+    {"nomics", "without microphones the DSP rests, too; with the switch at 0 it keeps everything", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 0}, {"baldur-audio-rest", 1}};
+        at(45000, [] {rest(true);}); at(50000, [] {server.start();});
+    }, [](const Result &r) -> const char * {EXPECT(gRested == 1 && r.compared && !a->stalls && sim_chip_audible(0)); return nullptr;}},
+    {"kept", "with the switch at 0 the DSP keeps graphs and clocks through a sleep", 60, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}}; at(45000, [] {rest(false);}); at(50000, [] {server.start();});
+    }, [](const Result &r) -> const char * {EXPECT(!gRested && r.compared && !a->stalls); return nullptr;}},
+    {"barred", "after a sleep the DSP refuses the clocks: the microphones stay off instead of touching a block without a clock; after the next sleep they are back", 90, [] {
+        gArguments = {{"baldur-audio", 2}, {"baldur-mic", 2}, {"baldur-audio-rest", 1}};
+        at(45000, [] {rest(true);}); at(45700, [] {dsp.refuse = WAR_OP_PRM_REQUEST;}); at(47000, [] {dsp.refuse = 0; recorder.troubled = true; recorder.start();});
+        at(55000, [] {if (sim_mic().up || sim_mic().runs) wrong("the microphones start without clocks"); recorder.stop();});
+        at(60000, [] {rest(true);}); at(70000, [] {recorder.troubled = false; recorder.start();});
+    }, [](const Result &) -> const char * {EXPECT(gRested == 2 && sim_mic().up && sim_mic().runs == 1 && dsp.votes == 2); return nullptr;}},
     {"drift", "the DSP's clock is 0.05 % slow for five minutes", 330, [] {
         gArguments = {{"baldur-audio", 2}}; dsp.slower = 1.0005; at(42000, [] {server.start();});
     }, [](const Result &) -> const char * {EXPECT(native_audio_sync[0] >= 3 && !a->stalls && watch.opened == 2 && sim_chip_audible(0)); return nullptr;}},
@@ -1407,7 +1480,7 @@ int main(int argc, char **argv)
             s.prepare();
             const Result r = simulate(s.seconds);
             const char *missing = s.expect(r);
-            if (!missing && server.erased && strcmp(s.name, "again") && strcmp(s.name, "races")) missing = "samples were thrown away at the end of a run";
+            if (!missing && server.erased && strcmp(s.name, "again") && strcmp(s.name, "races") && strcmp(s.name, "dozes") && strcmp(s.name, "rests")) missing = "samples were thrown away at the end of a run";
             if (missing) printf("    FAILED: %s\n", missing);
             if (recorder.recordings)
                 printf("    recorded: %u blocks compared, %u gaps, %u jumps; what is heard is %.1f to %.1f ms behind its time, off by %.4f of 0.25; first sound after %.0f ms\n",

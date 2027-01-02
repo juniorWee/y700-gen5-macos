@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The way to one block of a PMIC, for the torch the flash LED block: the PMIC arbiter (version 8), its bus 0. package/BaldurRing uses this file for
-// a PMIC pin. Reads go through the block's observer channel, which cannot write;
-// writes through the block's own channel, which is mapped only when the arbiter's table gives the block to us (execution environment 0). Both
-// channels belong to this one block, so no lock with the other users of the arbiter is needed. Windows and commands are those that
-// package/BaldurClock (reads), package/BaldurCamera and package/BaldurWifi (writes) use on this tablet.
+// a PMIC pin. Reads go through the block's observer channel, which cannot write; writes through the block's own channel, which is mapped only when
+// the arbiter's table gives the block to us (execution environment 0). The commands go one at a time with those of the other drivers:
+// package/BaldurQcom/PmicBus.h.
 #pragma once
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
+#include "../BaldurQcom/PmicBus.h"
 #include "TorchHw.h"
 
 #ifndef BT_LOG                                  // a driver that borrows this file names itself
@@ -51,6 +51,7 @@ struct Window {
         __asm__ volatile("dsb sy" ::: "memory");
     }
 #endif
+    static void microsecond() {IODelay(1);}
 };
 
 struct Block {
@@ -65,31 +66,22 @@ class Bus {
     // live.dts arbiter@c400000 "core", "chnl_map", "chnls", "obsrvr" (qcom,ee = 0) and its bus 0, spmi@c426000 "chnl_owner". The other bus,
     // spmi@c437000, has channels and a table of its own behind those of bus 0; the PMH0101 is not on it.
     static constexpr uint64_t kCore = 0x0c400000, kMap = 0x0c403000, kOwners = 0x0c42a000, kOwn = 0x0c900000, kObservers = 0x0c4c0000;
-    static constexpr uint32_t kCommand = 0x00, kStatus = 0x08, kWriteData = 0x10, kReadData = 0x18, kReadLong = 1u << 27;
-    static constexpr uint32_t kDone = 1u << 0, kErrors = 0x3e;          // failed, denied, dropped; version 8.5 uses two bits more
-
     Window observer_, own_;
     const Block block_;
 
     // One byte, or a negative error.
-    static int transfer(const Window &channel, uint32_t command)
+    static int transfer(const Window &channel, uint32_t command, uint8_t value = 0)
     {
-        channel.put(kCommand, command);
-        for (unsigned us = 0; us < 2000; ++us) {
-            IODelay(1);
-            const uint32_t status = channel.get(kStatus);
-            if (!(status & kDone)) continue;
-            return status & kErrors ? -5 : int(channel.get(kReadData) & 0xff);
-        }
-        return -110;
+        const baldur_pmic::Answer answer = baldur_pmic::exchange(channel, command, value);
+        return answer.ok() ? int(answer.data & 0xff) : answer.status & baldur_pmic::Done ? -5 : -110;
     }
 
-    // Until it says the same twice: on this tablet one read in some dozens brings the register asked for before (package/BaldurCamera).
+    // Until it says the same twice, as package/BaldurCamera and for its reason.
     static int steady(const Window &channel, uint8_t reg)
     {
         int before = -1;
         for (unsigned i = 0; i < 6; ++i) {
-            const int now = transfer(channel, kReadLong | uint32_t(reg) << 4);
+            const int now = transfer(channel, baldur_pmic::read(reg));
             if (now < 0 || now == before) return now;
             before = now;
         }
@@ -163,8 +155,7 @@ public:
     bool write(uint8_t reg, uint8_t value)
     {
         if (!own_.va) return no(-13);
-        own_.put(kWriteData, value);
-        const int result = transfer(own_, uint32_t(reg) << 4);
+        const int result = transfer(own_, baldur_pmic::write(reg), value);
         return result >= 0 || no(result);
     }
     void pause(unsigned us)

@@ -5,8 +5,7 @@ yzddmr6/onepluspad-2pro-macos 1668881, drivers/soc/video (BSD-2-Clause-Patent, L
 MiaM1ku/Y700-5th-Gen-macOS eccb301, xnu-kit/drivers/soc/video (BSD-2-Clause-Patent)
     SM8850 / VPU 4.0: addresses, clocks, power sequence, streams, firmware ranges, buffer sizes for two pipes (namespace sm8850 in VideoHw.h
     and every isSm8850() branch). Merged three-way; common ancestor yzddmr6 44d293a. Where both had changed a place, yzddmr6's newer text won.
-yzddmr6's shared support files (BSD-2-Clause-Patent): support/LogLine.h; support/Sm8750MmVotes.h (originally unixnu-research's PianoMmVotes.h; the
-    same file as in package/BaldurCamera)
+yzddmr6's shared support files (BSD-2-Clause-Patent): support/LogLine.h; Sm8750MmVotes.h, now in package/BaldurQcom
 Adreno830, NativeAdreno contributors (MIT, notice in LICENSE): support/Sm8750Scm.h, support/Sm8750Scm.c; symbols renamed to BaldurVideoScm*
 Qualcomm, Linux drivers/media/platform/qcom/iris (GPL-2.0-only by its header): VideoGeometry.h, the decoder's buffer sizes. A kernel with this
     archive in it is therefore a combined work with GPL-2.0-only code; that matters when somebody passes binaries on, not for the owner's own use.

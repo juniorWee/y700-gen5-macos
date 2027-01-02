@@ -25,7 +25,7 @@ def main() -> None:
     record = load_compile_record(tree, "iokit/DEVELOPMENT/IOPlatformExpert.cpo.json")
     package, output = device / "package/BaldurTorch", tree / "build/baldur-torch"
     output.mkdir(parents=True, exist_ok=True)
-    includes = [package, tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
+    includes = [package, device / "package/BaldurQcom", tree / ".cache/xnu-work/osfmk", tree / ".cache/xnu-work/libkern"]
     flags = ["-Os", "-Dconstinit=", "-Wno-sign-conversion", "-Wno-shorten-64-to-32", "-Wno-missing-field-initializers"]
     source, obj = package / "BaldurTorch.cpp", output / "BaldurTorch.o"
     result = subprocess.run(build_compile_cmd(record, source, obj, includes, flags, c_only=False), cwd=record["directory"], text=True,

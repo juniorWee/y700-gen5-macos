@@ -43,7 +43,8 @@ inline void testUrgent()                                            // the calli
     thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY, reinterpret_cast<thread_policy_t>(&p), THREAD_TIME_CONSTRAINT_POLICY_COUNT);
 }
 inline void IOSleep(unsigned ms) { const uint64_t end = testNow() + ms * 1000000ull; const timespec t = {ms / 1000, long(ms % 1000) * 1000000}; nanosleep(&t, nullptr); testDue(end); }
-inline void IODelay(unsigned us) { for (const uint64_t end = testNow() + us * 1000ull; testNow() < end;) ; }
+extern void (*testWhileWaiting)();                                  // the hardware goes on while the driver waits for it
+inline void IODelay(unsigned us) { if (testWhileWaiting) testWhileWaiting(); for (const uint64_t end = testNow() + us * 1000ull; testNow() < end;) ; }
 extern "C" void testLog(const char *format, ...) __attribute__((format(printf, 1, 2)));
 #define IOLog testLog
 extern "C" int PE_parse_boot_argn(const char *name, void *out, int bytes);

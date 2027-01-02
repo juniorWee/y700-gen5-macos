@@ -8,7 +8,8 @@ trap 'rm -rf "$work"' EXIT
 sanitize=${SANITIZE-address,undefined}
 flags=(-O1 -g ${sanitize:+-fsanitize=$sanitize -fno-sanitize-recover=all} -Wall -Wextra -Wno-unused-function -Wno-missing-field-initializers -I "$here/.." -I "$here/../../BaldurQcom")
 clang -std=c11 "${flags[@]}" -c -o "$work/rpmh.o" "$here/../../BaldurQcom/QcomRpmh.c"
-clang++ -std=c++20 "${flags[@]}" -o "$work/camera" "$here/camera_model.cpp" "$work/rpmh.o"
+clang -std=c11 "${flags[@]}" -c -o "$work/pmic.o" "$here/../../BaldurQcom/PmicBus.c"
+clang++ -std=c++20 "${flags[@]}" -o "$work/camera" "$here/camera_model.cpp" "$work/rpmh.o" "$work/pmic.o"
 "$work/camera" "$@"
 clang -std=c11 "${flags[@]}" -I "$here/../extension" -o "$work/isp" "$here/isp_test.c"
 "$work/isp" "$@"

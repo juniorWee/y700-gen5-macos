@@ -33,6 +33,7 @@ A hub, keyboards and a network adapter are recognised at the side connector; not
 | `baldur-usb=3` | host, and USB 3 on the bottom connector |
 | `baldur-usb-port=N` | USB 2 lines to 0: bottom, 1: side, 2: automatic: the newest plug that is not a monitor, a recognised monitor's hub only when nothing else is there; a plug that does not answer in 3 s loses them again ("The rule for the lines" below). Seeing a plug at the side connector needs `baldur-typec=1`. Default 1 at level 2, 0 at level 3 |
 | `baldur-usb-rails=0` | no supply votes |
+| `baldur-usb-rails=2` | in a sleep of macOS nothing of the port stays on: not the controller's clocks, which the boot loader left running, and not the supplies that only the PHYs and the repeater live on (`L4F`, `L5B`): 15 mW less in a sleep (183 to 168 at the cable, 1 January 2027). Default 1: they stay |
 
 `baldur-usb-port=2` follows what the power firmware reports about the two connectors (the section below). Without any report it moves the data lines between
 the connectors every 2 s until a device answers; a charger can notice that, so `=2` is not the default yet.

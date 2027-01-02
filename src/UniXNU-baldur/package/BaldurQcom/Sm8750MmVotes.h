@@ -3,8 +3,11 @@
 // NoC's BCM MM1 ("MM1"). One RPMh vote per resource per DRV: a DRV-2 vote replaces that DRV's earlier one, so two drivers voting the
 // same resource from DRV-2 overwrite each other, and one's release would drop the other's need. This helper reference-counts them:
 // every client records the level it needs of each resource, the vote sent is the maximum over the clients (with the display's floor
-// for a rail), and only what changes is sent. Include it as <Sm8750MmVotes.h> (tooling/k27/build-native-kext.py puts package/include on
-// every kext's include path). docs/drivers/camera.md §4.3.1 is the reference.
+// for a rail), and only what changes is sent. docs/drivers/camera.md §4.3.1 (upstream) is the reference.
+//
+// Here (TB323FU): the display is a client of its own (BaldurGopDisplay/PanelPower.h). As soon as it has said what it needs, the floors that the others
+// declare in its place no longer count, or it could never ask for less in the dark. And a transaction that failed leaves sent[] at a value that no level
+// has: what the power controller made of it is not known, so the next update sends again, whatever it asks for. The words are in BaldurQcom/RpmhTurn.c.
 //
 // Who votes what (2026-11-12): Sm8750Video (V1-V3: MXC svs, MMCX low_svs, MM1 on while the core is powered) and Sm8750Camera (levels
 // 2-3: MXC low_svs for CAMCC, MMCX no need of its own (the boot display's vote covers CAMCC's low_svs) but its floor declared, MM1 on
@@ -33,8 +36,7 @@
 //            and y the maximum of the needs' x/y, commit set; off = commit only) and is sent when it differs from what was sent, or
 //            when nothing was sent yet and some client needs the resource (a resource never voted by us is not voted only to say
 //            "nothing": the boot's vote stays until a client needs it). All the changed resources go in one transaction. A failed
-//            transaction leaves the client's needs as they were before the call (and sent[] unchanged): the words describe what
-//            DRV-2 was last told, successfully.
+//            transaction leaves the client's needs as they were before the call, and sent[] unknown.
 //   one user the vote is exactly what that client alone would send: its need with its floor, only what changes, nothing for a
 //            resource it never needed (the rule Sm8750Video's VideoRpmh.h had before this helper).
 #ifndef SM8750_MM_VOTES_H
@@ -55,7 +57,7 @@ enum {
     SM8750_MM_ALL = (1u << SM8750_MM_RESOURCES) - 1,
     SM8750_MM_VIDEO = 0,                       // clients
     SM8750_MM_CAMERA = 1,
-    SM8750_MM_DISPLAY = 2,                     // reserved
+    SM8750_MM_DISPLAY = 2,                     // its need, once there is one, takes the place of the floors
     SM8750_MM_GPU = 3,                         // reserved
     SM8750_MM_CLIENTS = 4,
     SM8750_MM_WORDS = 32,
@@ -70,6 +72,7 @@ enum {
 #define SM8750_MM_BCM_VALID 0x20000000u
 #define SM8750_MM_BCM_ON (SM8750_MM_BCM_COMMIT | SM8750_MM_BCM_VALID | 1u)   // MM1 on: x 0, y 1 (its enable mask)
 #define SM8750_MM_BCM_OFF SM8750_MM_BCM_COMMIT                              // valid 0
+#define SM8750_MM_UNKNOWN 0xffffffffu                                       // sent[] after a transaction that failed: neither a level nor a command word
 static inline uint32_t sm8750_mm_bcm_x(uint32_t w) { return (w >> 14) & 0x3fffu; }
 static inline uint32_t sm8750_mm_bcm_y(uint32_t w) { return w & 0x3fffu; }
 
@@ -253,7 +256,7 @@ static inline int sm8750_mm_votes_update(Sm8750MmVotes *v, uint32_t mask, const 
         if (r == SM8750_MM_MM1) {
             vote = level = sm8750_mm_bcm_vote(needs, SM8750_MM_CLIENTS);
         } else {
-            const uint32_t floor = sm8750_mm_load(&w[SM8750_MM_FLOOR0 + r]);
+            const uint32_t floor = needs[SM8750_MM_DISPLAY] ? 0 : sm8750_mm_load(&w[SM8750_MM_FLOOR0 + r]);
             vote = highest > floor ? highest : floor;
             if (v->ops->arc_level(v->ops->context, r, vote, &level)) rc = Sm8750MmNoLevel;
         }
@@ -274,8 +277,12 @@ static inline int sm8750_mm_votes_update(Sm8750MmVotes *v, uint32_t mask, const 
     }
     if (!rc && v->count) {
         sm8750_mm_store(&w[SM8750_MM_LAST_TAG], v->tag);
-        if (v->ops->send(v->ops->context, v->cmds, v->count)) rc = Sm8750MmSend;
-        else {
+        if (v->ops->send(v->ops->context, v->cmds, v->count)) {
+            rc = Sm8750MmSend;
+            for (unsigned r = 0; r < SM8750_MM_RESOURCES; ++r)
+                if (v->sentMask & (1u << r)) sm8750_mm_store(&w[SM8750_MM_SENT0 + r], SM8750_MM_UNKNOWN);
+            sm8750_mm_store(&w[SM8750_MM_SENT_VALID], valid | v->sentMask);
+        } else {
             for (unsigned i = 0, r = 0; r < SM8750_MM_RESOURCES; ++r)
                 if (v->sentMask & (1u << r)) sm8750_mm_store(&w[SM8750_MM_SENT0 + r], v->cmds[i++].data);
             sm8750_mm_store(&w[SM8750_MM_SENT_VALID], valid | v->sentMask);
@@ -283,7 +290,7 @@ static inline int sm8750_mm_votes_update(Sm8750MmVotes *v, uint32_t mask, const 
             v->transactions++;
         }
     }
-    if (rc) {   // the needs as they were: the words keep saying what DRV-2 was last told
+    if (rc) {   // the needs as they were
         for (unsigned r = 0; r < SM8750_MM_RESOURCES; ++r)
             if (mask & (1u << r)) sm8750_mm_store(&w[sm8750_mm_need_index(r, v->client)], before[r]);
         sm8750_mm_store(&w[SM8750_MM_LAST_ERROR], (uint32_t)rc);

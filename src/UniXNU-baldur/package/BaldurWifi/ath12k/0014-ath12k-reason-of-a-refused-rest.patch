@@ -1,0 +1,54 @@
+ath12k: the reason a firmware gives for not resting
+
+When the host says that it sleeps (WMI_WOW_ENABLE), a firmware that cannot rest answers with ATH12K_HTC_MSG_NACK_SUSPEND, and in the same word, bits 16 to 23,
+stands why: Qualcomm's own driver reads it (htc_recv.c, HTC_UNKNOWN_MSG_METADATA; the numbers are WMI_WOW_NACK_STATUS). Linux drops it and tries ten times.
+On 30 December ours was refused ten times in two seconds, twice, and nothing said by whom or for what. Now it is kept, for core/0010 to say.
+
+--- a/core.h
++++ b/core.h
+@@ -965,6 +965,7 @@
+ 	struct {
+ 		struct completion wakeup_completed;
+ 		u32 wmi_conf_rx_decap_mode;
++		u8 nack_reason;	/* why the firmware last refused to sleep */
+ 	} wow;
+ 
+ 	struct ath12k_ce ce;
+--- a/htc.c
++++ b/htc.c
+@@ -232,8 +232,9 @@
+ 	return status;
+ }
+ 
+-static void ath12k_htc_suspend_complete(struct ath12k_base *ab, bool ack)
++static void ath12k_htc_suspend_complete(struct ath12k_base *ab, bool ack, u8 reason)
+ {
++	ab->wow.nack_reason = reason;
+ 	ath12k_dbg(ab, ATH12K_DBG_BOOT, "boot suspend complete %d\n", ack);
+ 
+ 	if (ack)
+@@ -348,10 +349,12 @@
+ 			complete(&htc->ctl_resp);
+ 			break;
+ 		case ATH12K_HTC_MSG_SEND_SUSPEND_COMPLETE:
+-			ath12k_htc_suspend_complete(ab, true);
++			ath12k_htc_suspend_complete(ab, true, 0);
+ 			break;
+ 		case ATH12K_HTC_MSG_NACK_SUSPEND:
+-			ath12k_htc_suspend_complete(ab, false);
++			ath12k_htc_suspend_complete(ab, false,
++						    le32_get_bits(msg->msg_svc_id,
++								  HTC_MSG_NACK_SUSPEND_REASON));
+ 			break;
+ 		case ATH12K_HTC_MSG_WAKEUP_FROM_SUSPEND_ID:
+ 			ath12k_htc_wakeup_from_suspend(ab);
+--- a/htc.h
++++ b/htc.h
+@@ -39,6 +39,7 @@
+ #define HTC_SVC_RESP_MSG_SERVICEMETALENGTH   GENMASK(7, 0)
+ 
+ #define HTC_MSG_MESSAGEID                        GENMASK(15, 0)
++#define HTC_MSG_NACK_SUSPEND_REASON              GENMASK(23, 16)
+ #define HTC_SETUP_COMPLETE_EX_MSG_SETUPFLAGS     GENMASK(31, 0)
+ #define HTC_SETUP_COMPLETE_EX_MSG_MAXMSGSPERBUNDLEDRECV      GENMASK(7, 0)
+ #define HTC_SETUP_COMPLETE_EX_MSG_RSVD0          GENMASK(15, 8)

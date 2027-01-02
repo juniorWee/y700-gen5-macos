@@ -8,6 +8,8 @@
 //   baldur-sensors-hz=N         samples a second, 5 to 50 (default 10)
 //   baldur-sensors-session=N    the DSP's FastRPC session, 3 to 5 (default 3)
 //   baldur-light=1 to 3         also streams the light sensor; what for: BaldurLight.cpp. Needs baldur-sensors=2
+//   baldur-cover=1              also asks where the magnet of a cover is, while the panel is dark too: BaldurPlatform/BaldurScreen.cpp. Needs the same
+//                               (live: debug.baldur_cover)
 // The DSP is BaldurAudio's: it starts it and is alone on its link (baldur-audio=2 or 3). Without it there is no sensor. Its thread calls
 // baldur_sensors_link/service/pace (BaldurSensors.h), which only copy messages; the work is done in two threads here:
 //   files   the DSP's sensor domain reads its configuration and this tablet's calibration through us (SensorsRpc.c), read only. Until it
@@ -40,6 +42,8 @@ extern "C" {
 extern const uint8_t baldur_sensors_pack[];         // made by the build script out of the tablet's own files
 extern const uint32_t baldur_sensors_pack_len;      // 0: built without them
 bool baldur_screen_lit(void);
+bool baldur_screen_cover_wanted(void);
+void baldur_screen_cover(bool near);
 void baldur_panel_turn_request(uint32_t turn, bool fromSensor);
 bool baldur_panel_portrait(void);                       // PanelHold.cpp: four directions, which it shares out between this driver and macOS
 void baldur_panel_held(uint32_t held);
@@ -52,7 +56,7 @@ using namespace baldur_sensors;
 
 constexpr uint32_t kFatal = 1;                                      // bit of the DSP's "slave-kernel" word
 constexpr uint32_t kRouterBytes = 2048, kFileBytes = 512, kIntents = 20;
-constexpr uint32_t kOurNode = 1, kOurPort = 0x4e01, kLightPort = 0x4e02;     // a client of the hub each
+constexpr uint32_t kOurNode = 1, kOurPort = 0x4e01, kLightPort = 0x4e02, kCoverPort = 0x4e03;     // a client of the hub each
 constexpr uint32_t kProcess = 1;                                    // Linux's first FastRPC client
 constexpr uint32_t kSession = 3;                                    // compute-cb@1, reg 3: streams 0x1003/0x80 and 0x1043/0x20
 constexpr uint32_t kPublishMs = 3000;
@@ -144,16 +148,17 @@ struct Sensors {
 
     // The sensor.
     QcomQrtr qrtr;
-    Flow flow, lightFlow;                                           // the DSP counts for each of our ports
+    Flow flow, lightFlow, coverFlow;                                // the DSP counts for each of our ports
     uint32_t reports, failures, milestone;
-    Hub hub, lightHub;
+    Hub hub, lightHub, coverHub;
     Turn turn;
     uint32_t node, port, announced;
     Flag streaming;
+    uint32_t rest, quiet;                                           // baldur_sensors_rest: odd, a sleep is wished; the wish for which the DSP waits for nothing
     uint32_t turned, turns, faults;
-    Hub::Sample last, lastLight;
+    Hub::Sample last, lastLight, lastCover;
     uint64_t firstAt, publishedAt;
-    char text[300];
+    char text[360];
 } *g;
 
 IOLock *gLock;
@@ -283,6 +288,33 @@ extern "C" void baldur_sensors_service(uint32_t state)
         }
     }
     IOLockUnlock(gLock);
+}
+
+// No message of either side is under way, and no file is being read.
+static bool linkIdle()
+{
+    IOLockLock(gLock);
+    const bool idle = !g->filesOut.count && !g->routerOut.count && !g->routerIn.count && now() >= g->busyUntil;
+    IOLockUnlock(gLock);
+    return idle;
+}
+
+extern "C" bool baldur_sensors_dead(void) {return __atomic_load_n(&gStarted, __ATOMIC_ACQUIRE) == 2 && g && g->dead;}
+
+extern "C" bool baldur_sensors_rest(bool rest, uint32_t ms)
+{
+    if (__atomic_load_n(&gStarted, __ATOMIC_ACQUIRE) != 2 || !g || g->level < 2 || g->dead) return true;    // no sensor domain that waits for us
+    IOLockLock(gLock);
+    if ((g->rest & 1) != rest) __atomic_store_n(&g->rest, g->rest + 1, __ATOMIC_RELEASE);
+    const uint32_t wish = g->rest;
+    signal(g->sensorEvent);
+    IOLockUnlock(gLock);
+    if (!rest) return true;
+    for (uint32_t waited = 0; __atomic_load_n(&g->quiet, __ATOMIC_ACQUIRE) != wish && !g->dead; waited += 10) {
+        if (!g->serving || waited >= ms) return false;
+        IOSleep(10);
+    }
+    return true;
 }
 
 extern "C" uint32_t baldur_sensors_pace(uint32_t ms)
@@ -424,6 +456,7 @@ void routerData(void *, QcomQrtr *, uint32_t port, uint32_t, uint32_t, const uin
 {
     if (port == kOurPort) g->hub.receive(data, length, now());
     if (port == kLightPort) g->lightHub.receive(data, length, now());
+    if (port == kCoverPort) g->coverHub.receive(data, length, now());
 }
 void routerService(void *, QcomQrtr *, uint32_t service, uint32_t instance, uint32_t node, uint32_t port, int added)
 {
@@ -435,6 +468,7 @@ void routerService(void *, QcomQrtr *, uint32_t service, uint32_t instance, uint
     g->port = added ? port : 0;
     g->hub.service(added != 0);
     g->lightHub.service(added != 0);
+    g->coverHub.service(added != 0);
 }
 
 bool hubSend(const uint8_t *data, uint32_t length) {return !qcom_qrtr_send_data(&g->qrtr, kOurPort, g->node, g->port, data, length);}
@@ -470,6 +504,16 @@ void lightSample(const Hub::Sample &s, uint64_t)
 }
 const Hub::Ops kLight = {lightSend, lightLog, lightSample};
 
+bool coverSend(const uint8_t *data, uint32_t length) {return !qcom_qrtr_send_data(&g->qrtr, kCoverPort, g->node, g->port, data, length);}
+void coverLog(const char *what, int64_t detail) {slog("hub, magnet: %s (%lld)", what, static_cast<long long>(detail));}
+void coverSample(const Hub::Sample &s, uint64_t)
+{
+    g->lastCover = s;
+    if (g->coverHub.samples <= 40) slog("magnet: %s, status %d", s.x ? "near" : "far", s.y);
+    if (s.y) baldur_screen_cover(s.x != 0);                          // 0: the sensor does not trust itself yet
+}
+const Hub::Ops kCover = {coverSend, coverLog, coverSample};
+
 const char *stateName()
 {
     static const char *const kNames[] = {"waiting for the sensor hub", "looking for the accelerometer", "accelerometer idle", "streaming", "given up"};
@@ -489,6 +533,11 @@ void publish(uint64_t ms)
     if (g->light) {
         const size_t used = strlen(text);
         snprintf(text + used, sizeof text - used, "; light %d lux, %u values", g->lastLight.x / 1000, g->lightHub.samples);
+    }
+    if (g->coverHub.requests) {
+        const size_t used = strlen(text);
+        snprintf(text + used, sizeof text - used, "; magnet %s, status %d, %u values", !g->coverHub.samples ? "unknown" : g->lastCover.x ? "near" : "far",
+                 g->lastCover.y, g->coverHub.samples);
     }
     if (!strncmp(text, g->text, sizeof text)) return;
     g->publishedAt = ms;
@@ -555,14 +604,16 @@ void sensorThread(void *, wait_result_t)
     qcom_qrtr_set_service_hook(&g->qrtr, routerService, nullptr);
     g->flow.begin(kOurNode, routerQueue);
     g->lightFlow.begin(kOurNode, routerQueue);
+    g->coverFlow.begin(kOurNode, routerQueue);
     g->hub.begin(&kHub, g->hz);
     g->lightHub.begin(&kLight, 5, &kLightSensor);
+    g->coverHub.begin(&kCover, 5, &kMagnetSensor);
     bool greeted = false, told = false;
     uint64_t linkedAt = 0;
     uint32_t rest = 500;
     static uint8_t packet[kRouterBytes];
     while (!g->dead) {
-        sleep(g->sensorEvent, rest < 250 ? rest : g->hub.waiting() || g->lightHub.waiting() || g->hub.streaming() ? 250 : 500);
+        sleep(g->sensorEvent, rest < 250 ? rest : g->hub.waiting() || g->lightHub.waiting() || g->coverHub.waiting() || g->hub.streaming() ? 250 : 500);
         const uint64_t ms = now();
         if (g->linked && !linkedAt) {
             linkedAt = ms;
@@ -581,11 +632,13 @@ void sensorThread(void *, wait_result_t)
             greeted = false;
             g->flow.begin(kOurNode, routerQueue);
             g->lightFlow.begin(kOurNode, routerQueue);
+            g->coverFlow.begin(kOurNode, routerQueue);
             qcom_qrtr_init(&g->qrtr, kOurNode, routerSend, nullptr);
             qcom_qrtr_set_data_hook(&g->qrtr, routerData, nullptr);
             qcom_qrtr_set_service_hook(&g->qrtr, routerService, nullptr);
             g->hub.service(false);
             g->lightHub.service(false);
+            g->coverHub.service(false);
         }
         for (;;) {
             uint32_t length = 0;
@@ -598,7 +651,8 @@ void sensorThread(void *, wait_result_t)
             }
             IOLockUnlock(gLock);
             if (!length) break;
-            Flow &flow = Flow::toPort(packet, length) == kLightPort ? g->lightFlow : g->flow;
+            const uint32_t to = Flow::toPort(packet, length);
+            Flow &flow = to == kLightPort ? g->lightFlow : to == kCoverPort ? g->coverFlow : g->flow;
             const bool confirm = flow.take(packet, length);
             (void)qcom_qrtr_receive(&g->qrtr, packet, length);
             if (!confirm) continue;
@@ -608,9 +662,11 @@ void sensorThread(void *, wait_result_t)
         if (g->routerUp) {                                          // one that was refused
             g->flow.answer();
             g->lightFlow.answer();
+            g->coverFlow.answer();
         }
         if (g->level >= 2 && g->serving) {
-            const bool lit = baldur_screen_lit();
+            const uint32_t wish = __atomic_load_n(&g->rest, __ATOMIC_ACQUIRE);
+            const bool still = wish & 1, lit = baldur_screen_lit() && !still;
             if (!lit) g->turn.forget();
             g->hub.tick(now(), lit);                                // not ms: samples have come since, and turning the picture takes half a second
             if (g->hub.failures != g->failures && g->reports++ < 8) report("trouble");
@@ -619,7 +675,9 @@ void sensorThread(void *, wait_result_t)
                 g->lightHub.tick(now(), lit);
                 rest = baldur_light_tick(now(), lit && g->lightHub.alive());
             }
-            g->streaming = g->hub.streaming() || g->lightHub.streaming();
+            g->coverHub.tick(now(), baldur_screen_cover_wanted() && !still);    // lit or dark
+            if (still && g->hub.idle() && g->lightHub.idle() && g->coverHub.idle() && linkIdle()) __atomic_store_n(&g->quiet, wish, __ATOMIC_RELEASE);
+            g->streaming = g->hub.streaming() || g->lightHub.streaming();       // not the magnet: it has a quarter of a second in the dark
         }
         uint64_t address = 0;
         uint32_t status = 0;

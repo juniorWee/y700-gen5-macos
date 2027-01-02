@@ -2,14 +2,13 @@
 // Order as in BaldurAudioI2c.cpp (the speaker amplifiers sit on engine 4 of the same wrapper): pins, clock votes, every branch reports "on",
 // clock source, engine. Touching an engine without its clocks hangs the machine, so the vote is looked at again before every transfer.
 //
-// GCC's vote register 0x52008 is shared: Wi-Fi's PCIe port (bits 0 to 6), the amplifiers' engine (26) and the wrapper's own clocks (18 to 21,
-// which BaldurAudio sets as well). There is no lock for it between our drivers. Bits are only ever added here, with interrupts off, then read
-// back and added again if somebody else's write swallowed them.
+// GCC's vote register 0x52008 is shared with Wi-Fi's PCIe port and the amplifiers, which vote for the wrapper's own clocks as well: ClockVotes.h.
 #include "HapticsBus.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <machine/machine_routines.h>
+#include "ClockVotes.h"
 extern "C" {
 #include "GeniI2c.h"
 }
@@ -66,11 +65,9 @@ bool on(const volatile uint32_t *page, uint32_t offset, uint32_t name)
 }
 bool clocksOn()
 {
-    for (unsigned attempt = 0; attempt < 8 && !voted(); ++attempt) {
-        const boolean_t were = ml_set_interrupts_enabled(FALSE);
+    {
+        const BaldurClockVotes turn;
         wr(gVote, kVoteAt, rd(gVote, kVoteAt) | kVotes);
-        (void)ml_set_interrupts_enabled(were);
-        IODelay(10);
     }
     if (!voted()) {
         BH_LOG("clock vote not taken: %#x", rd(gVote, kVoteAt));

@@ -1,3 +1,5 @@
 Shared Qualcomm helpers (GENI I2C, SMEM, GLINK, SMP2P, QMP, RPMh, MDT loader, GPR/AudioReach, QRTR, FAT reader) copied unchanged from
 UniXNU/UniXNU-sheng 358df51 package/ (BSD-2-Clause-Patent unless a file says otherwise). Every Baldur driver links these
 from libBaldurQcom.a; no other archive may define them again.
+Sm8750MmVotes.h: yzddmr6/onepluspad-2pro-macos f28ed30f drivers/common/include (BSD-2-Clause-Patent; originally unixnu-research's PianoMmVotes.h). Changed: the display is a
+client whose need takes the place of the floors, and a transaction that failed is sent again. RpmhTurn.h, RpmhTurn.c, PmicBus.h, PmicBus.c, ClockVotes.h and ClockVotes.c are written here.

@@ -13,14 +13,16 @@ struct Kind {
     const char *found, *missing;                                    // for the log
     uint8_t least;                                                  // numbers in a sample
     bool onChange;                                                  // it speaks when its value changes: once it has, silence is no failure
+    uint32_t event = SSC_MSG_SENSOR_EVENT;                          // the message its values come in
 };
 constexpr Kind kAccelerometer = {"accel", "accelerometer found, sensors of that kind", "no accelerometer yet, searches", 3, false};
 constexpr Kind kLightSensor = {"ambient_light", "light sensor found, sensors of that kind", "no light sensor yet, searches", 1, true};
+constexpr Kind kMagnetSensor = {"hall", "magnet sensor found, sensors of that kind", "no magnet sensor yet, searches", 1, true, SSC_MSG_HALL_EVENT};
 
 class Hub {
 public:
     enum State : uint8_t {Absent, Unknown, Known, On, GaveUp};
-    struct Sample {int32_t x, y, z;};                               // mm/s2; of the light sensor: x, millilux
+    struct Sample {int32_t x, y, z;};                               // mm/s2; of the light sensor: x, millilux; of the magnet's: x near, y status
     struct Ops {
         bool (*send)(const uint8_t *data, uint32_t length);
         void (*log)(const char *what, int64_t detail);
@@ -121,9 +123,22 @@ private:
         ops_->log(kind_->found, list.count);
     }
 
+    bool value(const SscEvent &e, Sample *s) const
+    {
+        if (e.msg_id == SSC_MSG_HALL_EVENT) {
+            SscHallEvent h;
+            if (ssc_parse_hall_event(e.payload, e.length, &h)) return false;
+            *s = {h.type == SSC_HALL_NEAR, int32_t(h.status), 0};
+            return true;
+        }
+        SscSensorEvent v;
+        if (ssc_parse_sensor_event(e.payload, e.length, &v) || v.count < kind_->least) return false;
+        *s = {sfx_milli(v.data[0]), v.count > 1 ? sfx_milli(v.data[1]) : 0, v.count > 2 ? sfx_milli(v.data[2]) : 0};
+        return true;
+    }
+
     void event(const SscEvent &e, uint64_t ms)
     {
-        SscSensorEvent v;
         if (e.msg_id == SSC_MSG_ERROR_EVENT) {
             int64_t error = -1;
             (void)ssc_parse_error_event(e.payload, e.length, &error);
@@ -131,17 +146,18 @@ private:
             failed("the hub reports an error", error, ms);
             return;
         }
-        if (e.msg_id != SSC_MSG_SENSOR_EVENT) {                     // the sensor's setting, its calibration
+        if (e.msg_id != kind_->event) {                             // the sensor's setting, its calibration
             if (others++ < kOthersLogged) ops_->log("an event other than a sample, id", e.msg_id);
             return;
         }
-        if (ssc_parse_sensor_event(e.payload, e.length, &v) || v.count < kind_->least) return;
+        Sample s = {};
+        if (!value(e, &s)) return;
         if (!dirty_) return;                                        // a late one of a stream that is off
         lastSample_ = ms;
         failures_ = 0;
         ++samples;
         fed_ = true;
-        ops_->sample({sfx_milli(v.data[0]), v.count > 1 ? sfx_milli(v.data[1]) : 0, v.count > 2 ? sfx_milli(v.data[2]) : 0}, ms);
+        ops_->sample(s, ms);
     }
 
 public:
@@ -160,6 +176,8 @@ public:
     bool streaming() const {return state_ == On;}
     // What it said last can still be believed. A sample may come before the answer to the request: not the same as streaming.
     bool alive() const {return state_ != Absent && state_ != GaveUp;}
+    // Nothing is asked of the hub and nothing streams, as far as this side knows.
+    bool idle() const {return pending_ == None && !dirty_;}
 
     // The service came, went or moved: the hub has forgotten this client.
     void service(bool there)

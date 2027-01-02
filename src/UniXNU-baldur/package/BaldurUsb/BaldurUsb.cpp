@@ -16,6 +16,8 @@
 //                       baldur-typec=1); a connector no source reports on is looked at in turn with the other every 2 s until a device
 //                       answers, as the first versions did.
 //   baldur-usb-rails=0  no supply votes
+//   baldur-usb-rails=2  and in a sleep of macOS nothing of the port stays on: neither the controller's clocks, which the boot loader left running, nor the
+//                       two supplies that only the PHYs and the repeater live on (default 1: they stay)
 //
 // 5 V for a device comes from the tablet's Type-C firmware or from a powered hub, never from here: this driver knows no charger and no VBUS
 // register, so it cannot switch 5 V onto a connector that a charger feeds.
@@ -44,6 +46,7 @@ extern bool baldur_more_memory_given(unsigned index, uint64_t *base, uint64_t *e
 namespace {
 
 uint32_t gStarted, gLevel, gPort, gVotes = 1;
+volatile bool gUsed;                              // a device is plugged in
 PlugBoard gPlugs;                                 // what the other drivers report about the connectors (baldur_usb_plug, below)
 Controller gController;
 Stream gStream;
@@ -93,12 +96,13 @@ uint64_t streamTable()              // for the life of the system
     return pa = at;
 }
 
-void stop(const char *why)
+void stop(const char *why, bool everything = false)
 {
     usb_log("stopping: %s", why);
+    gUsed = false;
     if (gHostUp) baldur_usb_host_leave();
     gHostUp = false;
-    gController.shutDown();         // no DMA after this
+    gController.shutDown(everything);       // no DMA after this
     gStream.off();
     gSwitch.giveBack();
     usb_flush();
@@ -106,6 +110,7 @@ void stop(const char *why)
 
 bool start()
 {
+    gSupplies.back();
     next("power domain and clocks");
     if (!gController.powerUp()) return false;
     next("the controller's registers");
@@ -152,12 +157,12 @@ volatile bool gTending;             // the host is up or being started: a sleep 
 IOReturn sleepMessage(void *, void *, UInt32 message, IOService *, void *argument, vm_size_t size)
 {
     if (message == kIOMessageSystemWillSleep) {
+        __atomic_store_n(&gRest, 1u, __ATOMIC_SEQ_CST);     // before the debt: the thread that pays it starts nothing afterwards
         IOPowerStateChangeNotification *note = static_cast<IOPowerStateChangeNotification *>(argument);
         if (note && size >= sizeof *note && gTending && !gOwed) {
-            gOwed = note->powerRef;
+            __atomic_store_n(&gOwed, note->powerRef, __ATOMIC_RELEASE);     // whoever sees it sees gRest as well
             note->returnValue = 10 * 1000 * 1000;       // us, at most; it goes on without the answer then
         }
-        __atomic_store_n(&gRest, 1u, __ATOMIC_RELEASE);
     } else if (message == kIOMessageSystemWillNotSleep || message == kIOMessageSystemHasPoweredOn) {
         __atomic_store_n(&gRest, 0u, __ATOMIC_RELEASE);
     } else {
@@ -166,16 +171,16 @@ IOReturn sleepMessage(void *, void *, UInt32 message, IOService *, void *argumen
     return kIOReturnSuccess;
 }
 
-void answer()
+void answer()                       // only while no host runs: whoever waits for that hears of it
 {
     if (void *owed = __atomic_exchange_n(&gOwed, nullptr, __ATOMIC_ACQ_REL)) (void)acknowledgeSleepWakeNotification(owed);
 }
 
 void rest()
 {
-    stop("macOS goes to sleep");
-    answer();
-    while (__atomic_load_n(&gRest, __ATOMIC_ACQUIRE)) IOSleep(100);
+    stop("macOS goes to sleep", gVotes >= 2);
+    if (gVotes >= 2) gSupplies.leave();
+    for (answer(); __atomic_load_n(&gRest, __ATOMIC_ACQUIRE); answer()) IOSleep(100);       // again and again: it can sleep anew before this thread saw it awake
     usb_log("macOS is awake: starting the host again");
 }
 
@@ -249,6 +254,7 @@ void watch()
         const uint64_t now = milliseconds();
         Connector::Look look = {};
         portNews(seen, &look);
+        gUsed = look.usb2 || look.usb3;
         if (now >= countAt) {
             baldur_usb_host_counts(&counts);
             countAt = now + devicesEvery;
@@ -341,6 +347,8 @@ void work(void *, wait_result_t)
 
 // For package/BaldurIdle (BaldurSleep.cpp): this driver takes its host down before macOS sleeps.
 extern "C" _Bool baldur_usb_sleeps(void) {return true;}
+// Also for it: something is connected that a sleep nobody told it about would cut off.
+extern "C" _Bool baldur_usb_used(void) {return __atomic_load_n(&gUsed, __ATOMIC_ACQUIRE);}
 
 // A plug at a connector, as a source sees it: connector 0 the bottom one, 1 the side one; source 0 the DisplayPort driver (the power firmware's
 // alternate mode notices, which only come for the bottom connector), 1 the battery driver's UCSI reader (both connectors, baldur-typec=1);

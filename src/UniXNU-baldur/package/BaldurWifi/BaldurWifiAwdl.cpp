@@ -495,17 +495,19 @@ extern "C" void baldur_wifi_awdl_start(void)
 }
 
 // The radio came up, or macOS switched it. Any thread; the worker's callbacks and gLock's other holders never wait for each other.
-extern "C" void baldur_wifi_awdl_radio(void)
+extern "C" void baldur_wifi_awdl_sleep(void)
 {
     if (!now(gThere) || !take()) return;
-    const bool on = baldur_wifi_net_power();
-    if (!on) {
-        sheng_awdl_handle_radio_power(gState, &kOps, 0);        // the core is told to stop as well (quiesce)
-    } else if (baldur_wifi_net_usable()) {
-        resume();
-    }
+    sheng_awdl_handle_radio_power(gState, &kOps, 0);            // the core is told to stop as well (quiesce)
     leave();
-    if (!on) forgetNeighbours();
+    forgetNeighbours();
+}
+extern "C" void baldur_wifi_awdl_radio(void)
+{
+    if (!baldur_wifi_net_power()) return baldur_wifi_awdl_sleep();
+    if (!now(gThere) || !take()) return;
+    if (baldur_wifi_net_usable()) resume();
+    leave();
 }
 
 // Any thread, also one the core has just stopped and that holds gLock: nothing here takes it.

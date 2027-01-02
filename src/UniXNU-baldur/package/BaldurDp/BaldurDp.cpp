@@ -26,6 +26,7 @@
 extern "C" boolean_t ml_set_interrupts_enabled(boolean_t on);
 extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t physical, vm_size_t bytes);
 extern "C" void flush_dcache64(addr64_t address, unsigned bytes, int physical);
+extern "C" void baldur_controller_use(bool on) __attribute__((weak_import));     // PanelScan.cpp
 // package/BaldurAudio/BaldurAudioDp.cpp; a kernel without the sound driver has neither.
 extern "C" bool baldur_audio_dp_on(const char *name, const char *maker, uint32_t product) __attribute__((weak_import));
 extern "C" bool baldur_audio_dp_off(bool leaves, uint32_t ms) __attribute__((weak_import));
@@ -490,6 +491,7 @@ extern "C" void baldur_dp_start(void)
     } else if (direct)
         dp_log("direct scan-out (baldur-dp-direct=%u) is not available: every picture is copied", direct);
     gEngine.link.rateLimit = rate >= 1 && rate <= kRates ? rate : kRates;
+    if (&baldur_controller_use) gEngine.controller = baldur_controller_use;
     gEngine.display = {nullptr, connectDisplay, disconnectDisplay, clearFrames, holdDisplay, releaseDisplay};
     const uint32_t sound = argument("baldur-dp-audio", 0);
     gEngine.sound.level = sound > 2 ? 0 : sound;

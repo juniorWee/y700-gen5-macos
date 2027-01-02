@@ -356,8 +356,11 @@ struct Model {
 
 static Model *model;
 uintptr_t dp_map(uint64_t pa, uint32_t) {return uintptr_t(pa);}
-uint32_t ld32(uintptr_t at) {return model->load(at);}
-void st32(uintptr_t at, uint32_t v) {model->store(at, v);}
+// The panel's sleep stops the display controller's clock: nothing of it may be touched unless it was asked for (baldur_controller_use).
+static int controllerUsers;
+static void needsClock(uint64_t at) {if (at >= kMdp && at < kPixel + 0x1000) CHECK(controllerUsers == 1);}
+uint32_t ld32(uintptr_t at) {needsClock(at); return model->load(at);}
+void st32(uintptr_t at, uint32_t v) {needsClock(at), model->store(at, v);}
 // The lock that this driver shares with the light ring's (package/BaldurDrivers).
 static bool sideTaken, sideKept;
 static unsigned sideTakes;
@@ -453,6 +456,8 @@ struct Machine {
                       [](void *c) {static_cast<Machine *>(c)->drawing = false, ++static_cast<Machine *>(c)->holds;},
                       [](void *c) {static_cast<Machine *>(c)->drawing = static_cast<Machine *>(c)->e->wantedMode < 0, ++static_cast<Machine *>(c)->releases;}};
         CHECK(e->link.open() && e->scan.open());
+        controllerUsers = 0;
+        e->controller = [](bool on) {controllerUsers += on ? 1 : -1;};
         e->begin(&line, level, mode, narrow, test);
         before = settings();
     }
@@ -485,7 +490,7 @@ struct Machine {
             }
         }
         CHECK(m.fsa[4] == 0x98 && m.fsa[5] == 0x18);
-        CHECK(!drawing && connects == disconnects);
+        CHECK(!drawing && connects == disconnects && !controllerUsers);
         CHECK(!m.running(kCcAux) && !m.running(kCcLink) && !m.running(kCcPixel) && !m.phyOn());
     }
     void report(unsigned pins, bool hpd, bool irq = false, unsigned orientation = 0, unsigned vendor = 0xff01, unsigned mux = 2, unsigned port = 0)

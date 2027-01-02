@@ -1366,6 +1366,15 @@ extern "C" void baldur_wifi_net_ready(const uint8_t mac[6])
 // Worker thread. As a network that was lost (802.11 reason 4, inactivity): macOS looks for it again.
 extern "C" void baldur_wifi_net_leave(void) { disconnect(true, 4); }
 
+// Worker thread, before the radio loses its power for a sleep. Until baldur_wifi_net_ready it answers as at the start: switched on, and busy.
+extern "C" void baldur_wifi_net_sleep(void)
+{
+    if (gPower) disconnect(true, 4);
+    baldur_wifi_awdl_sleep();
+    nw_wifi_power(0);
+    __atomic_store_n(&gRadio, static_cast<uint32_t>(RadioNone), __ATOMIC_RELEASE);
+}
+
 // Any thread, also before en0 exists.
 extern "C" void baldur_wifi_net_failed(void)
 {

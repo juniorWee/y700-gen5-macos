@@ -9,8 +9,9 @@ trap 'rm -rf "$work"' EXIT
 qcom="$here/../../BaldurQcom"
 build() { # sanitizers, name
     clang -O1 -g -fsanitize="$1" -fno-sanitize-recover=all -I "$qcom" -c -o "$work/rpmh-$2.o" "$qcom/QcomRpmh.c"
+    clang -O1 -I "$qcom" -c -o "$work/votes-$2.o" "$qcom/ClockVotes.c"
     clang++ -std=c++20 -O1 -g -fsanitize="$1" -fno-sanitize-recover=all -Wall -Wextra -Wno-unused-function -Wno-missing-field-initializers \
-        -Wno-missing-designated-field-initializers -I "$qcom" -o "$work/$2" "$here/sd_test.cpp" "$work/rpmh-$2.o"
+        -Wno-missing-designated-field-initializers -I "$qcom" -o "$work/$2" "$here/sd_test.cpp" "$work/rpmh-$2.o" "$work/votes-$2.o"
 }
 build address,undefined sd
 [ -n "${KEEP:-}" ] && cp "$work/sd" "$KEEP"

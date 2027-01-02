@@ -56,7 +56,7 @@ struct IONotifier {};
 typedef IOReturn (*PowerHandler)(void *, void *, UInt32, IOService *, void *, vm_size_t);
 IONotifier *registerPrioritySleepWakeInterest(PowerHandler handler, void *);
 
-struct sysctl_req {bool newptr; long long value; long long out;};
+struct sysctl_req {bool newptr; long long value; long long out; char text[256];};
 struct sysctl_oid_list {int unused;};
 struct sysctl_oid {
     sysctl_oid_list *oid_parent;
@@ -67,6 +67,7 @@ struct sysctl_oid {
     int oid_version;
 };
 extern sysctl_oid_list sysctl__debug_children;
-enum {OID_AUTO = -1, CTLTYPE_INT = 2, CTLFLAG_RW = 0x30000, CTLFLAG_ANYBODY = 0x10000000, CTLFLAG_LOCKED = 0x800000, CTLFLAG_OID2 = 0x400000, SYSCTL_OID_VERSION = 1};
+enum {OID_AUTO = -1, CTLTYPE_INT = 2, CTLTYPE_STRING = 3, CTLFLAG_RD = 0x10000, CTLFLAG_RW = 0x30000, CTLFLAG_ANYBODY = 0x10000000, CTLFLAG_LOCKED = 0x800000, CTLFLAG_OID2 = 0x400000, SYSCTL_OID_VERSION = 1};
 void sysctl_register_oid(sysctl_oid *oid);
+inline int SYSCTL_OUT(sysctl_req *request, const void *from, size_t bytes) {memcpy(request->text, from, bytes < sizeof request->text ? bytes : sizeof request->text); return 0;}
 int sysctl_io_number(sysctl_req *request, long long now, size_t bytes, void *value, int *changed);

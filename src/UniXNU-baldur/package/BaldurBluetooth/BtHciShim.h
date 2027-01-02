@@ -128,7 +128,7 @@ struct BtHciShim {
   // Sequenced translation for SRS _SRS_LESetScanEnable (0xfdd0 sub 0x04 0x01) into standard
   // BT 5.0 Extended Scan commands (0x2041 + 0x2042) so WCN7860 never sees legacy scan commands
   // after Extended Advertising is active and respects Num_HCI_Command_Packets == 1.
-  enum class ScanTrans : uint8_t { Idle = 0, WaitDisable, WaitParams, WaitFinalEnable };
+  enum class ScanTrans : uint8_t { Idle = 0, WaitDisable, WaitParams, WaitFinalEnable, WaitOwn };
   ScanTrans scanTrans = ScanTrans::Idle;
   bool leScanActive = false;
   uint16_t scanReplyOpcode = 0xfdd0u;
@@ -148,6 +148,28 @@ struct BtHciShim {
   uint64_t transSinceUs = 0;   // when the running transaction last made progress (0: not noted yet)
   uint32_t transStalls = 0;
 
+  // Commands of the driver's own (BtRadio.h), one after the other, each between two whole packets of the client's and only while the controller takes one
+  // (ownMay). The client sees neither them nor their answers, and what it sends waits until they are through.
+  static constexpr size_t kOwnBytes = 70, kOwnMost = 5;
+  uint8_t own[kOwnMost][kOwnBytes] = {};
+  uint8_t ownSize[kOwnMost] = {}, ownCount = 0, ownNext = 0, ownRefused = 0, ownStatus = 0;
+  uint16_t ownOpcode = 0;
+  bool ownMay = false;
+
+  bool ownAdd(const uint8_t *cmd, size_t n)
+  {
+    if (passThrough || ownCount >= kOwnMost || n < 4u || n > kOwnBytes) return false;
+    for (size_t i = 0; i < n; ++i) own[ownCount][i] = cmd[i];
+    ownSize[ownCount++] = uint8_t(n);
+    return true;
+  }
+  bool ownBusy() const { return ownCount != 0; }
+  // Those that have not left yet are forgotten; the answer to one that has is still kept from the client.
+  void ownForget()
+  {
+    ownCount = ownNext = 0;
+  }
+
   // Discards client-scoped TX partial state and queued synthetic replies on /dev/cu.BLTH close
   // while keeping rxFramer synchronized with the controller's continuous UART byte stream.
   void resetSession()
@@ -164,7 +186,7 @@ struct BtHciShim {
     txReady = false;
     rxHead = 0;
     rxLen = 0;
-    scanTrans = ScanTrans::Idle;
+    if (scanTrans != ScanTrans::WaitOwn) scanTrans = ScanTrans::Idle;   // the next client must not get that answer either
     transSinceUs = 0;
     synthTxLen = 0;
     scanHoldLen = 0;
@@ -205,6 +227,8 @@ struct BtHciShim {
     advRandFlushPos = 0;
     advRandFlushLen = 0;
     leHandleCount = 0;
+    ownForget();
+    ownMay = false;
     scanTrans = ScanTrans::Idle;
     transSinceUs = 0;
     leScanActive = false;
@@ -616,7 +640,14 @@ struct BtHciShim {
 
   uint16_t expectedScanOpcode() const
   {
-    return scanTrans == ScanTrans::WaitParams ? 0x2041u : 0x2042u;
+    return scanTrans == ScanTrans::WaitOwn ? ownOpcode : scanTrans == ScanTrans::WaitParams ? 0x2041u : 0x2042u;
+  }
+
+  void endOwn(uint8_t status)
+  {
+    scanTrans = ScanTrans::Idle;
+    if (status) ++ownRefused, ownStatus = status;
+    if (ownNext >= ownCount) ownForget();
   }
 
   void stageSynthTx(const uint8_t *cmd, size_t len)
@@ -644,7 +675,9 @@ struct BtHciShim {
   void onScanTransComplete(uint8_t ncmd, uint8_t status)
   {
     transSinceUs = 0;
-    if (scanTrans == ScanTrans::WaitDisable) {
+    if (scanTrans == ScanTrans::WaitOwn) {
+      endOwn(status);
+    } else if (scanTrans == ScanTrans::WaitDisable) {
       if (fix && status != 0x00u) {   // still scanning, with the old parameters
         completeSrsScanReply(ncmd, status);
         return;
@@ -1147,6 +1180,7 @@ struct BtHciShim {
   {
     ++transStalls;
     transSinceUs = 0;
+    if (scanTrans == ScanTrans::WaitOwn) endOwn(0xffu);
     if (scanTrans != ScanTrans::Idle) completeSrsScanReply(1u, 0x0cu);
     if (advRandTrans == AdvRandTrans::WaitSetRand && advRandFlushLen == 0) {
       for (size_t i = 0; i < sizeof(advRandReply); ++i) advRandFlush[i] = advRandReply[i];
@@ -1201,6 +1235,15 @@ struct BtHciShim {
       abandonTransactions();
     } else {
       transSinceUs = 0;
+    }
+    if (ownCount && txHave == 0 && txDiscard == 0) {
+      if (!ownMay) return 0;
+      for (size_t i = 0; i < ownSize[ownNext]; ++i) txBuf[i] = own[ownNext][i];
+      txHave = txNeed = ownSize[ownNext++];
+      ownOpcode = uint16_t(txBuf[1] | txBuf[2] << 8);
+      scanTrans = ScanTrans::WaitOwn;
+      txReady = true;
+      return 1;
     }
     for (;;) {
       while (txDiscard > 0) {

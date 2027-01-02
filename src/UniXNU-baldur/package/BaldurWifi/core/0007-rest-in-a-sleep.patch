@@ -1,0 +1,113 @@
+The radio rests while the whole tablet sleeps
+
+It is told that the host sleeps and its link's protocol goes to M3; nothing is
+torn down, the station stays joined with the firmware's keep-alive. After
+UniXNU/Ath12kWifi 7a7ea62c (zus12873, 12 December 2026), which does it with
+the radio switched off, and the order of Linux's ath12k/wow.c. Only when the
+board asks for it (nw_wifi_rest_request); off without baldur-wifi-sleep.
+
+--- a/src/nw_wifi.c
++++ b/src/nw_wifi.c
+@@ -13,6 +13,9 @@
+ #include "nw_events.h"
+ #include "nw_control_endpoint.h"
+ #include "pci.h"
++#include "hif.h"
++#include "mac.h"
++#include "wmi.h"
+ #include "dp_cmn.h"
+ #include <linux/mhi.h>
+ 
+@@ -299,9 +302,92 @@ static void receive_report(void) {
+   log_counters("wifi: rx", text); if (rings) log_counters("wifi: rx rings", rings);
+   if (nw_board && nw_board->diagnostics && moved >= 20000 && now >= next_firmware) { next_firmware = now + 120000; nw_wifi_htt_stats(2); }
+ }
++/* The radio across a sleep of the whole tablet. After UniXNU/Ath12kWifi 7a7ea62c (zus12873), which does it with the radio already off: here the
++ * station stays joined, so it also gets Linux's keep-alive (wow.c, ath12k_wow_op_suspend and _resume, whose order this is; that file is not built,
++ * no packet is to wake the tablet). To rest: the frames under way, the firmware is told that the host sleeps until HTC says it is ready, interrupts
++ * off, the MHI link to M3. Back: M0, interrupts on, the firmware is told. No firmware reload. Queued, and run by the wireless worker at its next
++ * step; its waits pump the core's work. nw_wifi_rest_state: 0 awake, 1 at rest, 2 under way, or a negative errno of the last attempt (then awake).
++ * At rest the core does nothing at all: no register of the chip may be touched. */
++enum { REST_AWAKE, REST_ASLEEP, REST_BUSY };
++static int rest_request;   /* 1 rest, 2 back, 0 none */
++static int rest_state;
++int nw_wifi_rest_request(int rest);
++int nw_wifi_rest_state(void);
++int nw_wifi_rest_request(int rest) {
++  __atomic_store_n(&rest_state, REST_BUSY, __ATOMIC_RELEASE);
++  __atomic_store_n(&rest_request, rest ? 1 : 2, __ATOMIC_RELEASE);
++  return 0;
++}
++int nw_wifi_rest_state(void) { return __atomic_load_n(&rest_state, __ATOMIC_ACQUIRE); }
++static void rest_keepalive(struct ath12k *ar, u32 seconds) {
++  struct ath12k_link_vif *arvif;
++  list_for_each_entry(arvif, &ar->arvifs, list)
++    if (arvif->is_up) (void)ath12k_mac_vif_set_keepalive(arvif, WMI_STA_KEEPALIVE_METHOD_NULL_FRAME, seconds);
++}
++static int rest_tell_firmware(struct ath12k *ar) {
++  struct ath12k_base *ab = ar->ab;
++  clear_bit(ATH12K_FLAG_HTC_SUSPEND_COMPLETE, &ab->dev_flags);
++  for (int i = 0; i < 10; i++) {                       /* it may be busy and refuse */
++    reinit_completion(&ab->htc_suspend);
++    const int r = ath12k_wmi_wow_enable(ar);
++    if (r) return r;
++    if (!wait_for_completion_timeout(&ab->htc_suspend, 3 * HZ)) return -ETIMEDOUT;
++    if (test_bit(ATH12K_FLAG_HTC_SUSPEND_COMPLETE, &ab->dev_flags)) return 0;
++    lx_delay_ms(200);
++  }
++  return -ETIMEDOUT;
++}
++static int rest_leave(struct ath12k *ar) {
++  ath12k_hif_resume(ar->ab);
++  ath12k_hif_ce_irq_enable(ar->ab);
++  ath12k_hif_irq_enable(ar->ab);
++  reinit_completion(&ar->ab->wow.wakeup_completed);
++  int r = ath12k_wmi_wow_host_wakeup_ind(ar);
++  if (!r && !wait_for_completion_timeout(&ar->ab->wow.wakeup_completed, 3 * HZ)) r = -ETIMEDOUT;
++  rest_keepalive(ar, WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
++  return r;
++}
++static int rest_run(int rest) {
++  struct ath12k *ar = g_hw ? ath12k_ah_to_ar(g_hw->priv, 0) : NULL;
++  if (!ar) return -ENODEV;
++  struct mhi_controller *mhi = ath12k_pci_priv(ar->ab)->mhi_ctrl;
++  if (!rest) {
++    if (mhi->dev_state != MHI_STATE_M3) return REST_AWAKE;
++    const int r = rest_leave(ar);
++    lx_log(r ? 4 : 6, "wifi: back from the rest: MHI state %d, the firmware answers %d", mhi->dev_state, r);
++    return r ? r : REST_AWAKE;
++  }
++  if (mhi->dev_state == MHI_STATE_M3) return REST_ASLEEP;
++  if (ar->ah->state != ATH12K_HW_STATE_ON) return -ENETDOWN;       /* no firmware interface that could be told */
++  (void)ath12k_mac_wait_tx_complete(ar);
++  rest_keepalive(ar, WMI_STA_KEEPALIVE_INTERVAL_DEFAULT);
++  const int r = rest_tell_firmware(ar);
++  if (r) {
++    rest_keepalive(ar, WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
++    lx_log(4, "wifi: the firmware refuses to rest: %d", r);
++    return r;
++  }
++  ath12k_hif_irq_disable(ar->ab);
++  ath12k_hif_ce_irq_disable(ar->ab);
++  ath12k_hif_suspend(ar->ab);
++  if (mhi->dev_state != MHI_STATE_M3) {
++    lx_log(4, "wifi: MHI stayed in state %d, not M3", mhi->dev_state);
++    (void)rest_leave(ar);
++    return -EIO;
++  }
++  lx_log(6, "wifi: the radio rests, MHI in M3");
++  return REST_ASLEEP;
++}
+ /* Returns nonzero while traffic moves (frames arrived or frames wait to be sent): the board then calls again at once instead of sleeping.
+  * lx_pump's own result is no guide, every handler is offered a look on each call. */
+ int nw_wifi_step(void) {
++  const int rest = __atomic_exchange_n(&rest_request, 0, __ATOMIC_ACQ_REL);
++  if (rest) {
++    const int done = rest_run(rest == 1);
++    int busy = REST_BUSY;                              /* unless the next wish has come meanwhile */
++    if (!__atomic_load_n(&rest_request, __ATOMIC_ACQUIRE)) __atomic_compare_exchange_n(&rest_state, &busy, done, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++  }
++  if (nw_wifi_rest_state() == REST_ASLEEP) return 0;
+   static unsigned last_frames; nw_wifi_control_poll(); lx_pump(); nw_mainline_run(); wmi_stuck();
+   static u64 next_signal;
+   if (g_hw && lx_now_ms() >= next_signal) {

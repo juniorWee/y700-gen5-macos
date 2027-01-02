@@ -1,0 +1,43 @@
+Subject: [PATCH] baldur: the cores' idle latency can be read and changed while macOS runs (sysctl debug.baldur_idle_latency)
+
+The framework registers the cores without a power gate latency. XNU then takes every delay of a thread, IODelay(1) as well, for one that
+is worth blocking for: a timer, two switches and often a signal to another core. On 29 December the touch driver alone was woken 3,591
+times a second that way. armcpu-idle-latency-us gives a latency at the start; package/BaldurIdle changes it with these two, to measure
+what it does.
+
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -3206,8 +3206,33 @@
+ 		 */
+ 		return FALSE;
+ 	}
++}
++
++/*
++ * baldur: how long a core takes to leave idle, as ml_processor_register got it (powergate_latency), read and changed while macOS runs, for all
++ * cores at once. A thread's delay shorter than this spins (ml_delay_should_spin above), a longer one blocks on a timer; 0 blocks for every one of
++ * them, also for a microsecond. An idle core's timer is set earlier by this (SetIdlePop). In ticks of the timebase.
++ */
++uint64_t baldur_idle_latency(void);
++uint64_t
++baldur_idle_latency(void)
++{
++	return os_atomic_load(&BootCpuData.cpu_idle_latency, relaxed);
+ }
+ 
++void baldur_set_idle_latency(uint64_t ticks);
++void
++baldur_set_idle_latency(uint64_t ticks)
++{
++	for (int cpu = 0; cpu <= ml_get_max_cpu_number(); cpu++) {
++		cpu_data_t *data = (cpu_data_t *)CpuDataEntries[cpu].cpu_data_vaddr;
++
++		if (data != NULL) {
++			os_atomic_store(&data->cpu_idle_latency, ticks, relaxed);
++		}
++	}
++}
++
+ boolean_t
+ ml_thread_is64bit(thread_t thread)
+ {

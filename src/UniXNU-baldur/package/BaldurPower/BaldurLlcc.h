@@ -20,15 +20,29 @@ struct Slice {
     const char *name;
     uint32_t id, kib;
     bool fixed, writes, writesCacheable, stale;                 // Linux's fixed_size, write_scid_en, write_scid_cacheable_en, stale_en
-    uint32_t level;                                             // from which baldur-llcc on
+    uint32_t levels;                                            // the values of baldur-llcc that switch it on, a bit for each; kIsland: set up by baldur-llcc-island=1
+    uint32_t priority = 1, ways = ~0u;                          // the ways it may use besides its own, of which it has none
+    bool oneWay = false;                                        // alloc_oneway_en
 };
+// 2: the processors' and the page tables'. 3: the GPU's as well. 4: what Linux has on from its start, and not the GPU's, which its driver gives back whenever the GPU rests.
+constexpr uint32_t kIsland = 0, kGpuToo = 1u << 3, kAsLinux = 1u << 4, kAlways = 1u << 2 | kGpuToo | kAsLinux;
 constexpr Slice kSlices[] = {
-    {"processors", 1, 5120, false, true, false, true, 2},
-    {"GPU", 9, 5632, true, false, true, false, 3},
-    {"GPU's page tables", 11, 512, true, false, false, false, 3},
-    {"page tables", 18, 768, true, false, false, false, 2},
-    {"write cache", 31, 512, true, false, false, false, 2},
+    {"processors", 1, 5120, false, true, false, true, kAlways},
+    {"GPU", 9, 5632, true, false, true, false, kGpuToo},
+    {"GPU's page tables", 11, 512, true, false, false, false, kGpuToo},
+    {"page tables", 18, 768, true, false, false, false, kAlways},
+    {"write cache", 31, 512, true, false, false, false, kAlways},
+    // The rest of what Linux switches on at its start on this chip (activate_on_init). No client is known here for them; Linux, which does come back from a sleep without the
+    // main supply on this tablet, has them on, and we had none (docs/baldur-sleep.md).
+    {"processors' partitions", 17, 2048, true, true, false, true, kAsLinux},
+    {"modem, fixed", 26, 256, true, true, false, false, kAsLinux, 5, 0xff000000},
+    {"LCP, encrypted memory", 30, 128, true, false, false, false, kAsLinux, 5, ~0u, true},
+    {"processors' levels", 32, 0, true, true, false, false, kAsLinux, 0, 0},
+    // Only set up here: the audio DSP switches it on when it needs it (Linux and the vendor never do it from this side; we did until 31 December, 22:30).
+    // The audio DSP lives in this one while the memory sleeps. With the main supply off and nobody having set it up, the sister chip reset (docs/baldur-sleep.md).
+    {"sound's island", 12, 7936, true, false, false, false, kIsland, 7, 0x7fffffff},
 };
+constexpr bool isWanted(const Slice &s, uint32_t level, bool island) { return s.levels == kIsland ? island : level < 32 && s.levels >> level & 1; }
 constexpr uint32_t kGpuSlice = 9;
 
 // ---- registers ----
@@ -49,17 +63,17 @@ constexpr uint32_t fieldOf(const Slice &s, uint32_t field, uint32_t banks)
 {
     switch (field) {
     case 0: return 0;
-    case 1: return ~0u;
-    case 2: return 1u << 12 | (s.fixed ? 1u << 8 : 0);          // priority 1; an ordinary cache that looks in all ways
+    case 1: return s.ways;
+    case 2: return s.priority << 12 | (s.fixed ? 1u << 8 : 0);  // an ordinary cache that looks in all ways
     default: return s.kib * 1024 / banks / 64;                  // lines
     }
 }
 
 constexpr uint32_t kSwitches = 10;                              // registers with a bit for every slice
-constexpr uint32_t switchAt(uint32_t n)
+constexpr uint32_t switchAt(uint32_t n, uint32_t id = 0)            // 32 slices to a word
 {
     constexpr uint32_t at[kSwitches] = {0x42080, 0x42088, 0x42008, 0x42010, 0x42018, 0x42020, 0x42028, 0x42030, 0x42038, 0x42040};
-    return at[n];
+    return at[n] + id / 32 * 4;
 }
 constexpr bool switchOf(const Slice &s, uint32_t n)             // the ones not named are off for all slices here
 {
@@ -68,11 +82,12 @@ constexpr bool switchOf(const Slice &s, uint32_t n)             // the ones not 
     case 1: return s.writesCacheable;
     case 2: return s.stale;
     case 4: return true;                                        // mru_uncap_en
+    case 6: return s.oneWay;
     case 9: return true;                                        // vict_prio
     default: return false;
     }
 }
-constexpr uint32_t withBit(uint32_t word, uint32_t id, bool on) { return on ? word | 1u << id : word & ~(1u << id); }
+constexpr uint32_t withBit(uint32_t word, uint32_t id, bool on) { return on ? word | 1u << id % 32 : word & ~(1u << id % 32); }
 
 constexpr bool isOn(uint32_t status) { return (status & (kOn | kOff)) == kOn; }
 
@@ -89,7 +104,8 @@ constexpr uint32_t gpuTag0(uint32_t id) { return id << 10 | id << 16 | id << 22 
 
 // ---- switching one on ----
 
-enum class Outcome { on, wasOn, notTaken, noAnswer };           // notTaken: a written value does not come back, nothing was switched
+enum class Outcome { on, wasOn, setUp, inUse, notTaken, noAnswer };      // setUp: ready for its owner, who switches it. inUse: its owner has it on, nothing was written.
+                                                                // notTaken: a written value does not come back, nothing was switched
 struct Result {
     Outcome outcome;
     uint32_t before, after, polls;                              // the status; microseconds
@@ -104,7 +120,7 @@ template <typename Io> bool isSetUp(Io &io, const Slice &s, uint32_t banks, Resu
         if (r->got != r->want) return false;
     }
     for (uint32_t n = 0; n < kSwitches; ++n) {
-        r->at = switchAt(n), r->got = io.read(r->at), r->want = withBit(r->got, s.id, switchOf(s, n));
+        r->at = switchAt(n, s.id), r->got = io.read(r->at), r->want = withBit(r->got, s.id, switchOf(s, n));
         if (r->got != r->want) return false;
     }
     r->at = r->want = r->got = 0;
@@ -115,13 +131,15 @@ template <typename Io> Result activate(Io &io, const Slice &s, uint32_t banks)
 {
     Result r = {};
     r.before = r.after = io.read(statusAt(s.id));
+    if (s.levels == kIsland && isOn(r.before)) return r.outcome = Outcome::inUse, r;
     if (isOn(r.before) && isSetUp(io, s, banks, &r)) return r.outcome = Outcome::wasOn, r;
     for (uint32_t f = 0; f < kFields; ++f) io.write(fieldAt(s.id, f), fieldOf(s, f, banks));
     for (uint32_t n = 0; n < kSwitches; ++n) {
-        const uint32_t now = io.read(switchAt(n)), want = withBit(now, s.id, switchOf(s, n));
-        if (now != want) io.write(switchAt(n), want);
+        const uint32_t now = io.read(switchAt(n, s.id)), want = withBit(now, s.id, switchOf(s, n));
+        if (now != want) io.write(switchAt(n, s.id), want);
     }
     if (!isSetUp(io, s, banks, &r)) return r.outcome = Outcome::notTaken, r;
+    if (s.levels == kIsland) return r.outcome = Outcome::setUp, r;
     io.write(controlAt(s.id), kActivate | kTrigger);
     io.write(controlAt(s.id), kActivate);
     const auto finished = [](uint32_t status) { return (status & kDone) && !(status & kOff); };

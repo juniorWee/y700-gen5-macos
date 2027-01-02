@@ -44,6 +44,8 @@ if grep -q serial_number "$out/made.pack"; then echo "the serial number got into
 "$out/whole" "$out/made.pack" 2
 PORTRAIT=1 "$out/whole" "$out/made.pack" 2
 LIGHT=1 "$out/whole" "$out/made.pack" 2
+COVER=1 "$out/whole" "$out/made.pack" 2
+LIGHT=1 COVER=1 "$out/whole" "$out/made.pack" 2
 if [ -n "${BALDUR_SENSORS_FW_DIR:-}" ]; then
     python3 -B "$build" --pack "$out/real.pack"
     "$out/whole" "$out/real.pack" 2

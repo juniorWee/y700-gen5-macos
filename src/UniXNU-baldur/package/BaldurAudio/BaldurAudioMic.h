@@ -18,6 +18,9 @@ void baldur_mic_look(void);
 void baldur_mic_prepare(ShengAudioControl *page, uint64_t anchor, uint64_t hz);
 /* The DSP serves (clocks: it holds the LPASS votes) or has gone. */
 void baldur_mic_serving(bool on, bool clocks);
+/* From the link's owner, never waits. true: the clocks are about to go; answers true once the microphones are off and touch nothing any more
+ * (their thread rings). false: the clocks are there again. */
+bool baldur_mic_rest(bool on);
 /* From the link's owner: sends what the microphones' thread has left for the DSP, never waits. slave: the DSP's state bits. */
 void baldur_mic_link(QcomGlink *link, QcomGlinkChannel *channel, uint32_t slave);
 /* An answer of the DSP; true: it was the microphones'. */

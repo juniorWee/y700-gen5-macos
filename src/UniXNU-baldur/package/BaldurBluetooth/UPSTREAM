@@ -31,7 +31,10 @@ Licence: BSD-2-Clause-Patent, see LICENSE. What it is made from (all of it BSD-2
   event mask; SilverCoastR), 5e638ed (a refused scan stop leaves the scan on; cyq1017) -> BtHciShim.h, all behind baldur-bt-fix=1.
   Ours: the event mask is also completed when only the enhanced connection events (bits 9 and 40) are asked for.
   Not taken: 4e93768 (wide-band speech; needs their newer SCO part), 6ee1416 (restart after a controller crash), bf737b4 (a sleep must not break
-  a frame: this driver stops nothing for a sleep).
+  a frame: here the worker rests between two whole packets, BtBringup.h uartRest).
+
+The sleep (baldur-bt-sleep; uartRest and uartBack in BtBringup.h, BtRadio.h, the driver's own commands in BtHciShim.h) is written for this tablet.
+Facts for it: Linux net/bluetooth/hci_sync.c (hci_suspend_sync) and hci_qca.c (the in-band sleep), the tablet's own Android service.
 
 Facts only, no code: joonhoekim/tb323fu-linux 26d6c9172850 (Linux on this tablet: patch 0030, notes), Linux drivers/bluetooth/btqca.c and
 hci_qca.c, drivers/tty/serial/qcom_geni_serial.c, drivers/clk/qcom/gcc-kaanapali.c, drivers/pinctrl/qcom/pinctrl-kaanapali.c (GPL-2.0), this

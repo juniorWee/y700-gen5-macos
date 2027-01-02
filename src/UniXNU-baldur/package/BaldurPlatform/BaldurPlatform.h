@@ -2,6 +2,7 @@
 // The platform power functions of BALDUR (Lenovo Legion Y700 Gen 5, TB323FU, SM8850P) under macOS 27.3. Shared by the files of this
 // package only; the symbols other drivers may use are the extern "C" ones at the end.
 #pragma once
+#include "../BaldurQcom/PlainIo.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -51,12 +52,17 @@ struct BaldurPlatformWindow {
         va = nullptr;
         OSSafeReleaseNULL(map);
     }
-    uint32_t rd(uint64_t at) const { return *reinterpret_cast<volatile uint32_t *>(va + at); }
-    void wr(uint64_t at, uint32_t value) const
-    {
-        *reinterpret_cast<volatile uint32_t *>(va + at) = value;
-        __asm__ volatile("dsb sy" ::: "memory");
-    }
+    uint32_t rd(uint64_t at) const { return baldur_io::load32(reinterpret_cast<uintptr_t>(va + at)); }
+    void wr(uint64_t at, uint32_t value) const { baldur_io::store32(reinterpret_cast<uintptr_t>(va + at), value); }
+};
+
+// A block of a power chip, for package/BaldurQcom/PmicBus.h: its channel in a window of the arbiter.
+struct BaldurPmicChannel {
+    const BaldurPlatformWindow &window;
+    uint32_t block;
+    uint32_t get(uint32_t at) const {return window.rd(block + at);}
+    void put(uint32_t at, uint32_t value) const {window.wr(block + at, value);}
+    static void microsecond() {IODelay(1);}
 };
 
 // What BaldurBattery.cpp read from the battery manager, for BaldurSmartBattery.cpp to publish.
@@ -89,12 +95,20 @@ bool baldur_platform_late_classes(const char *const *names, unsigned count, void
 // One function each. level: 1 looks and logs, 2 works (see docs/baldur-platform.md); never called with 0.
 void baldur_platform_poweroff(uint32_t level);
 bool baldur_platform_leaving(void);       // a restart or power off has begun: seconds are left
+bool baldur_platform_ending(void);        // the same from its first word on, while the programs are still being ended
+struct BaldurBatteryWeight {int32_t uah, mv, ma, full;};             // charge left, voltage, current (positive: taken out), what it calls full
+extern "C" bool baldur_battery_weigh(uint32_t wait_ms, BaldurBatteryWeight *out) __attribute__((weak_import));
 void baldur_platform_battery(uint32_t level);
 void baldur_platform_buttons(uint32_t level);
 void baldur_platform_syscfg(uint32_t level);
 void baldur_platform_thermal(uint32_t level);
 bool baldur_platform_screen_key(void);                  // BaldurScreen.cpp: a short press; true: macOS's display is asleep, tell it
 void baldur_platform_screen_on(void);
+bool baldur_screen_closed(void);                         // by the key, a cover, or by itself when nobody was there for long
+void baldur_screen_open(const char *who);
+void baldur_screen_lid(uint32_t level);                 // is dark by the key a closed lid? 0 no, 1 with a monitor, 2 always
+void baldur_screen_cover_switch(bool on);               // debug.baldur_cover
+void baldur_platform_lid(void);                         // BaldurLid.cpp: its switch, and telling macOS
 bool baldur_platform_screen_wake_asked(void);           // a touch on a display that macOS turned off, once
 void baldur_platform_start_counter(uint32_t level);      // BaldurStartCounter.cpp: tells stage0 that this start was fine
 void baldur_platform_acm(uint32_t mode);                // acm/: the software Apple Credential Manager, boot argument acm only
@@ -110,7 +124,11 @@ int baldur_platform_usb_online(void);
 int baldur_platform_battery_charge(void);
 // The screen (BaldurScreen.cpp): is it lit; may macOS have this touch.
 bool baldur_screen_lit(void);
+const char *baldur_screen_state(void);
 bool baldur_screen_touch(void);
+// The cover with a magnet: does anybody want to know where it is; it is on the glass or off.
+bool baldur_screen_cover_wanted(void);
+void baldur_screen_cover(bool near);
 // For tests: the power key as if held for so long (BaldurButtons.cpp); false: not with this boot argument, or longer than 5 s.
 bool baldur_platform_press(uint32_t ms);
 // Called by reboot_kernel() at its start when the kernel has the optional patch 0114-baldur-shutdown; halt: 1 power off, 0 restart.

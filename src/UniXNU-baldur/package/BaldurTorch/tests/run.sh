@@ -10,5 +10,5 @@ for h in IOKit/IODeviceMemory.h IOKit/IOKitKeysPrivate.h IOKit/IOLib.h IOKit/IOM
 done
 sanitize=${SANITIZE-address,undefined}
 clang++ -std=c++20 -O1 -g ${sanitize:+-fsanitize=$sanitize -fno-sanitize-recover=all} -Wall -Wextra -Wno-unused-parameter -DBALDUR_TORCH_MODEL -I"$out/kernel" -I"$here" \
-    -o "$out/torch" "$here/torch_host.cpp"
+    -I"$here/../../BaldurQcom" -o "$out/torch" "$here/torch_host.cpp" -x c++ "$here/../../BaldurQcom/PmicBus.c"
 "$out/torch"

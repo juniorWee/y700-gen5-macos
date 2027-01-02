@@ -12,3 +12,4 @@
 0011-ath12k-awdl-reinject-amsdu-subframes.patch
 0012-ath12k-station-txpower-per-vdev.patch
 0013-ath12k-no-asynchronous-sbs.patch
+0014-ath12k-reason-of-a-refused-rest.patch

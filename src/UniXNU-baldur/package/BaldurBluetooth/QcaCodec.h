@@ -223,9 +223,11 @@ struct NvmInfo {
   uint8_t hciBefore = 0, hciAfter = 0, baudBefore = 0, baudAfter = 0, sleepBefore[2] = {}, sleepAfter[2] = {};
   size_t addressAt = 0;   // offset of the default address's six bytes in the file (little endian, as Read BD_ADDR returns it)
 };
-// Patches the tags in place: the speed the host will run at (Linux writes it too), and both sleeps off: the first bring-up needs no
-// in-band sleep (Linux turns it on; what arrives of it all the same is answered). Bounds as Linux's qca_tlv_check_data.
-inline NvmInfo patchNvm(uint8_t *f, size_t n, uint8_t baud)
+// Patches the tags in place: the speed the host will run at (Linux writes it too), and the sleeps. sleep: as Linux leaves them on this very tablet: the
+// controller may sleep, and both sides say on the line when they do (Port::sleeps). The peripheral side has a file of the same form, and without the sleep in that
+// one as well the chip never says that it sleeps. Else both are off: the chip then stays awake for as long as it is on, whether
+// or not anybody has anything to say; what arrives of an in-band sleep all the same is answered. Bounds as Linux's qca_tlv_check_data.
+inline NvmInfo patchNvm(uint8_t *f, size_t n, uint8_t baud, bool sleep = false)
 {
   NvmInfo r;
   auto refuse = [&r](const char *why) {
@@ -261,7 +263,7 @@ inline NvmInfo patchNvm(uint8_t *f, size_t n, uint8_t baud)
       r.hci = true;
       r.hciBefore = d[0];
       r.baudBefore = d[1];
-      d[0] = uint8_t(d[0] & ~0x80u);
+      d[0] = uint8_t(sleep ? d[0] | 0x80u : d[0] & ~0x80u);
       d[1] = baud;
       r.hciAfter = d[0];
       r.baudAfter = d[1];
@@ -270,7 +272,8 @@ inline NvmInfo patchNvm(uint8_t *f, size_t n, uint8_t baud)
       r.sleep = true;
       for (unsigned i = 0; i < 2; ++i) {
         r.sleepBefore[i] = d[i];
-        d[i] = uint8_t(d[i] & ~0x01u);
+        if (!sleep) d[i] = uint8_t(d[i] & ~0x01u);
+        else if (!i) d[i] = uint8_t(d[i] | 0x01u);   // the second as the file has it, and it has it on
         r.sleepAfter[i] = d[i];
       }
     }
@@ -286,8 +289,8 @@ inline NvmInfo patchNvm(uint8_t *f, size_t n, uint8_t baud)
 //   mainline     what Linux does on this very tablet: 3.2 Mbit/s by the peripheral speed frame, the ELF rampatch after the patch
 //                configuration command
 //   tlv          the same speed, the TLV rampatch, no configuration command (UniXNU-iceland, same chip, same macOS)
-//   peripheral   8 Mbit/s and the vendor's whole peripheral-side sequence (legion-y700-gen4-macos): patch and NVM of the peripheral side,
-//                TME-L, activation of the Bluetooth core, then the TLV rampatch
+//   peripheral   8 Mbit/s and the vendor's whole peripheral-side sequence, as this tablet's Android: patch and NVM of the peripheral side,
+//                TME-L, activation of the Bluetooth core, then the ELF rampatch
 //   slow         115200 all the way, TLV rampatch (UniXNU-wuji, same SoC): about 30 s, the last resort
 // After the rampatch all go the same way: 10 ms; the board id; the NVM (patched) of that board; SoC logging off; HCI_Reset; the build
 // information; the address (Read BD_ADDR against the NVM's default, then the unit's own, read back); HCI_Reset again; Read Local Version
@@ -320,6 +323,7 @@ struct SetupOptions {
   Route route = Route::mainline;
   int nvmId = -1;                       // -1: the board id the chip reports; else this id's file (0: the plain .bin)
   const uint8_t *address = nullptr;     // the unit's public address, display order; never logged
+  bool sleep = false;                   // the controller may sleep (patchNvm)
   unsigned queryMs = 1000, queryTries = 3, segmentMs = 3000, finalSegmentMs = 10000;
 };
 enum SetupStep : int {
@@ -356,7 +360,7 @@ struct SetupResult {
   DownloadPlan rampatchPlan, nvmPlan;
   unsigned acks = 0, unmatched = 0, repeats = 0;
   int patchConfig = 1;                // the patch configuration command: 0 accepted, a SetupError, or 1 when not sent
-  NvmInfo nvmInfo;
+  NvmInfo nvmInfo, periNvm;           // periNvm: the peripheral route only
   LocalVersion local;
   bool addressRead = false, addressIsNvmDefault = false, addressSet = false, addressKept = false, addressRewritten = false;
   uint16_t lastOpcode = 0;
@@ -542,22 +546,12 @@ struct PeriSide {
     if (size < 24 || size > 131072) return kSetupBadFile;   // this tablet's tmel_peach_20.elf is 68952 bytes
     uint8_t head[24] = {};
     if (s.io.fwRead(s.io.ctx, name, 0, head, sizeof head)) return kSetupBadFile;
-    if (kind == kTme) {
-      if (!isElf(head, sizeof head) || head[4] != 1 || head[5] != 1) return kSetupBadFile;
-    } else {
-      if (head[0] != (kind == kNvm ? 2 : 1) || (le32(head) >> 8) != size - 4) return kSetupBadFile;
-      if (kind == kPatch && (le16(head + 16) != 0x21u || le16(head + 18) != 0x200u || head[14] != 3)) return kSetupBadFile;
-    }
+    if (kind == kNvm ? head[0] != 2 || (le32(head) >> 8) != size - 4 : !isElf(head, sizeof head) || head[4] != 1 || head[5] != 1) return kSetupBadFile;
     if (kind == kNvm) {
       if (size > scratchCap || s.io.fwRead(s.io.ctx, name, 0, scratch, size)) return kSetupBadFile;
-      for (size_t off = 4; off < size;) {
-        if (size - off < 12) return kSetupBadFile;
-        const uint16_t tag = le16(scratch + off), tagLen = le16(scratch + off + 2);
-        if (tagLen > size - off - 12 || ((tag == kTagHci || tag == kTagDeepSleep) && tagLen < 2)) return kSetupBadFile;
-        if (tag == kTagHci) scratch[off + 13] = uint8_t(baudCode(8000000));
-        if (tag == kTagDeepSleep) scratch[off + 13] |= 0x01u;
-        off += size_t(12) + tagLen;
-      }
+      // This side owns the line, so it is the one that says on it when the chip sleeps, and its file comes with that off (Lenovo's: 15, Android sends 95).
+      s.r.periNvm = patchNvm(scratch, size, uint8_t(baudCode(8000000)), s.o.sleep);
+      if (!s.r.periNvm.ok) return kSetupBadFile;
     }
     uint8_t cmd[kSegmentMax + 8] = {kH4PeriCommand, 0x00, 0xf0, 0xff, 0x00, 0x06, uint8_t(kind == kTme ? 3 : 0), 0x00};
     for (uint32_t off = 0; off < size;) {
@@ -613,7 +607,7 @@ struct PeriSide {
     if (rc) return rc;
     if (st[2] == 0) {
       forget(1);
-      rc = downloadFile("brhperifw20.tlv", kPatch);
+      rc = downloadFile("brhperifw20.mbn", kPatch);
       if (rc) return rc;
       rc = downloadFile("brhperinv20.bin", kNvm);
       if (rc) return rc;
@@ -706,8 +700,9 @@ inline int qcaSetup(const SetupIo &io, const SetupOptions &o, SetupResult &r, ui
     if (e) return s.fail(kStepBaud, e == kSetupTimeout ? int(kSetupBaud) : e);
   }
 
-  const bool tlv = o.route != Route::mainline;
-  if (!tlv) {
+  // Lenovo's Android gives this chip the signed form (ELF) on the peripheral way, and under Linux the other one was never acknowledged here.
+  const bool tlv = o.route == Route::tlv || o.route == Route::slow;
+  if (o.route == Route::mainline) {
     s.announce(kStepRampatch, "the patch configuration command");
     r.patchConfig = s.query(cmdPatchConfig(s.frame, sizeof s.frame), kOpEdl, cc, 1);   // Linux ignores its result, so does this
     if (r.patchConfig == kSetupTransport) return s.fail(kStepRampatch, kSetupTransport);
@@ -743,7 +738,7 @@ inline int qcaSetup(const SetupIo &io, const SetupOptions &o, SetupResult &r, ui
     if (!nvmName(r.nvm, sizeof r.nvm, r.version.romCode, 0) || io.fwSize(io.ctx, r.nvm, &bytes)) return s.fail(kStepNvm, kSetupNoFile);
   }
   if (bytes > nvmCap || !bytes || io.fwRead(io.ctx, r.nvm, 0, nvmBuffer, bytes)) return s.fail(kStepNvm, kSetupBadFile);
-  r.nvmInfo = patchNvm(nvmBuffer, bytes, code);
+  r.nvmInfo = patchNvm(nvmBuffer, bytes, code, o.sleep);
   if (!r.nvmInfo.ok) return s.fail(kStepNvm, kSetupBadFile);
   r.nvmPlan = planDownload(nvmBuffer, bytes, bytes, true);
   e = s.download(r.nvm, bytes, r.nvmPlan, nvmBuffer);

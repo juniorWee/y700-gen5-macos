@@ -28,12 +28,12 @@ APSL-2.0 like the files it changes.
  #include <mach/processor_info.h>
  #include <vm/pmap.h>
  #include <vm/vm_kern_xnu.h>
-@@ -1355,6 +1358,405 @@
+@@ -1355,6 +1358,433 @@
  
  		/* Map the page into the kernel space */
  		sleepTokenBuffer = ml_io_map(((vm_offset_t const *)prop)[0], ((vm_size_t const *)prop)[1]);
-+	}
-+}
+ 	}
+ }
 +#endif
 +
 +/* ---- baldur sleep: begin ---- */
@@ -42,19 +42,22 @@ APSL-2.0 like the files it changes.
 + *
 + * IOPMrootDomain takes the drivers down as on every Mac; then, instead of switching cores off, baldur_sleep_run() keeps all of them but the
 + * boot core in a kernel thread bound to each, first with interrupts (whoever still waits for an answer gets it), then without. Nothing runs
-+ * any more and nothing reads the clock. The boot core waits in short steps by its own timer and asks the board each time whether to wake.
++ * any more and nothing reads the clock. The boot core waits by its own timer, as long as the board says, or until a device's interrupt that the
++ * board left on, and asks the board each time whether to wake.
 + * No core loses power, so nothing has to be restored but the clock: mach_absolute_time() stands still while the system sleeps.
 + *
 + * The method is the one of Linux's s2idle and of lenzhang's/yzddmr6's k27 patch 0062 (onepluspad-2pro-macos, APSL-2.0 with XNU); written anew.
 + */
 +struct baldur_sleep_board {
 +	uint32_t size;                          /* sizeof, so that another version is refused */
-+	uint32_t look_ms;                       /* how often look() is asked */
++	uint32_t version;                       /* BALDUR_BOARD */
 +	void     (*before)(void);               /* a thread, everything still runs */
 +	void     (*lines)(bool off);            /* the devices' interrupt lines; off is asked twice */
 +	void     (*wait)(int cpu);              /* a core, interrupts masked: returns with one pending, or for no reason */
-+	int      (*look)(bool first);           /* the boot core, all others stand still; not 0: wake up, that is why. No kernel clock, no lock */
++	/* The boot core, all others stand still; not 0: wake up, that is why. Else *wait_ms: ask again after so long at the latest. No kernel clock, no lock */
++	int      (*look)(bool first, uint32_t *wait_ms);
 +	void     (*awake)(int why);             /* the same, once */
++	uint32_t line;                          /* the one device interrupt that lines() leaves on, or 0 */
 +};
 +
 +struct baldur_sleep_told {
@@ -62,12 +65,13 @@ APSL-2.0 like the files it changes.
 +	int32_t  why;                           /* look()'s answer, or one of the BALDUR_NO_* */
 +	uint32_t missing;                       /* the cores that did not follow */
 +	uint32_t looks, early, taken, line;     /* boot core: looks; waits that ended early; stray IPIs; the last early one's INTID */
-+	uint32_t stray;                         /* the other cores: stray IPIs */
++	uint32_t stray, woken;                  /* the other cores: stray IPIs; how often one of them came out of its wait while it should stand still */
 +	uint32_t park_us, stop_us, back_us;
 +	uint32_t runs;
 +	uint64_t slept;                         /* in mach_absolute_time's ticks */
 +};
 +
++#define BALDUR_BOARD      3             /* this version of struct baldur_sleep_board */
 +#define BALDUR_NO_BOARD   (-1)          /* nobody armed it, or a core has no thread */
 +#define BALDUR_NO_PARK    (-2)          /* a core was busy for a second: nothing slept */
 +#define BALDUR_NO_STOP    (-3)          /* a core did not answer: nothing slept */
@@ -80,7 +84,7 @@ APSL-2.0 like the files it changes.
 +static _Atomic uint32_t baldur_park_turn;               /* counts the sleeps; the threads wait for the next */
 +static _Atomic uint32_t baldur_park_phase;
 +static _Atomic uint32_t baldur_park_at[BALDUR_PHASES];  /* the cores that have seen the phase */
-+static _Atomic uint32_t baldur_park_stray;
++static _Atomic uint32_t baldur_park_stray, baldur_park_woken;
 +static struct baldur_sleep_told baldur_told;
 +static _Atomic uint32_t baldur_slept_known;
 +static uint64_t baldur_slept;                           /* for the calendar */
@@ -92,30 +96,63 @@ APSL-2.0 like the files it changes.
 +	return __builtin_arm_rsr64("CNTVCT_EL0");
 +}
 +
++/* baldur sleep: the wait, begin (tests/sleep_wait.py runs this part against an interrupt controller made up for it) */
 +/*
-+ * Interrupts are masked for good. An IPI that was still on its way would end every further wait at once: it is taken here. Its signal bits
-+ * stay set; the core reminds itself of them when it goes on. Anything else stays pending for its driver.
++ * Interrupts are masked for good, so nobody else takes one, and one that nobody takes ends every further wait at once. That holds longer than
++ * its source does: what the hypervisor below has once handed to this core stays pending until the core acknowledges it, also when the timer has
++ * long been set anew (29 December 2026: 7 million waits a second, all ended by line 27). So these are taken here: IPIs, whose signal bits stay
++ * set, the core reminds itself of them when it goes on; the timer; and the board's own line, which comes again as long as its source is up. Any
++ * other device's stays pending for its driver.
 + */
-+static bool
-+baldur_take_ipi(uint32_t *line)
++enum { BALDUR_NOTHING = 0, BALDUR_IPI, BALDUR_DEVICE };
++static int
++baldur_take(uint32_t *line, uint32_t board_line)
 +{
 +	uint32_t id = (uint32_t)__builtin_arm_rsr64("S3_0_C12_C12_2") & 0xffffff;       /* ICC_HPPIR1_EL1 */
 +
 +	if (id >= 1020) {
-+		return false;
- 	}
++		return BALDUR_NOTHING;
++	}
 +	*line = id;
-+	if (id >= 16) {
-+		return false;
++	if (id >= 32 && id != board_line) {
++		return BALDUR_DEVICE;
 +	}
 +	id = (uint32_t)__builtin_arm_rsr64("S3_0_C12_C12_0") & 0xffffff;                /* ICC_IAR1_EL1 */
 +	if (id >= 1020) {
-+		return false;
++		return BALDUR_NOTHING;
 +	}
 +	__builtin_arm_wsr64("S3_0_C12_C12_1", id);                                      /* ICC_EOIR1_EL1 */
 +	__builtin_arm_isb(ISB_SY);
-+	return id < 16;
- }
++	return id < 16 ? BALDUR_IPI : id < 32 ? BALDUR_NOTHING : BALDUR_DEVICE;
++}
++
++/* The boot core's: until that time, or until a device rings that the board has to look at. */
++static void
++baldur_rest(const struct baldur_sleep_board *board, int me, uint64_t until, struct baldur_sleep_told *told, bool *stray)
++{
++	__builtin_arm_wsr64("CNTV_CVAL_EL0", until);
++	__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_ENABLE);
++	__builtin_arm_isb(ISB_SY);
++	for (;;) {
++		board->wait(me);
++		const bool over = baldur_counter() >= until;
++		if (over) {                                     /* silent first, or it would be handed over once more */
++			__builtin_arm_wsr64("CNTV_CTL_EL0", 0);
++			__builtin_arm_isb(ISB_SY);
++		}
++		const int what = baldur_take(&told->line, board->line);
++		if (what == BALDUR_IPI) {
++			told->taken++;
++			*stray = true;
++		}
++		if (over || what == BALDUR_DEVICE) {
++			told->early += !over;
++			return;
++		}
++		told->early++;
++	}
++}
++/* baldur sleep: the wait, end */
 +
 +/* This core goes on: its timer follows the clock that was set back, and the masked time is nobody's fault. */
 +static void
@@ -167,9 +204,12 @@ APSL-2.0 like the files it changes.
 +			ml_set_interrupts_enabled(TRUE);
 +			__builtin_arm_isb(ISB_SY);
 +			ml_set_interrupts_enabled(FALSE);
-+		} else if (os_atomic_load(&baldur_park_phase, acquire) == BALDUR_STOP && baldur_take_ipi(&line)) {
-+			stray = true;
-+			os_atomic_inc(&baldur_park_stray, relaxed);
++		} else if (os_atomic_load(&baldur_park_phase, acquire) == BALDUR_STOP) {
++			os_atomic_inc(&baldur_park_woken, relaxed);
++			if (baldur_take(&line, 0) == BALDUR_IPI) {
++				stray = true;
++				os_atomic_inc(&baldur_park_stray, relaxed);
++			}
 +		}
 +	}
 +	os_atomic_andnot(&baldur_park_at[BALDUR_PARK], bit, release);
@@ -237,7 +277,7 @@ APSL-2.0 like the files it changes.
 +{
 +	const int boot = ml_get_boot_cpu_number();
 +
-+	if (board == NULL || board->size != sizeof(*board) || board->look_ms == 0 || board->look_ms > 1000) {
++	if (board == NULL || board->size != sizeof(*board) || board->version != BALDUR_BOARD) {
 +		return BALDUR_NO_BOARD;
 +	}
 +	for (int cpu = 0; cpu <= ml_get_max_cpu_number() && cpu < MAX_CPUS; cpu++) {
@@ -337,6 +377,7 @@ APSL-2.0 like the files it changes.
 +		os_atomic_store(&baldur_park_at[n], 0, relaxed);
 +	}
 +	os_atomic_store(&baldur_park_stray, 0, relaxed);
++	os_atomic_store(&baldur_park_woken, 0, relaxed);
 +	uint64_t mark = baldur_counter();
 +	os_atomic_store(&baldur_park_phase, BALDUR_PARK, release);
 +	os_atomic_inc(&baldur_park_turn, release);
@@ -373,25 +414,11 @@ APSL-2.0 like the files it changes.
 +		if (quiesce != NULL) {
 +			quiesce();
 +		}
-+		const uint64_t period = hz * board->look_ms / 1000;
 +		const uint64_t stands = mach_absolute_time();
-+		for (bool first = true; (told.why = board->look(first)) == 0; first = false) {
-+			const uint64_t until = baldur_counter() + period;
-+			__builtin_arm_wsr64("CNTV_CVAL_EL0", until);
-+			__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_ENABLE);
-+			__builtin_arm_isb(ISB_SY);
++		uint32_t wait_ms = 0;
++		for (bool first = true; (told.why = board->look(first, &wait_ms)) == 0; first = false) {
 +			told.looks++;
-+			for (;;) {
-+				board->wait(me);
-+				if (baldur_counter() >= until) {
-+					break;
-+				}
-+				told.early++;
-+				if (baldur_take_ipi(&told.line)) {
-+					told.taken++;
-+					stray = true;
-+				}
-+			}
++			baldur_rest(board, me, baldur_counter() + hz * wait_ms / 1000, &told, &stray);
 +		}
 +		board->awake(told.why);
 +
@@ -421,6 +448,7 @@ APSL-2.0 like the files it changes.
 +	told.back_us = (uint32_t)((baldur_counter() - mark) * 1000000 / hz);
 +	told.missing |= still;
 +	told.stray = os_atomic_load(&baldur_park_stray, relaxed);
++	told.woken = os_atomic_load(&baldur_park_woken, relaxed);
 +	baldur_core_goes_on(timer, interrupts, stray);
 +
 +unbind:

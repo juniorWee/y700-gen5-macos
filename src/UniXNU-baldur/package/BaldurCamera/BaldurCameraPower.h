@@ -6,6 +6,7 @@
 // The way to the PMIC and to RPMh is package/BaldurUsb/BaldurUsbRails.h's; the order of the steps is UniXNU-iceland's (package/camera).
 #include "BaldurCameraBoard.h"
 #include "BaldurCameraIo.h"
+#include "PmicBus.h"
 #include "QcomRpmh.h"
 
 // Request slot 0 and the multimedia bus have more than one user in this kernel, and for RPMh all of them are one: a request can be mixed with
@@ -30,6 +31,14 @@ class Pmic {
         return -1;
     }
 
+    struct Channel {
+        const Window &channels;
+        uint32_t block;
+        uint32_t get(uint32_t at) const {return channels.get(block + at);}
+        void put(uint32_t at, uint32_t value) const {channels.put(block + at, value);}
+        static void microsecond() {camera_pause(1);}
+    };
+
 public:
     bool open()
     {
@@ -45,35 +54,56 @@ public:
         return true;
     }
 
-    // Through an observer channel, which cannot write. Until it says the same twice: on this tablet one read in some dozens brought another
-    // register's value (log 29: a supply of "type 10"), and a wrong word about a voltage must not switch anything.
+    // Through an observer channel, which cannot write. One read in some dozens used to bring another register's value (log 29: a supply of "type 10") or was
+    // dropped, and now and then a camera did not come on, "its pins are not free": other drivers were on the bus at the same moment, which PmicBus.h rules out.
+    // A wrong word about a voltage must not switch anything, so until a run has shown that it is really over, a value still has to come twice, and the log
+    // says when it does not.
     bool read(uint32_t peripheral, uint8_t reg, uint8_t *value) const
     {
         const int at = channel(peripheral);
         if (at < 0) return false;
-        const uint32_t block = 0x20 * uint32_t(at);
+        const Channel channel{observer_, 0x20 * uint32_t(at)};
         int before = -1;
-        for (unsigned i = 0; i < 6; ++i) {
-            observer_.put(block, 1u << 27 | uint32_t(reg) << 4);
-            if (!observer_.wait(block + 8, 1, 1, 20000, 5) || (observer_.get(block + 8) & 0x1e)) return false;
-            *value = uint8_t(observer_.get(block + 0x18));
-            if (before == *value) return true;
+        uint32_t status = 0, refusal = 0;
+        for (unsigned i = 0; i < 12; ++i) {
+            const baldur_pmic::Answer answer = baldur_pmic::exchange(channel, baldur_pmic::read(reg));
+            status = answer.status;
+            if (!answer.ok()) {
+                refusal = status;
+                if (!(status & baldur_pmic::Done)) break;
+                before = -1;
+                camera_pause(100);
+                continue;
+            }
+            *value = uint8_t(answer.data);
+            if (before >= 0 && before != *value) camera_log("PMIC %03x.%02x: %02x, then %02x", peripheral, reg, before, *value);
+            if (before == *value) {
+                if (refusal) camera_log("PMIC %03x.%02x: refused once (%08x), then read", peripheral, reg, refusal);
+                return true;
+            }
             before = *value;
         }
+        camera_log("PMIC %03x.%02x cannot be read (%08x)", peripheral, reg, refusal ? refusal : status);
         return false;
     }
 
-    // Only to a peripheral the PMIC gave to the application processor, and read back.
+    // Only to a peripheral the PMIC gave to the application processor, and read back. The registers written here hold a state (mode, level,
+    // strength, on), so the same value once more does no harm when a command was dropped.
     bool write(uint32_t peripheral, uint8_t reg, uint8_t value) const
     {
         const int at = channel(peripheral);
         if (at < 0 || (owner_.get(4 * uint32_t(at)) & 7)) return false;
-        const uint32_t block = 0x200 * uint32_t(at);
-        own_.put(block + 0x10, value);
-        own_.put(block, uint32_t(reg) << 4);
-        if (!own_.wait(block + 8, 1, 1, 20000, 5) || (own_.get(block + 8) & 0x1e)) return false;
-        uint8_t back = 0;
-        return read(peripheral, reg, &back) && back == value;
+        for (unsigned i = 0; i < 3; ++i) {
+            if (i) camera_pause(100);
+            uint8_t back = 0;
+            const baldur_pmic::Answer answer = baldur_pmic::exchange(Channel{own_, 0x200 * uint32_t(at)}, baldur_pmic::write(reg), value);
+            if (answer.ok()) {
+                if (read(peripheral, reg, &back) && back == value) return true;
+            } else if (!(answer.status & baldur_pmic::Done)) {
+                break;
+            }
+        }
+        return false;
     }
 };
 

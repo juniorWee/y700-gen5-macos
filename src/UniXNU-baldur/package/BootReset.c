@@ -169,6 +169,7 @@ volatile int32_t boot_reset_wdt_stats[4];   // [0] status call result, [1] set-t
 static uint32_t wdt_deadline;
 static unsigned wdt_stopped;
 static unsigned wdt_pinging;   // 1 while wdt_thread pings
+static unsigned wdt_sleep_off; // 1 while a sleep has switched it off
 void boot_reset_watchdog_stop(void) {
   __atomic_store_n(&wdt_stopped, 1, __ATOMIC_RELEASE);
 }
@@ -195,7 +196,7 @@ static void wdt_thread(void *arg, wait_result_t wr) {
 // from the boot core with interrupts masked. Nothing unless that thread is pinging (the watchdog taken over, not stopped, its deadline
 // not passed).
 void boot_reset_watchdog_ping(void) {
-  if (!__atomic_load_n(&wdt_pinging, __ATOMIC_ACQUIRE) || __atomic_load_n(&wdt_stopped, __ATOMIC_ACQUIRE)) return;
+  if (!__atomic_load_n(&wdt_pinging, __ATOMIC_ACQUIRE) || __atomic_load_n(&wdt_stopped, __ATOMIC_ACQUIRE) || wdt_sleep_off) return;
   smc2(BR_WDT_PING, 0, 0, NULL);
   boot_reset_wdt_stats[3] = boot_reset_wdt_stats[3] + 1;
 }
@@ -203,7 +204,6 @@ void boot_reset_watchdog_ping(void) {
 // system wake, so the 10 s ping cannot continue. The hypervisor watchdog is turned off for the sleep and back on, pinged, after it.
 // Returns 0 when nothing needs pinging until the resume (also when this kernel does not ping the watchdog), else the refusal.
 volatile int32_t boot_reset_wdt_sleep[3];   // [0] turned off for a sleep, [1] turned back on, [2] last control result
-static unsigned wdt_sleep_off;
 int boot_reset_watchdog_sleep_suspend(void) {
   if (!__atomic_load_n(&wdt_pinging, __ATOMIC_ACQUIRE) || __atomic_load_n(&wdt_stopped, __ATOMIC_ACQUIRE)) return 0;
   const int32_t rc = (int32_t)smc2(BR_WDT_CONTROL, BR_WDT_DISABLE, 0, NULL);

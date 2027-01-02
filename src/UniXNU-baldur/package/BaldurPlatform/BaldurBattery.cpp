@@ -95,6 +95,7 @@ struct Battery {
     bool up, sent, subscribed, changed, complete;
     uint64_t sentMs, refreshMs, blockedMs, completeMs;
     uint32_t rounds, timeouts, refusals, strange, published;
+    uint32_t weighing;                            // gWeighAsked when this round of readings began
     uint32_t lost;                                // requests without an answer in a row
     baldur_charge::Limiter limiter;
     baldur_charge::Request limitRequest;
@@ -113,6 +114,10 @@ uint32_t gEnding;                                 // baldur-battery-ending: tell
 uint32_t gCharge;                                 // baldur-charge: 0 nothing, 1 look, 2 work
 uint32_t gAsked, gFallback;                       // from powerd or a test: percent, and powerd's policy bits << 8; from the boot argument or the sysctl
 uint32_t gHold;                                   // from Y700.app
+uint32_t gSlept;                                  // the tablet has slept since the last round of readings began
+uint32_t gWeighAsked, gWeighGiven;                // baldur_battery_weigh: rounds of readings asked for, and the last one that is complete
+BaldurBatteryWeight gWeight;                      // written before gWeighGiven
+bool gTalks;                                      // the link thread runs its conversation
 uint32_t gHeat;                                   // baldur-charge-heat: 0 nothing, 1 look, 2 work
 uint32_t gTypec;                                  // baldur-typec: 0 nothing, 1 the connectors through UCSI, told to the USB driver
 
@@ -453,10 +458,13 @@ void ask()
         return;
     }
     if (b.subscribed && b.at >= Fields) {
-        if (!b.changed && now - b.refreshMs < kRefreshMs) return;
+        if (__atomic_exchange_n(&gSlept, 0u, __ATOMIC_ACQ_REL)) b.changed = true;
+        const uint32_t weigh = __atomic_load_n(&gWeighAsked, __ATOMIC_ACQUIRE);
+        if (!b.changed && weigh == b.weighing && now - b.refreshMs < kRefreshMs) return;
         if (now - b.refreshMs < 1000) return;   // however often the SOCCP reports changes
         b.changed = false;
         b.refreshMs = now;
+        b.weighing = weigh;
         b.lost = 0;
         b.at = 0;
     }
@@ -622,6 +630,10 @@ void publish()
     __atomic_store_n(&gTemperature, has(Temperature) && get(Temperature) >= -4000 && get(Temperature) <= 9000 ? get(Temperature) / 10 : -1000,
                      __ATOMIC_RELEASE);
     __atomic_store_n(&gOnline, has(Online) ? get(Online) != 0 : -1, __ATOMIC_RELEASE);
+    if (gWeighGiven != b.weighing) {
+        gWeight = {get(Counter), get(Voltage) / 1000, get(Current) / 1000, has(Full) ? get(Full) : 0};
+        __atomic_store_n(&gWeighGiven, b.weighing, __ATOMIC_RELEASE);
+    }
     b.heat.reading(gTemperature);
     if (!has(Capacity)) return;                     // never invent a charge
     if (gCharge >= 2) {
@@ -696,6 +708,7 @@ void linkThread(void *, wait_result_t)
         (void)thread_terminate(current_thread());
         return;
     }
+    __atomic_store_n(&gTalks, true, __ATOMIC_RELEASE);
     const uint64_t began = baldur_platform_ms();
     bool agreed = false, silent = false, blocked = false, stale = false;
     for (;;) {
@@ -790,6 +803,7 @@ void linkThread(void *, wait_result_t)
         const bool waiting = b.sent || b.limiter.busy() || b.heat.busy() || b.typec.busy() || (b.up && b.at < Fields && !blocked) || (!b.up && age < 60000);
         IOSleep(baldur_dp_pan_pace(waiting ? 10 : 250));
     }
+    __atomic_store_n(&gTalks, false, __ATOMIC_RELEASE);
     finish();
     (void)thread_terminate(current_thread());
 }
@@ -801,6 +815,24 @@ extern "C" int32_t baldur_battery_draw(void) { return __atomic_load_n(&gDraw, __
 extern "C" int32_t baldur_platform_battery_temp_deci(void) { return __atomic_load_n(&gTemperature, __ATOMIC_ACQUIRE); }
 extern "C" int baldur_platform_battery_charge(void) { return __atomic_load_n(&gChargeNow, __ATOMIC_ACQUIRE); }
 extern "C" int baldur_platform_usb_online(void) { return __atomic_load_n(&gOnline, __ATOMIC_ACQUIRE); }
+
+// A sleep is over. The thread's clock stood still in it, so its readings look young and are not: read again now. In a night the tablet is awake for less than
+// a minute in all, and the charge that the owner sees in the morning would be hours old.
+extern "C" void baldur_battery_slept(void) { __atomic_store_n(&gSlept, 1u, __ATOMIC_RELEASE); }
+// The battery's own counter, read for this call: what is left in it. For one caller at a time, which waits at most WAIT_MS. False: no such reading.
+extern "C" bool baldur_battery_weigh(uint32_t wait_ms, BaldurBatteryWeight *out)
+{
+    if (!__atomic_load_n(&gTalks, __ATOMIC_ACQUIRE)) return false;
+    const uint32_t mine = __atomic_add_fetch(&gWeighAsked, 1, __ATOMIC_ACQ_REL);
+    for (uint32_t waited = 0; waited < wait_ms; waited += 20) {
+        if (int32_t(__atomic_load_n(&gWeighGiven, __ATOMIC_ACQUIRE) - mine) >= 0) {
+            *out = gWeight;
+            return out->uah > 0 && out->mv > 0;
+        }
+        IOSleep(20);
+    }
+    return false;
+}
 
 bool baldur_charge_ask(uint32_t percent, uint8_t policy, const char *who)
 {

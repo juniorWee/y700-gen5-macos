@@ -76,6 +76,19 @@ int main()
           fieldOf(slice(31), 3, 4) == 0x800);
     CHECK(fieldOf(slice(1), 2, 4) == 0x1000 && fieldOf(slice(9), 2, 4) == 0x1100 && fieldOf(slice(18), 2, 4) == 0x1100);
     CHECK(fieldOf(slice(1), 0, 4) == 0 && fieldOf(slice(1), 1, 4) == 0xffffffff);
+    // ISLAND1 of Linux's kaanapali_data: bonus ways 0x7fffffff, none reserved, 7936 KiB, priority 7, fixed
+    CHECK(fieldOf(slice(12), 0, 4) == 0 && fieldOf(slice(12), 1, 4) == 0x7fffffff && fieldOf(slice(12), 2, 4) == 0x7100 && fieldOf(slice(12), 3, 4) == 0x7c00);
+    // Linux's others that are on from its start: CPUSSMPAM, MDM_PNG_FIXED, LCPDARE and CPUSS_OPP, which has no room at all and stands in the second word of the switches
+    CHECK(fieldOf(slice(17), 1, 4) == ~0u && fieldOf(slice(17), 2, 4) == 0x1100 && fieldOf(slice(17), 3, 4) == 0x2000);
+    CHECK(fieldOf(slice(26), 1, 4) == 0xff000000 && fieldOf(slice(26), 2, 4) == 0x5100 && fieldOf(slice(26), 3, 4) == 0x400);
+    CHECK(fieldOf(slice(30), 1, 4) == ~0u && fieldOf(slice(30), 2, 4) == 0x5100 && fieldOf(slice(30), 3, 4) == 0x200);
+    CHECK(fieldOf(slice(32), 1, 4) == 0 && fieldOf(slice(32), 2, 4) == 0x100 && fieldOf(slice(32), 3, 4) == 0 && fieldAt(32, 0) == 0x41800 && controlAt(32) == 0x20000);
+    CHECK(switchAt(0, 31) == 0x42080 && switchAt(0, 32) == 0x42084 && switchAt(9, 32) == 0x42044 && withBit(0, 32, true) == 1);
+    for (uint32_t level = 0; level < 5; ++level)
+        for (const Slice &s : kSlices) {
+            CHECK(isWanted(s, level, false) == (s.levels >> level & 1));                // alone by its own word, and that brings no other
+            CHECK(isWanted(s, level, true) == (s.id == 12 || (s.levels >> level & 1)));
+        }
     // the GPU's tags are those of NativeAdreno's A830Regs.h (SCID 9), checked there against the reference driver
     CHECK(gpuTag1(9) == 0x09249249 && gpuTag0(9) == 0x02492500);
     CHECK(banksFrom(0x40000000) == 4 && banksFrom(0x4abcdef0) == 4 && banksFrom(0) == 4 && banksFrom(0x20000000) == 0 && banksFrom(~0u) == 0);
@@ -84,17 +97,23 @@ int main()
 
     uint32_t whole = 0;
     for (const Slice &s : kSlices) {
-        CHECK(s.id < 32 && (s.level == 2 || s.level == 3) && (s.level == 3) == (s.id == 9 || s.id == 11));
-        whole += s.kib;
+        const bool gpu = s.id == 9 || s.id == 11, first = s.id == 1 || s.id == 18 || s.id == 31, four = s.id == 17 || s.id == 26 || s.id == 30 || s.id == 32;
+        CHECK(isWanted(s, 2, false) == first && isWanted(s, 3, false) == (first || gpu) && isWanted(s, 4, false) == (first || four) && !isWanted(s, 1, false));
+        if (isWanted(s, 3, false)) whole += s.kib;
     }
     CHECK(whole == 12544);
 
-    // all five, one after another, from a chip nobody has set up, with other slices' switches already there
+    // all, one after another; sound's is only set up, from a chip nobody has set up, with other slices' switches already there
     Model m;
-    for (auto &b : m.bank) b[0x42080] = 0x00001000, b[0x42018] = 0x00001000, b[statusAt(1)] = kOff, b[0x42028] = 1u << 9;
+    for (auto &b : m.bank) b[0x42080] = 0x00002000, b[0x42018] = 0x00002000, b[statusAt(1)] = kOff, b[0x42028] = 1u << 9;
     for (const Slice &s : kSlices) {
         const size_t first = m.writes.size();
         const Result r = activate(m, s, 4);
+        if (s.id == 12) {
+            CHECK(r.outcome == Outcome::setUp && !m.read(statusAt(12)) && m.read(fieldAt(12, 1)) == 0x7fffffff && m.read(fieldAt(12, 3)) == 0x7c00);
+            for (size_t i = first; i < m.writes.size(); ++i) CHECK(m.writes[i].first != controlAt(12));      // never switched from here
+            continue;
+        }
         CHECK(r.outcome == Outcome::on && isOn(r.after) && !(r.after & kDone));
         CHECK(r.polls == (s.id == 1 ? 20 : 1));                 // slice 1 said "off" before: then even this view shows when the last bank is done
         size_t trigger = 0;
@@ -108,17 +127,23 @@ int main()
         CHECK(trigger && m.writes[trigger].second == 3 && m.writes[trigger + 1] == std::make_pair(controlAt(s.id), 2u));
         for (unsigned b = 0; b < 4; ++b) CHECK(isOn(m.inBank(b, statusAt(s.id))) && !(m.inBank(b, statusAt(s.id)) & kDone));   // the slow bank as well
     }
-    CHECK(m.read(0x42080) == (0x1000 | 1u << 1) && m.read(0x42088) == 1u << 9 && m.read(0x42008) == 1u << 1);
-    const uint32_t five = 1u << 1 | 1u << 9 | 1u << 11 | 1u << 18 | 1u << 31;
-    CHECK(m.read(0x42018) == (0x1000 | five) && m.read(0x42040) == five);
-    CHECK(m.read(0x42010) == 0 && m.read(0x42020) == 0 && m.read(0x42028) == 0 && m.read(0x42030) == 0 && m.read(0x42038) == 0);
+    CHECK(m.read(0x42080) == (0x2000 | 1u << 1 | 1u << 17 | 1u << 26) && m.read(0x42088) == 1u << 9 && m.read(0x42008) == (1u << 1 | 1u << 17));
+    const uint32_t most = 1u << 1 | 1u << 9 | 1u << 11 | 1u << 12 | 1u << 17 | 1u << 18 | 1u << 26 | 1u << 30 | 1u << 31;
+    CHECK(m.read(0x42018) == (0x2000 | most) && m.read(0x42040) == most);
+    CHECK(m.read(0x42084) == 1 && m.read(0x4201c) == 1 && m.read(0x42044) == 1 && !m.read(0x4208c) && !m.read(0x4200c) && !m.read(0x4202c));        // slice 32's
+    CHECK(m.read(0x42010) == 0 && m.read(0x42020) == 0 && m.read(0x42028) == 1u << 30 && m.read(0x42030) == 0 && m.read(0x42038) == 0);
 
     // a second time: they are on and right, so nothing is written; set up differently they are done again, as Linux does after its boot loader
     size_t before = m.writes.size();
-    for (const Slice &s : kSlices) CHECK(activate(m, s, 4).outcome == Outcome::wasOn);
+    for (const Slice &s : kSlices) if (s.id != 12) CHECK(activate(m, s, 4).outcome == Outcome::wasOn);
     CHECK(m.writes.size() == before);
     for (auto &b : m.bank) b[fieldAt(1, 3)] = 0x100;
     CHECK(activate(m, slice(1), 4).outcome == Outcome::on && m.read(fieldAt(1, 3)) == 0x5000);
+
+    // sound's slice while its owner has it on: nothing is written, not even what is wrong there
+    Model busy;
+    for (auto &b : busy.bank) b[statusAt(12)] = kOn, b[fieldAt(12, 3)] = 1;
+    CHECK(activate(busy, slice(12), 4).outcome == Outcome::inUse && busy.writes.empty());
 
     // writes without effect: found before anything is switched
     Model deaf;

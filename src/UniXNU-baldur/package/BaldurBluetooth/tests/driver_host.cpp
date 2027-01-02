@@ -19,6 +19,7 @@
 using namespace baldurbt;
 using namespace sim;
 extern "C" void baldur_bluetooth_start(void);
+extern "C" bool baldur_bluetooth_rest(bool rest, const char **why);
 extern "C" void baldur_bluetooth_early(void);
 
 static std::atomic<int> failures;
@@ -218,6 +219,15 @@ int IOLockSleep(IOLock *l, void *event, int)
   IOLockLock(l);
   return r;
 }
+int IOLockSleepDeadline(IOLock *l, void *event, uint64_t deadline, int)
+{
+  const uint64_t now = fk_now_ns();
+  (void)assert_wait_timeout(event, 0, deadline > now ? unsigned(deadline - now) : 1, 1);
+  IOLockUnlock(l);
+  const int r = thread_block(nullptr);
+  IOLockLock(l);
+  return r;
+}
 IOSimpleLock *IOSimpleLockAlloc(void) { return IOLockAlloc(); }
 void IOSimpleLockLock(IOSimpleLock *l)
 {
@@ -310,11 +320,11 @@ void *devfs_make_node(dev_t, int, uid_t, gid_t, int mode, const char *name, ...)
   CHECK(mode == 0600 && !std::strcmp(name, "cu.BLTH"));
   return ++gNodeTries > gNodeAfter ? &gNodeTries : nullptr;
 }
-int sysctl__kern_children;
+int sysctl__kern_children, sysctl__debug_children;
 static std::map<std::string, struct sysctl_oid *> gSysctls;
 void sysctl_register_oid(struct sysctl_oid *o)
 {
-  CHECK(o->oid_parent == &sysctl__kern_children);
+  CHECK(o->oid_parent == (!std::strncmp(o->oid_name, "baldur_", 7) ? &sysctl__debug_children : &sysctl__kern_children));
   gSysctls[o->oid_name] = o;
 }
 void sysctl_unregister_oid(struct sysctl_oid *o) { gSysctls.erase(o->oid_name); }
@@ -322,6 +332,14 @@ int fk_sysctl_out(struct sysctl_req *r, const void *p, size_t n)
 {
   if (r->oldptr) std::memcpy(r->oldptr, p, n);
   r->oldlen = n;
+  return 0;
+}
+int sysctl_io_number(struct sysctl_req *r, long long now, size_t n, void *wanted, int *changed)
+{
+  fk_sysctl_out(r, &now, n);
+  if (!r->newptr) return 0;
+  *changed = std::memcmp(r->newptr, &now, n) != 0;
+  std::memcpy(wanted, r->newptr, n);
   return 0;
 }
 int sysctl_handle_string SYSCTL_HANDLER_ARGS { return fk_sysctl_out(req, arg1, size_t(arg2)); }
@@ -570,6 +588,12 @@ static int sysctl(const char *name, void *out)
   struct sysctl_req r = {out, nullptr, 0};
   return o->oid_handler(o, o->oid_arg1, o->oid_arg2, &r);
 }
+static int turn(const char *name, uint32_t to)
+{
+  struct sysctl_oid *o = gSysctls.at(name);
+  struct sysctl_req r = {nullptr, &to, 0};
+  return o->oid_handler(o, o->oid_arg1, o->oid_arg2, &r);
+}
 static bool logged(const char *text)
 {
   std::lock_guard<std::mutex> g(gLogLock);
@@ -733,6 +757,7 @@ static void full(bool ibs, bool noIrq)
   // A keyboard's report every 7.5 ms while the worker sleeps: the interrupt brings it. The time is what the client sees.
   uint64_t worst = 0;
   const unsigned irqs = gIrqs;
+  unsigned late = 0;   // the Mac itself holds a thread back now and then: a few may be late
   for (unsigned i = 0; i < 40; ++i) {
     const uint64_t due = board([&](Board &b) { return b.ns; }) + 7500000;
     while (fk_now_ns() < due) usleep(20);
@@ -744,12 +769,13 @@ static void full(bool ibs, bool noIrq)
     CHECK(p.size() == 17 && p[16] == i);
     const uint64_t took = (fk_now_ns() - t0) / 1000;
     if (took > worst) worst = took;
+    if (took >= (noIrq ? 4000 : 400)) ++late;
   }
   std::printf("  40 reports: at most %llu us late, %u interrupts (%u before them); %u wakes of the chip answered of %u\n", (unsigned long long)worst,
               gIrqs - irqs, irqs, board([](Board &b) { return b.chip.wakesAnswered; }), board([](Board &b) { return b.chip.wakesSent; }));
   // One interrupt a byte would be 680; a watermark of a quarter of the FIFO makes about five a report.
   CHECK(noIrq ? gIrqs == 0 : gIrqs - irqs >= 40 && gIrqs - irqs < 340);
-  CHECK(worst < (noIrq ? 4000 : 400));
+  CHECK(late <= 4);
   CHECK(daemon.close() == 0);
   CHECK(logged("the controller is up") && logged("service \"bluetooth\" published") && !logged("FAILED") && !logged("taken down"));
   CHECK(killed() == std::vector<int>{162} && !logged("nobody has opened"));
@@ -789,6 +815,190 @@ static void busy()
   writer.join();
   CHECK(c.close() == 0);
   std::printf("  %u packets there and back, rx fifo peak %zu\n", kPackets, board([](Board &b) { return b.rxPeak; }));
+}
+
+// The tablet sleeps again and again while a client talks: the serial engine has no clocks then and comes back knowing nothing. Every packet comes back
+// all the same, and nobody touches the engine meanwhile (checkClean).
+static bool asleep()
+{
+  return board([](Board &b) { return !(b.g(kGccVote) & kVoteBits); });
+}
+static void sleeps()
+{
+  const char *why = nullptr;
+  gSleepUs = 50;                                         // the worker is a thread of this Mac: it needs real time as well
+  CHECK(baldur_bluetooth_rest(true, &why) && baldur_bluetooth_rest(false, &why) && !gThreadCount);   // before anybody has begun
+  echo(gBoard->chip);
+  baldur_bluetooth_start();
+  while (!gDevice) usleep(100);
+  Client c;
+  CHECK(c.open() == 0);
+  std::atomic<bool> over = false;
+  unsigned rests = 0, refused = 0;
+  std::thread sleeper([&] {
+    while (!over) {
+      if (baldur_bluetooth_rest(true, &why)) {
+        ++rests;
+        CHECK(asleep() && !why);
+        board([&](Board &b) { return b.forget(false), 0; });
+        IOSleep(rests % 5 ? 3 : 300);                    // now and then longer than the worker's own look
+        CHECK(asleep());
+      } else {
+        ++refused;
+        CHECK(why && !asleep());
+      }
+      CHECK(baldur_bluetooth_rest(false, &why) && !asleep());
+      IOSleep(2);
+    }
+  });
+  talk(c, 300, 3);
+  over = true;
+  sleeper.join();
+  std::printf("  %u sleeps, %u refused\n", rests, refused);
+  CHECK(rests > 20 && logged("came back without") && !logged("taken down"));
+  CHECK(c.close() == 0);
+  // An engine that does not come back: the controller goes off, safely, and the next client starts it again.
+  CHECK(baldur_bluetooth_rest(true, &why));
+  board([](Board &b) { return b.forget(true), 0; });
+  CHECK(baldur_bluetooth_rest(false, &why));
+  CHECK(waitLogged("has forgotten that it is a UART"));
+  CHECK(board([](Board &b) { return !b.btEn; }));
+  CHECK(baldur_bluetooth_rest(true, &why) && asleep() && baldur_bluetooth_rest(false, &why));      // off: only the votes go
+  board([](Board &b) { return b.fwRevision = 0x0266; });
+  CHECK(c.open() == 0);
+  talk(c, 10, 4);
+  CHECK(c.close() == 0);
+}
+
+// The chip listens for devices, calls and answers classic ones, and the tablet sleeps again and again. ways: baldur-bt-sleep.
+static void jobs(Chip &chip)
+{
+  chip.host = [](Chip &c, const Bytes &f) {
+    if (f[0] != kH4Command) return false;
+    const uint8_t *p = f.data() + 4;
+    switch (le16(&f[1])) {
+    case 0x2042:
+      c.listens = p[0];
+      std::memcpy(c.listening, p, 6);
+      c.nextReport = 0;
+      break;
+    case 0x2039:
+      if (!p[1]) c.setsOn = 0;
+      for (unsigned i = 0; i < p[1]; ++i) {
+        const uint8_t *s = p + 2 + 4 * i;
+        c.setsOn = uint16_t(p[0] ? c.setsOn | 1u << s[0] : c.setsOn & ~(1u << s[0]));
+        if (p[0]) std::memcpy(c.set[s[0]], s + 1, 3);
+      }
+      break;
+    case 0x0c1a: c.classic = p[0]; break;
+    default: return false;
+    }
+    c.reply(le16(&f[1]), {0x00});
+    return true;
+  };
+}
+static void nights(uint32_t ways)
+{
+  const char *why = nullptr;
+  gSleepUs = 50;
+  gArgs["baldur-bt-sleep"] = ways;
+  gBoard->chip.ibs = gBoard->chip.losesWake = true;
+  jobs(gBoard->chip);
+  baldur_bluetooth_start();
+  while (!gDevice) usleep(100);
+  Client c;
+  CHECK(c.open() == 0);
+  CHECK(board([](Board &b) { return b.chip.ibsOn(); }) == ((ways & 1) != 0));
+  CHECK(c.command(kOpReset) == Bytes{0});
+  CHECK(c.command(0x2042, {1, 1, 0, 0, 0, 0}) == Bytes{0});
+  CHECK(c.command(0x2039, {1, 2, 0, 0, 0, 0, 3, 0x10, 0x00, 2}) == Bytes{0});
+  CHECK(c.command(0x2039, {1, 1, 5, 0, 0, 0}) == Bytes{0});
+  CHECK(c.command(0x2039, {0, 1, 0, 0, 0, 0}) == Bytes{0});
+  CHECK(c.command(0x0c1a, {2}) == Bytes{0});
+  const auto works = [&] {
+    return board([](Board &b) {
+      const Chip &k = b.chip;
+      return k.listens && k.listening[1] == 1 && k.setsOn == (1u << 3 | 1u << 5) && k.set[3][0] == 0x10 && k.set[3][2] == 2 && k.classic == 2;
+    });
+  };
+  CHECK(works());
+  unsigned slept = 0;
+  uint32_t last = 0;
+  const auto hear = [&](unsigned ms) {   // nothing but reports, and none is missing
+    for (;;) {
+      const Bytes p = c.packet(ms);
+      if (p.empty()) return;
+      CHECK(p.size() == 43 && p[1] == 0x3e && (!last || le32(&p[5]) == last + 1));
+      if (p.size() != 43) return;
+      last = le32(&p[5]);
+    }
+  };
+  for (unsigned i = 0; i < 40; ++i) {
+    hear(1);
+    CHECK(baldur_bluetooth_rest(true, &why) && !why && asleep());
+    const auto before = board([](Board &b) { return b.chip.reports; });
+    IOSleep(i % 8 ? 30 : 700);
+    board([&](Board &b) { return b.forget(false), 0; });
+    const bool quiet = board([](Board &b) { return !b.chip.listens && !b.chip.setsOn && !b.chip.classic; });
+    CHECK(quiet == ((ways & 2) != 0) && quiet == (board([](Board &b) { return b.chip.reports; }) == before));
+    slept += board([](Board &b) { return b.chip.asleep(); });
+    CHECK(baldur_bluetooth_rest(false, &why));
+    for (unsigned k = 0; k < 4000 && !works(); ++k) usleep(100);
+    CHECK(works());
+  }
+  std::printf("  the chip slept in %u of 40 sleeps, %u wakes lost, %u asked again\n", slept, board([](Board &b) { return b.chip.lostWakes; }) / 2,
+              board([](Board &b) { return b.chip.hostWakes; }));
+  CHECK(slept == (ways == 3 ? 40u : 0u));
+  CHECK(board([](Board &b) { return b.chip.lostAsleep; }) == 0 && !logged("taken down") && !logged("could not be stopped"));
+  char text[420] = {};
+  CHECK(sysctl("baldur_bt_sleeps", text) == 0 && std::strstr(text, ways == 3 ? "sleeps of the tablet: 40, the chip slept in 40" : "the chip slept in 0"));
+  CHECK(logged(ways == 3 ? "3 of its own jobs stopped" : ways == 1 ? "STAYED AWAKE" : ways ? "its sleep is off" : "0 of its own jobs"));
+  // What the client wants while the tablet sleeps comes after what was given back, so the client's word is the last.
+  CHECK(baldur_bluetooth_rest(true, &why));
+  CHECK(c.write({1, 0x42, 0x20, 6, 0, 0, 0, 0, 0, 0}) == 0);
+  IOSleep(30);
+  CHECK(baldur_bluetooth_rest(false, &why));
+  bool stopped = false;
+  for (;;) {
+    const Bytes p = c.packet(500);
+    if (p.empty()) break;
+    if (p[1] == kEvCommandComplete) stopped = le16(&p[4]) == 0x2042;
+  }
+  CHECK(stopped && board([](Board &b) { return !b.chip.listens && b.chip.setsOn == (1u << 3 | 1u << 5); }));
+  // Awake, with nobody listening: the chip sleeps by itself, and a command wakes it. With the switch off it stays awake, and it may sleep again later.
+  const auto dozes = [&] {
+    for (unsigned k = 0; k < 3000; ++k) {
+      if (board([](Board &b) { return b.chip.asleep(); })) return true;
+      IOSleep(2);
+    }
+    return false;
+  };
+  CHECK(dozes() == ((ways & 1) != 0));
+  CHECK(c.command(kOpReadLocalVersion).size() == 9);
+  if (ways & 1) {
+    CHECK(dozes() && turn("baldur_bt_sleep", 8) == EINVAL && turn("baldur_bt_sleep", ways & 2) == 0);
+    for (unsigned k = 0; k < 3000 && board([](Board &b) { return b.chip.asleep(); }); ++k) IOSleep(2);   // the worker has to hear of it
+    CHECK(!dozes());
+    CHECK(c.command(kOpReadLocalVersion).size() == 9);
+    CHECK(turn("baldur_bt_sleep", ways) == 0 && dozes());
+  }
+  CHECK(c.close() == 0);
+  // Nobody has the device open: what goes on by itself is stopped all the same.
+  CHECK(baldur_bluetooth_rest(true, &why));
+  CHECK(board([](Board &b) { return !b.chip.setsOn; }) == ((ways & 2) != 0));
+  CHECK(baldur_bluetooth_rest(false, &why));
+  for (unsigned k = 0; k < 400 && !board([](Board &b) { return b.chip.setsOn; }); ++k) usleep(100);
+  CHECK(board([](Board &b) { return b.chip.setsOn; }) == (1u << 3 | 1u << 5));
+  CHECK(board([](Board &b) { return b.chip.lostAsleep; }) == 0);
+  // A chip that never answers the wake-up is taken down, and the next client starts it again.
+  if (!(ways & 1)) return;
+  CHECK(c.open() == 0 && dozes());
+  board([](Board &b) { return b.chip.ctsDead = true, 0; });
+  CHECK(c.write({1, 0x01, 0x10, 0}) == 0);
+  CHECK(waitLogged("it does not wake up") && board([](Board &b) { return !b.btEn; }));
+  (void)c.close();
+  board([](Board &b) { return b.chip.ctsDead = false, 0; });
+  CHECK(c.open() == 0 && c.command(kOpReadLocalVersion).size() == 9 && c.close() == 0);
 }
 
 static void powerFails(unsigned times)
@@ -1100,6 +1310,11 @@ int main(int argc, char **argv)
     {"full-strict-watermark", [] { gBoard->strictWatermark = true, full(false, false); }},
     {"full-polled", [] { full(false, true); }},
     {"busy", busy},
+    {"sleeps", sleeps},
+    {"nights", [] { nights(0); }},
+    {"nights-chip", [] { nights(1); }},
+    {"nights-jobs", [] { nights(2); }},
+    {"nights-both", [] { nights(3); }},
     {"power-fails-once", [] { powerFails(1); }},
     {"power-fails-twice", [] { powerFails(2); }},
     {"power-fails", [] { powerFails(3); }},

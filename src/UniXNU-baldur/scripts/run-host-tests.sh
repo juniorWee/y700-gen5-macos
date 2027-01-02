@@ -34,22 +34,38 @@ skip() { wanted "$1" || return 0; left=$((left + 1)); printf 'left    %-40s %s\n
 for p in BaldurAudio BaldurBluetooth BaldurCamera BaldurDp BaldurHaptics BaldurSd BaldurSensors BaldurVideo; do runner $p; done
 if [ -d "${BALDUR_ATH12K_DIR:-$lab/work/drivers/wifi/Ath12kWifi}" ]; then runner BaldurWifi; else skip BaldurWifi/run.sh "needs tools/setup-sources.sh"; fi
 
+for t in link_rest endpoint_state; do one BaldurWifi/$t "$cpp package/BaldurWifi/tests/$t.cpp"; done
+one BaldurWifi/link_off "$cpp -Ipackage/BaldurQcom package/BaldurWifi/tests/link_off.cpp -x c++ package/BaldurQcom/ClockVotes.c"
 if [ -f "${BALDUR_UFS_DIR:-$lab/src/ShengUfs}/PinnedMap.h" ]; then
     if wanted ufs/run.sh; then from=$SECONDS; bash tests/ufs/run.sh >"$out/log" 2>&1; result ufs/run.sh $? $((SECONDS - from)); fi
 else skip ufs/run.sh "needs tools/setup-sources.sh"; fi
 one BaldurBacklight/backlight_host "$cpp package/BaldurBacklight/tests/backlight_host.cpp"
 one BaldurClock/clock_host "$c package/BaldurClock/tests/clock_host.c"
-for t in panel_color panel_night panel_timing quiet_bar panel_pace panel_tiles panel_turn panel_lift; do one BaldurGopDisplay/$t "$cpp -I$panel $panel/tests/$t.cpp"; done
+for t in swap_kind panel_color panel_night panel_timing quiet_bar panel_pace panel_tiles panel_turn panel_lift panel_sleep; do one BaldurGopDisplay/$t "$cpp -I$panel $panel/tests/$t.cpp"; done
 one BaldurGopDisplay/panel_turn_ways "$cpp -I$panel/tests/stub $panel/tests/panel_turn_ways.cpp"
+one BaldurGopDisplay/panel_scan "$cpp -O1 -Wno-bitwise-op-parentheses -Wno-missing-field-initializers -I$panel/tests/stub_scan -I$panel -Ipackage/BaldurQcom $panel/tests/panel_scan.cpp -x c++ package/BaldurQcom/QcomRpmh.c package/BaldurQcom/RpmhTurn.c package/BaldurQcom/PmicBus.c"
 for n in "" 0 1; do one "BaldurGopDisplay/panel_lift_node${n:+-$n}" "$cpp -I$panel/tests/stub_lift $panel/tests/panel_lift_node.cpp" $n; done    # as baldur-osk-lift
 one BaldurGopDisplay/panel_hold "$cpp -DBALDUR_HOLD_API -I$panel/tests/stub_hold $panel/tests/panel_hold.cpp"
 one BaldurIdle/idle_policy "$cpp -Ipackage/BaldurIdle package/BaldurIdle/tests/idle_policy.cpp"
+one BaldurIdle/sleep_requests "$cpp -Ipackage/BaldurIdle -Ipackage/BaldurQcom package/BaldurIdle/tests/sleep_requests.cpp -x c++ package/BaldurQcom/QcomRpmh.c"
+one BaldurIdle/sleep_kept "$cpp package/BaldurIdle/tests/sleep_kept.cpp"
+for t in last_clocks wake_probe sleep_daily sleep_weight wake_date overslept woke wake_line; do one BaldurIdle/$t "$cpp -Ipackage/BaldurIdle package/BaldurIdle/tests/$t.cpp"; done
+one BaldurIdle/wakers "$cpp -pthread -Ipackage/BaldurIdle package/BaldurIdle/tests/wakers.cpp"
+for t in sleep_steps sleep_lists; do one BaldurIdle/$t "$cpp -Ipackage/BaldurIdle -Ipackage/BaldurQcom package/BaldurIdle/tests/$t.cpp -x c++ package/BaldurQcom/QcomRpmh.c"; done
+one BaldurIdle/chip_depth "$cpp -Ipackage/BaldurIdle -Ipackage/BaldurQcom package/BaldurIdle/tests/chip_depth.cpp -x c++ -Wno-missing-field-initializers package/BaldurQcom/QcomSmem.c"
+if wanted BaldurIdle/sleep_wait; then
+    from=$SECONDS; python3 -I package/BaldurIdle/tests/sleep_wait.py >"$out/log" 2>&1; result BaldurIdle/sleep_wait $? $((SECONDS - from))
+fi
 one BaldurLab/next_start "$cpp -Ipackage/BaldurLab package/BaldurLab/tests/next_start.cpp"
 one BaldurPlatform/power_key "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/power_key.cpp"
 one BaldurPlatform/key_combo "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/key_combo.cpp"
 one BaldurPlatform/pon_log "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/pon_log.cpp"
 one BaldurPlatform/charge_heat "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/charge_heat.cpp"
 one BaldurPlatform/typec_look "$cpp -DBALDUR_TYPEC_MODEL -Ipackage/BaldurPlatform package/BaldurPlatform/tests/typec_look.cpp"
+one BaldurPlatform/patience "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/patience.cpp"
+one BaldurPlatform/last_words "$cpp -Ipackage/BaldurPlatform package/BaldurPlatform/tests/last_words.cpp"
+one BaldurPlatform/away "$cpp package/BaldurPlatform/tests/away.cpp"
+one BaldurPlatform/screen "$cpp -Ipackage/BaldurPlatform/tests/stub_screen -Ipackage/BaldurPlatform package/BaldurPlatform/tests/screen.cpp package/BaldurPlatform/BaldurScreen.cpp $panel/MacDisplayPower.cpp"
 one BaldurPlatform/goodbye "$c -std=gnu11 -Ipackage/BaldurQcom package/BaldurPlatform/tests/goodbye.c package/BaldurQcom/QcomGlink.c"
 for t in load_policy memory_policy bandwidth_counter llcc_slices more_pages; do one BaldurPower/$t "$cpp -Ipackage/BaldurPower package/BaldurPower/tests/$t.cpp"; done
 # the processors' temperature rule itself, cut out of the driver, beside what counts its drops to level 1
@@ -60,6 +76,7 @@ one BaldurPower/heat_count "$cpp -I$out/heat package/BaldurPower/tests/heat_coun
 sed -n '/^+++ b\/osfmk\/arm64\/baldur_more_memory.h/,/^--- /p' patches/xnu-12377/0135-baldur-more-memory.patch | sed -n 's/^+//p' | sed 1d >"$out/baldur_more_memory.h"
 one BaldurPower/more_memory "$c -I$out package/BaldurPower/tests/more_memory.c"
 one BaldurTouch/touch_latch "$cpp package/BaldurTouch/tests/touch_latch.cpp"
+one BaldurTouch/touch_health "$cpp package/BaldurTouch/tests/touch_health.cpp"
 one BaldurTouch/pen_report "$cpp package/BaldurTouch/tests/pen_report.cpp"
 one BaldurTouch/mouse_play "$cpp package/BaldurTouch/tests/mouse_play.cpp"
 one BaldurTouch/pointer_smooth "$cpp package/BaldurTouch/tests/pointer_smooth.cpp"
@@ -69,9 +86,20 @@ if [ -n "$firmware" ]; then
         one BaldurTouch/touch_host "$cpp package/BaldurTouch/tests/touch_host.cpp $out/nvt.o" "$firmware"
 else skip BaldurTouch/touch_host "needs local/touch-fw"; fi
 one BaldurUsb/usb_model "$cpp -DBALDUR_USB_MODEL -Ipackage/BaldurUsb package/BaldurUsb/tests/usb_model.cpp"
+if wanted BaldurUsb/sleeps; then
+    from=$SECONDS; bash package/BaldurUsb/tests/sleeps.sh >"$out/log" 2>&1; result BaldurUsb/sleeps $? $((SECONDS - from))
+fi
+one BaldurQcom/plain_io "xcrun clang++ -std=c++20 -O2 -arch arm64 -Wall -Wextra package/BaldurQcom/tests/plain_io.cpp"    # it reads its own code: no sanitizer in it
+one BaldurQcom/shared_requests "$c -std=c11 -Ipackage/BaldurQcom package/BaldurQcom/tests/shared_requests.c package/BaldurQcom/RpmhTurn.c"
+one BaldurQcom/scmi "$cpp -Ipackage/BaldurQcom package/BaldurQcom/tests/scmi.cpp"
+one BaldurQcom/pmic_bus "$cpp -Ipackage/BaldurQcom package/BaldurQcom/tests/pmic_bus.cpp -x c++ package/BaldurQcom/PmicBus.c"
+one BaldurQcom/clock_votes "$cpp -Ipackage/BaldurQcom package/BaldurQcom/tests/clock_votes.cpp -x c++ package/BaldurQcom/ClockVotes.c"
+one BaldurQcom/pmic_pin "$cpp -Ipackage/BaldurQcom package/BaldurQcom/tests/pmic_pin.cpp"
 one adreno840/gpu_turn_packets "$cpp package/adreno840/tests/gpu_turn_packets.cpp"
 one adreno840/gpu_thermal "$cpp package/adreno840/tests/gpu_thermal.cpp"
 one adreno840/gpu_floor "$cpp package/adreno840/tests/gpu_floor.cpp"
+one adreno840/dark_rest "$cpp package/adreno840/tests/dark_rest.cpp"
+one adreno840/gpu_kept "$cpp package/adreno840/tests/gpu_kept.cpp"
 one adreno840/gpu_queue "$cpp package/adreno840/tests/gpu_queue.cpp"
 one adreno840/gpu_submit_budget "$cpp package/adreno840/tests/gpu_submit_budget.cpp"
 one adreno840/gpu_submit_runtime "$cpp package/adreno840/tests/gpu_submit_runtime.cpp"

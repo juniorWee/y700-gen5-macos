@@ -7,3 +7,5 @@ and Mesa's register names; the static state is what NativeMetal's own command wr
 GpuSubmitBudget.h, GpuSubmitBudget.inc, their tests and the integration in scripts/build-baldur-adreno840.py:
 local TB323FU implementation (BSD-2-Clause-Patent). The idea of limiting application submissions on the
 shared ring came from Simon Pham's measurements, https://github.com/simonpham/legion-y700-gen5-macos/issues/27#issuecomment-8213657693.
+GpuKept.h: the order in which the address unit gets its settings back after a sleep follows yzddmr6/onepluspad-2pro-macos (A830Smmu::restore, MIT); written new
+for this chip, with the clocks and the domain switched as Linux does it (a6xx_gmu_suspend, gdsc.c; register facts only).
