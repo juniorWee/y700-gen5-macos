@@ -37,6 +37,7 @@ enum {
     SSC_MSG_SENSOR_CONFIG = 513, SSC_MSG_ON_CHANGE_CONFIG = 514,
     SSC_MSG_PHYSICAL_CONFIG_EVENT = 768, SSC_MSG_SENSOR_EVENT = 1025,
     SSC_MSG_PROXIMITY_EVENT = 769, SSC_MSG_PROXIMITY_RECURRENT = 1031,
+    SSC_MSG_HALL_EVENT = 770,
     SSC_MSG_CAL_EVENT = 1022,
 };
 /* Attribute ids (sns_std_sensor.proto). */
@@ -50,6 +51,7 @@ enum {SSC_STREAM_STREAMING = 0, SSC_STREAM_ON_CHANGE = 1, SSC_STREAM_SINGLE = 2}
 enum {SSC_DELIVERY_WAKEUP = 0, SSC_DELIVERY_NO_WAKEUP = 1};
 enum {SSC_PROC_APSS = 1};
 enum {SSC_PROXIMITY_FAR = 0, SSC_PROXIMITY_NEAR = 1};
+enum {SSC_HALL_FAR = 0, SSC_HALL_NEAR = 1};
 
 typedef struct {
     uint64_t low, high;
@@ -120,6 +122,13 @@ typedef struct {
     int64_t status;
 } SscProximityEvent;
 int ssc_parse_proximity_event(const uint8_t *p, uint32_t n, SscProximityEvent *ev);
+
+/* sns_hall.proto (qualcomm/sensinghub): where the magnet is. A sample of status 0 is one the sensor itself does not trust yet. */
+typedef struct {
+    int64_t type;                      /* SSC_HALL_FAR / _NEAR */
+    int64_t status;
+} SscHallEvent;
+int ssc_parse_hall_event(const uint8_t *p, uint32_t n, SscHallEvent *ev);
 
 #define SSC_MAX_SUIDS 8u
 #define SSC_TYPE_MAX 32u

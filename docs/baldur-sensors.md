@@ -48,6 +48,7 @@ needs nothing new. `BALDUR_SENSORS_FW_DIR` names another directory.
 | `baldur-sensors=0/1/2` | off / look: DSP state, SMMU, files, services / stream and turn the picture |
 | `baldur-sensors-flip=1` | 90 and 270 swapped; the sources disagree, see below |
 | `baldur-sensors-hz=5..50` | samples a second, default 10 |
+| `baldur-cover=1` | also asks the hall sensor where the magnet of a cover is, lit or dark; needs `baldur-sensors=2`. Live: `debug.baldur_cover`. Default 0 |
 | `baldur-sensors-session=3..5` | FastRPC session; 3 is what MiaM1ku's port and iceland use, 5 is marked "pd-type 3" in the device tree |
 
 Needs `baldur-audio=2` or `3` (3 never powers the amplifiers). First boots: `baldur-audio=3`; `baldur-audio=3 baldur-sensors=1`;

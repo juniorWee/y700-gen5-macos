@@ -17,8 +17,8 @@ void baldur_sensors_link(QcomGlink *link, void (*wake)(void));
 void baldur_sensors_service(uint32_t state);
 /* How long the owner may sleep now: ms, or less while a request or a file is under way. */
 uint32_t baldur_sensors_pace(uint32_t ms);
-/* A sleep is coming (true): every stream is switched off and nothing new is asked. True as soon as the DSP has nothing left that it waits for,
- * false if that is not so after ms. Or the sleep is over (false). From a thread; not from the DSP's owner. */
+/* A sleep is coming (true): every stream is switched off, the magnet's too, and nothing new is asked. True as soon as the DSP has nothing left
+ * that it waits for, false if that is not so after ms. Or the sleep is over (false). From a thread; not from the DSP's owner. */
 bool baldur_sensors_rest(bool rest, uint32_t ms);
 /* The DSP crashed since the start: no sound and no sensors any more. */
 bool baldur_sensors_dead(void);
