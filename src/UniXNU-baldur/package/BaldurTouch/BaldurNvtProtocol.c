@@ -316,6 +316,8 @@ int nvt_download_firmware_nt36536(struct nvt_chip *c, const struct nvt_fw *fw) {
         {
             uint8_t clear[7] = {0};
             (void)nvt_write(c, m->event_buf + EVENT_RESET_COMPLETE, clear, sizeof(clear));
+            // And the beginning of the report: what the firmware before left there ("I hang", 0xfd) must not be taken for this one's word.
+            (void)nvt_write(c, m->event_buf, clear, sizeof(clear));
             (void)nvt_write_byte(c, m->event_buf + EVENT_HOST_CMD, HOST_CMD_ENABLE_FW_CRC);
         }
 

@@ -73,6 +73,7 @@ one BaldurPower/heat_count "$cpp -I$out/heat package/BaldurPower/tests/heat_coun
 sed -n '/^+++ b\/osfmk\/arm64\/baldur_more_memory.h/,/^--- /p' patches/xnu-12377/0135-baldur-more-memory.patch | sed -n 's/^+//p' | sed 1d >"$out/baldur_more_memory.h"
 one BaldurPower/more_memory "$c -I$out package/BaldurPower/tests/more_memory.c"
 one BaldurTouch/touch_latch "$cpp package/BaldurTouch/tests/touch_latch.cpp"
+one BaldurTouch/touch_health "$cpp package/BaldurTouch/tests/touch_health.cpp"
 one BaldurTouch/pen_report "$cpp package/BaldurTouch/tests/pen_report.cpp"
 one BaldurTouch/mouse_play "$cpp package/BaldurTouch/tests/mouse_play.cpp"
 one BaldurTouch/pointer_smooth "$cpp package/BaldurTouch/tests/pointer_smooth.cpp"

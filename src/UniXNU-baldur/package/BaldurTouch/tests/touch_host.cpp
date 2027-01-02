@@ -91,11 +91,13 @@ int main(int argc, char **argv)
     unsigned long counted[2] = {};
     for (unsigned way = 0; way < 2; ++way) {              // as before, then in 4 KiB writes across the pages (baldur-touch-chunk=4096)
         std::fill(mem.begin(), mem.end(), 0);
+        memset(&mem[kEvent], 0xfd, 7);                    // the firmware before hung and said so
         transfers = 0;
         chip.dl_chunk_first = way ? 4096u : 0u;
         assert(!nvt_download_firmware_nt36536(&chip, &fw) && chip.dl_attempt == 1 && chip.dl_chunk == (way ? 4096u : 64u));
         for (unsigned i = 0; i < fw.count; ++i)
             assert(!memcmp(&mem[fw.part[i].sram_addr], &file[fw.part[i].bin_addr], fw.part[i].size));
+        for (unsigned i = 0; i < 7; ++i) assert(!mem[kEvent + i]);                           // and its word is gone
         counted[way] = transfers;
     }
     assert(counted[1] * 8 < counted[0]);

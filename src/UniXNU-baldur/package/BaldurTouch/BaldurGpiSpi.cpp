@@ -4,6 +4,7 @@
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
 #include "BaldurGpiSpi.h"
+#include "../BaldurQcom/PlainIo.h"
 
 extern "C" void flush_dcache64(addr64_t addr, unsigned count, int phys);
 
@@ -34,14 +35,14 @@ volatile uint32_t *mapWindow(uint64_t pa, uint64_t size)   // for the life of th
 }
 uint32_t rd(volatile uint32_t *w, uint32_t off)
 {
-    const uint32_t v = w[off / 4];
+    const uint32_t v = baldur_io::load32(reinterpret_cast<uintptr_t>(w) + off);
     __asm__ volatile("dmb oshld" ::: "memory");
     return v;
 }
 void wr(volatile uint32_t *w, uint32_t off, uint32_t v)
 {
     __asm__ volatile("dmb oshst" ::: "memory");
-    w[off / 4] = v;
+    baldur_io::put32(reinterpret_cast<uintptr_t>(w) + off, v);
     __asm__ volatile("dsb osh" ::: "memory");
 }
 void next(const char *what)   // before the first access to a block: a bus hang leaves this as the last line
@@ -236,12 +237,14 @@ bool baldur_gpi_spi_start(volatile uint32_t *se, unsigned dfsLevel, unsigned div
         IOLog("BALDUR Touch: serial engine not SPI or busy (fw=%#x status=%#x)\n", rd(gSe, 0x68), rd(gSe, 0x40));
         return false;
     }
-    gGpi = mapWindow(kGpiBase, 0x4000);
-    gSmmu = mapWindow(kSmmuBase, 0x1000);
+    if (!gGpi) gGpi = mapWindow(kGpiBase, 0x4000);              // once, like the memory: it is started again after failures
+    if (!gSmmu) gSmmu = mapWindow(kSmmuBase, 0x1000);
     if (!gGpi || !gSmmu) return false;
+    gDead = false, gFailures = 0;
     next("SMMU");
     if (!smmuStreams()) return false;
-    IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+    static IOBufferMemoryDescriptor *memory;
+    if (!memory) memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
         kernel_task, IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), kDmaSize, 0x0000000ffffff000ull);
     if (!memory) return false;
     gDma = static_cast<volatile uint8_t *>(memory->getBytesNoCopy());   // cacheable: an uncached page hung wuji
