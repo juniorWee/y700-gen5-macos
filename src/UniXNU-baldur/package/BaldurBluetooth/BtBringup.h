@@ -74,6 +74,7 @@ struct Hw {
   void (*write)(void *ctx, unsigned win, uint32_t off, uint32_t value, const char *what) = nullptr;
   // Sets bits in a word that other drivers write too, and makes sure that they stay set. Returns the word as it stands then.
   uint32_t (*setBits)(void *ctx, unsigned win, uint32_t off, uint32_t bits, const char *what) = nullptr;
+  uint32_t (*clearBits)(void *ctx, unsigned win, uint32_t off, uint32_t bits, const char *what) = nullptr;   // the same, taken back
   void (*udelay)(void *ctx, unsigned us) = nullptr;
   void (*msleep)(void *ctx, unsigned ms) = nullptr;
   uint64_t (*nowUs)(void *ctx) = nullptr;
@@ -101,7 +102,7 @@ struct UartState {
   uint32_t voteBefore = 0, voteAfter = 0;
   uint32_t cbcr[kBranchCount] = {};
   unsigned branchPolls = 0;
-  bool clocked = false, engineUp = false, pinsMuxed = false;
+  bool voted = false, clocked = false, engineUp = false, pinsMuxed = false;
   uint32_t qupVersion = 0, fwRevision = 0, ifDisable = 0, hwParam0 = 0, hwParam1 = 0;
   uint32_t statusBefore = 0, dmaBefore = 0, txFifoBefore = 0;   // what an earlier owner left in the engine
   Fifo tx{}, rx{};
@@ -115,6 +116,11 @@ struct UartState {
   unsigned ctsMs = 0;
   uint32_t pinCfg[4] = {}, pinIo[4] = {};
   unsigned drained = 0;
+  // A sleep in which the engine may lose its clocks and its supply (uartRest, uartBack).
+  bool resting = false;
+  unsigned sleptMs = 0;                                         // how long the chip took to say that it sleeps, before the line was held
+  uint32_t kept[6] = {};
+  unsigned forgotten = 0;                                       // of them: not as they were when the clocks were back
 };
 
 // ------------------------------------------------------------------------------------------------------------ small helpers
@@ -126,7 +132,7 @@ inline uint32_t pinConfig(int pull, unsigned function, unsigned driveMa, bool ou
   const uint32_t drive = driveMa >= 2 && driveMa <= 16 ? driveMa / 2 - 1 : 0u;
   return pullBits | (function & 0xfu) << 2 | (drive & 7u) << 6 | (output ? 1u << 9 : 0u);
 }
-inline bool hwUsable(const Hw &hw) { return hw.read && hw.write && hw.setBits && hw.udelay && hw.msleep && hw.nowUs && hw.power; }
+inline bool hwUsable(const Hw &hw) { return hw.read && hw.write && hw.setBits && hw.clearBits && hw.udelay && hw.msleep && hw.nowUs && hw.power; }
 inline bool cancelled(const Hw &hw) { return hw.cancelled && hw.cancelled(hw.ctx); }
 inline void announce(const Hw &hw, int step, const char *what)
 {
@@ -168,6 +174,11 @@ struct Port {
   // In-band sleep. pendingWakeAck: the chip said 0xfd and waits for 0xfc; chipSleeping: it said 0xfe since; wakeAcked: it answered ours.
   bool pendingWakeAck = false, chipSleeping = false, wakeAcked = false;
   unsigned ibs = 0, ibsAcks = 0, wakeTimeouts = 0;
+  // The host's half of it, from the moment the controller is up with its sleep on (SetupOptions::sleep). hostAsleep: we said 0xfe, so the chip may sleep as
+  // soon as it has nothing to say either, and is woken before the next packet.
+  bool sleeps = false, hostAsleep = false;
+  uint64_t lastTxUs = 0;
+  unsigned chipSleeps = 0, hostSleeps = 0, hostWakes = 0, wakesAgain = 0;
   H4Decoder dec;
   static constexpr unsigned kQueue = 8;
   uint8_t ev[kQueue][3 + 255] = {};
@@ -221,6 +232,7 @@ inline void portSleepByte(Port &p, uint8_t b)
     p.pendingWakeAck = true;
   } else if (b == kIbsSleepInd) {
     p.chipSleeping = true;
+    ++p.chipSleeps;
   } else {
     p.chipSleeping = false;
     p.wakeAcked = true;
@@ -451,16 +463,52 @@ inline int portWake(Port &p, unsigned timeoutMs)
   return 1;
 }
 
-// A packet, whole: first an answer the chip waits for, then a wake-up when it said that it sleeps (not again once it has ignored three).
+// Before the next packet of a host that had said 0xfe: the chip is asked until it answers, every 100 ms as Linux does, because the byte that wakes its receiver may
+// be lost there. A chip that is silent for so long is gone: what would be sent to it now is lost as well.
+constexpr unsigned kWakeEachMs = 100, kWakeTries = 10;
+inline int portHostAwake(Port &p)
+{
+  if (!p.hostAsleep) return kBtOk;
+  for (unsigned i = 0; i < kWakeTries; ++i) {
+    if (i) ++p.wakesAgain;
+    const int rc = portWake(p, kWakeEachMs);
+    if (!rc) {
+      p.hostAsleep = false;
+      ++p.hostWakes;
+      return kBtOk;
+    }
+    if (rc != 1 && rc != kBtTx) return rc;
+  }
+  return kBtTx;
+}
+
+// The host has nothing to say for now.
+inline int portHostAsleep(Port &p)
+{
+  if (!p.sleeps || p.hostAsleep) return kBtOk;
+  const uint8_t sleep = kIbsSleepInd;
+  int rc = portServiceIbs(p);
+  if (!rc) rc = portTransmit(p, &sleep, 1, 100);
+  if (rc) return rc;
+  p.hostAsleep = true;
+  ++p.hostSleeps;
+  return kBtOk;
+}
+
+// A packet, whole: first an answer the chip waits for, then a wake-up. Without the host's half that is when the chip said that it sleeps (not again once it has
+// ignored three).
 inline int portSend(Port &p, const uint8_t *b, size_t n, unsigned timeoutMs)
 {
   int rc = portServiceIbs(p);
-  if (!rc && p.chipSleeping && p.flow && p.wakeTimeouts < 3) {
+  if (!rc && p.sleeps) {
+    rc = portHostAwake(p);
+  } else if (!rc && p.chipSleeping && p.flow && p.wakeTimeouts < 3) {
     rc = portWake(p, 50);
     if (rc > 0) rc = kBtOk;
   }
   if (!rc) rc = portTransmit(p, b, n, timeoutMs);
   if (rc) return rc;
+  p.lastTxUs = p.hw->nowUs(p.hw->ctx);
   (void)portPoll(p);
   return portServiceIbs(p);
 }
@@ -672,6 +720,56 @@ inline int powerOn(Bringup &b, const Hw &hw)
   return kBtOk;
 }
 
+// The votes, and every branch running. 0, kBtVote or kBtBranch.
+inline int uartClocks(UartState &u, const Hw &hw)
+{
+  u.voteBefore = hw.read(hw.ctx, kWinGcc, kGccVote);
+  u.voteAfter = (u.voteBefore & kVoteBits) == kVoteBits
+                    ? u.voteBefore
+                    : hw.setBits(hw.ctx, kWinGcc, kGccVote, kVoteBits, "GCC votes: wrapper 3 m-ahb, s-ahb, core, core2x and SE5");
+  u.voted = true;
+  if ((u.voteAfter & kVoteBits) != kVoteBits) return kBtVote;
+  bool on = false;
+  for (u.branchPolls = 0; u.branchPolls < 200; ++u.branchPolls) {
+    on = true;
+    for (unsigned i = 0; i < kBranchCount; ++i) {
+      u.cbcr[i] = hw.read(hw.ctx, kWinGcc, kBranches[i].cbcr);
+      on = on && branchRuns(kBranches[i], u.cbcr[i], u.voteAfter, true);
+    }
+    if (on) break;
+    hw.udelay(hw.ctx, 10);
+  }
+  u.clocked = on;
+  return on ? kBtOk : kBtBranch;
+}
+
+// An engine at rest gets every setting: Linux's port set-up and line settings (planUart) at `baud`, polled, and what this driver has
+// otherwise. `rfr`: the word for RFR. The receiver is not started.
+inline int uartSettings(Port &p, UartState &u, const Hw &hw, uint32_t baud, uint32_t rfr, const char *rfrText)
+{
+  UartOptions uo;
+  uo.baud = baud;
+  uo.hwFlow = !p.ignoreCts;
+  uo.interrupts = false;
+  const UartPlan plan = planUart(uo, u.qupVersion, u.rx.depth, p.levels, p.levelCount);
+  if (!plan.ok) return kBtClock;
+  hw.write(hw.ctx, kWinSe, kUartManualRfr, rfr, rfrText);
+  for (unsigned i = 0; i < plan.count; ++i) {
+    const Write &w = plan.writes[i];
+    const uint32_t v = planOrs(w.offset) ? hw.read(hw.ctx, kWinSe, w.offset) | w.value : w.value;
+    hw.write(hw.ctx, kWinSe, w.offset, v, w.what);
+  }
+  u.planWrites = plan.count;
+  hw.write(hw.ctx, kWinSe, kRxPack0, kRxPackOneByte, "RX packing: one byte a FIFO word");
+  hw.write(hw.ctx, kWinSe, kRxPack1, 0, "RX packing 1: unused");
+  hw.write(hw.ctx, kWinSe, kRxWatermark, 1, "RX watermark: the first byte");
+  hw.write(hw.ctx, kWinSe, kUartRxStale, 32, "RX stale count: 32 bits (iceland), then the engine reports the last word");
+  hw.write(hw.ctx, kWinSe, kRxRfrWatermark, u.rx.depth / 2, "RFR deasserted when the RX FIFO is half full");
+  if (!u.dfs) hw.write(hw.ctx, kWinSe, kClkSel, 0, "the source level");
+  p.baud = plan.clock.baud;
+  return portFlushTx(p) ? kBtOk : kBtEngine;
+}
+
 inline int uartUp(Bringup &b, const Hw &hw, const Options &o)
 {
   UartState &u = b.uart;
@@ -685,6 +783,8 @@ inline int uartUp(Bringup &b, const Hw &hw, const Options &o)
   p.txBytes = p.rxBytes = 0;
   p.txTimeouts = p.cancels = p.aborts = p.flushedWords = p.droppedPackets = p.rxErrors = p.rxBreaks = 0;
   p.ibs = p.ibsAcks = p.wakeTimeouts = 0;
+  p.sleeps = p.hostAsleep = false;
+  p.chipSleeps = p.hostSleeps = p.hostWakes = p.wakesAgain = 0;
   portForget(p);
   auto failed = [&](int step, int error) {
     safeOff(b, hw);
@@ -693,23 +793,7 @@ inline int uartUp(Bringup &b, const Hw &hw, const Options &o)
   };
 
   announce(hw, kStepClocks, "GCC: the QUPv3 wrapper 3 and SE5 votes (0x52018), the five branches running");
-  u.voteBefore = hw.read(hw.ctx, kWinGcc, kGccVote);
-  u.voteAfter = (u.voteBefore & kVoteBits) == kVoteBits
-                    ? u.voteBefore
-                    : hw.setBits(hw.ctx, kWinGcc, kGccVote, kVoteBits, "GCC votes: wrapper 3 m-ahb, s-ahb, core, core2x and SE5");
-  if ((u.voteAfter & kVoteBits) != kVoteBits) return failed(kStepClocks, kBtVote);
-  bool on = false;
-  for (u.branchPolls = 0; u.branchPolls < 200; ++u.branchPolls) {
-    on = true;
-    for (unsigned i = 0; i < kBranchCount; ++i) {
-      u.cbcr[i] = hw.read(hw.ctx, kWinGcc, kBranches[i].cbcr);
-      on = on && branchRuns(kBranches[i], u.cbcr[i], u.voteAfter, true);
-    }
-    if (on) break;
-    hw.udelay(hw.ctx, 10);
-  }
-  if (!on) return failed(kStepClocks, kBtBranch);
-  u.clocked = true;
+  if (const int rc = uartClocks(u, hw)) return failed(kStepClocks, rc);
   b.step = kStepClocks;
 
   announce(hw, kStepSeCheck, "first reads of the wrapper (0x19c0000) and the engine (0x1994000): protocol, FIFO interface, depths");
@@ -767,28 +851,8 @@ inline int uartUp(Bringup &b, const Hw &hw, const Options &o)
     hw.write(hw.ctx, kWinSe, kDmaRxFsmReset, 1, "RX DMA state machine: reset");
     if (!detail::sePoll(p, kDmaDebug, 3u, false, 1000)) return failed(kStepSeInit, kBtEngine);
   }
-  UartOptions uo;
-  uo.baud = kInitBaud;
-  uo.hwFlow = !p.ignoreCts;
-  uo.interrupts = false;
-  const UartPlan plan = planUart(uo, u.qupVersion, u.rx.depth, p.levels, p.levelCount);
-  if (!plan.ok) return failed(kStepSeInit, kBtClock);
-  for (unsigned i = 0; i < plan.count; ++i) {
-    const Write &w = plan.writes[i];
-    const uint32_t v = planOrs(w.offset) ? hw.read(hw.ctx, kWinSe, w.offset) | w.value : w.value;
-    hw.write(hw.ctx, kWinSe, w.offset, v, w.what);
-  }
-  u.planWrites = plan.count;
-  hw.write(hw.ctx, kWinSe, kRxPack0, kRxPackOneByte, "RX packing: one byte a FIFO word");
-  hw.write(hw.ctx, kWinSe, kRxPack1, 0, "RX packing 1: unused");
-  hw.write(hw.ctx, kWinSe, kRxWatermark, 1, "RX watermark: the first byte");
-  hw.write(hw.ctx, kWinSe, kUartRxStale, 32, "RX stale count: 32 bits (iceland), then the engine reports the last word");
-  hw.write(hw.ctx, kWinSe, kRxRfrWatermark, u.rx.depth / 2, "RFR deasserted when the RX FIFO is half full");
-  hw.write(hw.ctx, kWinSe, kUartManualRfr, 0, "RFR by the engine");
-  if (!u.dfs) hw.write(hw.ctx, kWinSe, kClkSel, 0, "the source level");
-  p.baud = plan.clock.baud;
+  if (const int rc = uartSettings(p, u, hw, kInitBaud, 0, "RFR by the engine")) return failed(kStepSeInit, rc);
   p.flow = true;
-  if (!portFlushTx(p)) return failed(kStepSeInit, kBtEngine);
   portStartRx(p);
   b.step = kStepSeInit;
 
@@ -820,6 +884,102 @@ inline int uartUp(Bringup &b, const Hw &hw, const Options &o)
   return kBtOk;
 }
 
+// ================================================================================================== a sleep without the engine
+// The controller stays up while the engine loses its clocks, and perhaps the chip's main supply with everything the engine knew. A byte
+// that the controller sends then is gone, and with it the place in the stream: Bluetooth would be dead until the next bring-up. So the
+// controller is told to wait by a pin that needs no engine (RTS as a plain output, high), what it had already begun is taken in, and what
+// it was to get has left. It keeps its connections and what it has to say by itself.
+constexpr uint32_t kKeptOffsets[] = {kSerSClkCfg, kRxPack0, kRxRfrWatermark, kUartRxStale, kUartRxWordLen, kByteGran};
+static_assert(sizeof kKeptOffsets / sizeof kKeptOffsets[0] == sizeof(UartState::kept) / sizeof(uint32_t), "a place for every kept word");
+constexpr uint32_t kPinOutHigh = 1u << 1;   // the TLMM word at +4
+constexpr unsigned kTailQuietUs = 1000, kTailMostUs = 50000;   // 1 ms is over 300 bytes at 3.2 Mbit/s, 11 at 115200
+constexpr unsigned kFallAsleepMs = 250;
+
+// nullptr: at rest, the votes withdrawn; else why not, and the line works on.
+inline const char *uartRest(Bringup &b, const Hw &hw)
+{
+  using namespace detail;
+  UartState &u = b.uart;
+  Port &p = b.port;
+  u.forgotten = 0;
+  const auto withdraw = [&] {
+    if (u.voted) (void)hw.clearBits(hw.ctx, kWinGcc, kGccVote, kVoteBits, "GCC votes of the UART withdrawn");
+    u.voted = u.clocked = false;
+  };
+  if (!b.up) {   // the controller is off and the engine stopped (safeOff): the next bring-up gives the votes again
+    if (u.engineUp) return "the controller is on its way up";
+    withdraw();
+    return nullptr;
+  }
+  p.hw = &hw;
+  const Pin &rts = kPins[kPinRts], &tx = kPins[kPinTx];
+  const auto workOn = [&](const char *why) {
+    if (!p.rxOn) portStartRx(p);
+    pinWrite(hw, rts, rts.pull, rts.function, "RTS pin to the engine again");
+    seWr(p, kUartManualRfr, 0, "RFR by the engine");
+    return why;
+  };
+  if (portServiceIbs(p)) return "the controller does not take the answer it waits for";
+  // A chip that wants to say 0xfe and is told to wait stays awake for as long as the line is held. So it is heard first. One that has too much to say for that is
+  // held all the same.
+  if (p.sleeps && !portHostAsleep(p)) {
+    const uint64_t since = hw.nowUs(hw.ctx);
+    while (!p.chipSleeping && hw.nowUs(hw.ctx) - since < kFallAsleepMs * 1000ull) {
+      if (!portPoll(p)) pause(hw, since);
+      if (portServiceIbs(p)) return "the controller does not take the answer it waits for";
+    }
+    u.sleptMs = unsigned((hw.nowUs(hw.ctx) - since) / 1000);
+  }
+  seWr(p, kUartManualRfr, kRfrManual | kRfrNotReady, "RFR held not ready");
+  hw.write(hw.ctx, kWinTlmm, rts.gpio * kTlmmStride + 4, kPinOutHigh, "RTS pin: high as a plain output");
+  hw.write(hw.ctx, kWinTlmm, rts.gpio * kTlmmStride,
+           (hw.read(hw.ctx, kWinTlmm, rts.gpio * kTlmmStride) & ~kPinCfgMask) | pinConfig(1, 0, kUartDriveMa, true), "RTS pin: held not ready without the engine");
+  if (portDrain(p, 100)) return workOn("the controller does not take what is being sent");
+  uint64_t last = hw.nowUs(hw.ctx);
+  const uint64_t from = last, full = p.backpressurePolls;
+  for (uint64_t now = last; now - last < kTailQuietUs; now = hw.nowUs(hw.ctx)) {
+    if (portPoll(p)) last = now;
+    else if (p.backpressurePolls != full) return workOn("nobody takes what the controller sends");
+    if (now - from > kTailMostUs) return workOn("the controller sends on although it is told to wait");
+    hw.udelay(hw.ctx, 20);
+  }
+  if (!portStopRx(p)) return workOn("the receiver does not stop");
+  if (seRd(p, kRxFifoStatus) & kRxWordsMask) return workOn("something was received at the last moment");
+  pinWrite(hw, tx, tx.parked, 0, "TX pin parked: its pull-up keeps the line idle");
+  seWr(p, kSeIrqEn, 0, "interrupt outputs off (polled)");
+  for (unsigned i = 0; i < sizeof kKeptOffsets / sizeof kKeptOffsets[0]; ++i) u.kept[i] = seRd(p, kKeptOffsets[i]);
+  withdraw();
+  u.resting = true;
+  return nullptr;
+}
+
+// After uartRest: nullptr: the line works as before, whether or not the engine has kept its settings; else why it does not (safeOff is due).
+inline const char *uartBack(Bringup &b, const Hw &hw)
+{
+  using namespace detail;
+  UartState &u = b.uart;
+  Port &p = b.port;
+  if (!u.resting) return nullptr;
+  u.resting = false;
+  p.hw = &hw;
+  if (uartClocks(u, hw)) return "the UART's clocks do not come back";
+  if (decodeFwRevision(seRd(p, kFwRevision)).protocol != kProtoUart) return "the serial engine has forgotten that it is a UART";
+  for (unsigned i = 0; i < sizeof kKeptOffsets / sizeof kKeptOffsets[0]; ++i) u.forgotten += seRd(p, kKeptOffsets[i]) != u.kept[i];
+  constexpr uint32_t r = kGccRcg;
+  if (!p.dfs && rcgRate(gccRd(hw, r + kRcgCfg), gccRd(hw, r + kRcgM), gccRd(hw, r + kRcgN)) != p.rcgHz) {
+    ++u.forgotten;
+    if (rcgProgram(hw, p.rcgHz, nullptr, nullptr)) return "the UART's clock source does not come back";
+  }
+  if (!portStopTx(p) || !portStopRx(p)) return "the serial engine does not stop";
+  if (uartSettings(p, u, hw, p.baud, kRfrManual | kRfrNotReady, "RFR held not ready")) return "the serial engine does not take its settings";
+  const Pin &rts = kPins[kPinRts], &tx = kPins[kPinTx];
+  pinWrite(hw, tx, tx.pull, tx.function, "TX pin to the engine again");
+  pinWrite(hw, rts, rts.pull, rts.function, "RTS pin to the engine again");
+  portStartRx(p);
+  seWr(p, kUartManualRfr, 0, "RFR by the engine");   // the last thing: the controller's next byte follows at once
+  return nullptr;
+}
+
 inline int controllerUp(Bringup &b, const Hw &hw, const Options &o, const FwIo &fw, uint8_t *nvm, size_t nvmCap)
 {
   b.setup = SetupResult();
@@ -845,6 +1005,8 @@ inline int bringUp(Bringup &b, const Hw &hw, const Options &o, const FwIo &fw, u
   if (!rc) rc = uartUp(b, hw, o);
   if (!rc) rc = controllerUp(b, hw, o, fw, nvm, nvmCap);
   b.up = !rc;
+  // At the first speed this ROM stops answering after such a sleep (joonhoekim's kernel for this tablet). As in Linux the host begins asleep.
+  if (b.up) b.port.sleeps = b.port.hostAsleep = o.setup.sleep && b.port.baud > kInitBaud;
   return rc;
 }
 

@@ -43,7 +43,7 @@ inline Bytes makeElf(uint32_t bytes)
   while (f.size() < bytes) f.push_back(uint8_t(f.size() * 5 + 1));
   return f;
 }
-inline Bytes makeNvm(uint32_t filler)
+inline Bytes makeNvm(uint32_t filler, uint8_t hci = 0x83)
 {
   Bytes tags;
   const auto tag = [&](uint16_t id, const Bytes &data) {
@@ -52,7 +52,7 @@ inline Bytes makeNvm(uint32_t filler)
   };
   tag(1, {9, 9});
   tag(kTagBdAddr, {0x11, 0x22, 0x33, 0x44, 0x55, 0x66});
-  tag(kTagHci, {0x83, 0x11, 0x00, 0x00});
+  tag(kTagHci, {hci, 0x11, 0x00, 0x00});
   tag(kTagDeepSleep, {0x01, 0x81, 0x00});
   tag(99, Bytes(filler, 0x5a));
   Bytes f;
@@ -100,6 +100,16 @@ struct Chip {
   std::deque<std::pair<uint32_t, uint8_t>> line;   // bytes to go out, each with its speed
   bool hostAwake = false;
   uint64_t wakeSentAt = 0, quietSince = 0;
+  // Its own sleep: both have said that they have nothing to say. Only 0xfd wakes its receiver then, and the first one after a sleep may be lost (losesWake).
+  bool hostRests = false, losesWake = false;
+  unsigned lostAsleep = 0, lostWakes = 0;
+  bool asleep() const { return ibsOn() && hostRests && !hostAwake && !wakeSentAt && packets.empty() && line.empty(); }
+  // What it does by itself: a report every so often while it listens, numbered.
+  bool listens = false;
+  uint8_t listening[6] = {}, classic = 0, set[16][3] = {};
+  uint16_t setsOn = 0;
+  uint64_t nextReport = 0, reportEveryUs = 20000;
+  uint32_t reports = 0;
   // What happened.
   std::vector<std::string> log;
   unsigned junk = 0, garbage = 0, wakesSent = 0, wakesAnswered = 0, unaskedAcks = 0, hostWakes = 0, resets = 0, beforeBoot = 0, periCommands = 0;
@@ -125,8 +135,9 @@ struct Chip {
     nvmLoaded = addressWritten = false;
     packets.clear();
     line.clear();
-    hostAwake = false;
+    hostAwake = hostRests = listens = false;
     wakeSentAt = 0;
+    setsOn = classic = 0;
   }
   bool ready(uint64_t now) const { return on && now >= onAt + bootUs; }
   bool rts(uint64_t now) const { return ready(now) && !ctsDead && now >= holdUntil; }   // to the host's CTS
@@ -178,10 +189,12 @@ struct Chip {
     } else if (op == 0xfff0 && sub == 6) {
       const uint8_t ssid = p[5], count = p[6];
       if (count + 3 != len) return;
-      const bool nvmNext = ssid == 0 && periPatch.size() >= files["brhperifw20.tlv"].size();
+      const auto patchFile = [&] { return files[periPatch.empty() || periPatch[0] == 0x7f ? "brhperifw20.mbn" : "brhperifw20.tlv"].size(); };
+      const bool nvmNext = ssid == 0 && !periPatch.empty() && periPatch.size() >= patchFile();
       Bytes &to = ssid == 3 ? tme : nvmNext ? periNvm : periPatch;
-      const size_t whole = files[ssid == 3 ? "tmel_peach_20.elf" : nvmNext ? "brhperinv20.bin" : "brhperifw20.tlv"].size();
       to.insert(to.end(), p + 7, p + 7 + count);
+      const size_t whole = ssid == 3 ? files["tmel_peach_20.elf"].size() : nvmNext ? files["brhperinv20.bin"].size() : patchFile();
+      if (refusesTlv && &to == &periPatch && to[0] != 0x7f) return;   // not signed: never acknowledged
       if (nvmNext || to.size() >= whole) periReply(op, 0, sub, {ssid});
       if (ssid == 3 && to.size() >= whole) periNote(3, 0, 3);
     } else if (op == 0xfff1 && sub == 3) {
@@ -260,7 +273,11 @@ struct Chip {
           if (id == kTagDeepSleep) tags.sleepAfter[1] = nvm[at + 13];
           at += 12 + len;
         }
-        nvmDecidesIbs = !(tags.hciAfter & 0x80) && !(tags.sleepAfter[1] & 1);
+        // The peripheral side speaks on the line: without the sleep in its settings as well the chip never says that it sleeps.
+        bool side = false;
+        for (size_t at = 4; at + 12 <= periNvm.size(); at += size_t(12) + le16(&periNvm[at + 2]))
+          if (le16(&periNvm[at]) == kTagHci) side = periNvm[at + 12] & 0x80;
+        nvmDecidesIbs = !side || (!(tags.hciAfter & 0x80) && !(tags.sleepAfter[1] & 1));
         std::memcpy(address, nvmAddress, 6);
       } else if (forgetsAddress && addressWritten) {
         std::memcpy(address, nvmAddress, 6);
@@ -298,10 +315,22 @@ struct Chip {
       return;
     }
     ++received;
+    if (asleep() && frame.empty()) {
+      if (b != kIbsWakeInd) {
+        ++lostAsleep;
+        return;
+      }
+      if (losesWake && !(lostWakes & 1)) {
+        ++lostWakes;
+        return;
+      }
+      if (losesWake) ++lostWakes;
+    }
     if (ctsHoldEvery && received % ctsHoldEvery == 0) holdUntil = now + ctsHoldUs;
     if (frame.empty()) {
       if (b == kIbsWakeInd) {
         ++hostWakes;
+        hostRests = false;
         line.push_back({baud, kIbsWakeAck});
         return;
       }
@@ -310,7 +339,10 @@ struct Chip {
         else ++unaskedAcks;
         return;
       }
-      if (b == kIbsSleepInd) return;
+      if (b == kIbsSleepInd) {
+        hostRests = true;
+        return;
+      }
       need = b == kH4Command ? 4 : b == kH4PeriCommand ? 5 : b == kH4Acl ? 5 : 0;
       if (!need) {
         ++junk;
@@ -331,6 +363,13 @@ struct Chip {
   // Moves waiting packets to the line; with in-band sleep only when the host has answered a 0xfd (sent again every 100 ms).
   void send(uint64_t now)
   {
+    if (listens && now >= nextReport) {
+      nextReport = now + reportEveryUs;
+      Bytes e = {kH4Event, 0x3e, 40, 0x0d, 1};
+      word32(e, ++reports);
+      e.resize(43);
+      packet(e);
+    }
     if (packets.empty()) {
       if (ibsOn() && hostAwake && line.empty() && now - quietSince > 20000) {
         line.push_back({baud, kIbsSleepInd});
@@ -381,7 +420,7 @@ struct Board {
   unsigned powerOns = 0, powerOffs = 0;
   bool btEn = false;
   // Faults and counts
-  unsigned unclocked = 0, overruns = 0, lineErrors = 0, seWrites = 0, writes = 0, badPinWrites = 0, votesCleared = 0;
+  unsigned unclocked = 0, overruns = 0, lineErrors = 0, seWrites = 0, writes = 0, badPinWrites = 0, votesCleared = 0, votesWithdrawn = 0;
   uint64_t cancelAtReceived = 0;
   std::vector<int> steps;
   bool ticking = false;
@@ -392,8 +431,9 @@ struct Board {
     chip.files["brhbtfw20.tlv"] = makePatch(293904);
     chip.files["brhbtnv20.bin"] = makeNvm(13800);
     chip.files["brhbtnv20.b34"] = makeNvm(13900);
+    chip.files["brhperifw20.mbn"] = makeElf(32180);
     chip.files["brhperifw20.tlv"] = makePatch(26000);
-    chip.files["brhperinv20.bin"] = makeNvm(600);
+    chip.files["brhperinv20.bin"] = makeNvm(600, 0x15);   // as Lenovo's: its sleep is off
     chip.files["tmel_peach_20.elf"] = makeElf(68952);
     gcc[kGccRcg + kRcgCfg] = 0;
     gcc[kGccRcg + kRcgCmdUpdate] = 0;
@@ -432,10 +472,29 @@ struct Board {
   uint32_t rxDepth() const { return (hwParam1 >> 16) & 0xff; }
   bool rfr() const
   {
-    if (pinFunction(25) != 1) return true;   // parked: its pull-down says ready
+    if (pinFunction(25) != 1) {              // a plain pin: what it is driven to, else what its pull says (parked: down, ready)
+      const auto at = [this](uint32_t off) { const auto it = tlmm.find(off); return it == tlmm.end() ? 0u : it->second; };
+      const uint32_t cfg = at(25 * kTlmmStride);
+      return cfg >> 9 & 1u ? !(at(25 * kTlmmStride + 4) >> 1 & 1u) : (cfg & 3u) != 3u;
+    }
     const uint32_t m = r(kUartManualRfr);
     if (m & kRfrManual) return !(m & kRfrNotReady);
     return rxFifo.size() < r(kRxRfrWatermark);
+  }
+  unsigned tail = 0, tailLeft = 0;         // so many bytes the chip still sends after it was told to wait
+  uint64_t lostBytes = 0;                  // sent by a running controller while nobody received
+  // The main supply went and came back: the engine knows nothing but what it is (or not even that).
+  void forget(bool alsoFirmware)
+  {
+    se.clear();
+    mActive = sActive = false;
+    txRemaining = txWordLeft = mIrq = sIrq = 0;
+    txFifo.clear();
+    rxFifo.clear();
+    lastDue = false;
+    for (uint32_t &w : rcgLive) w = 0;
+    for (unsigned i = 0; i < 4; ++i) gcc[kGccRcg + 4 + 4 * i] = 0;
+    if (alsoFirmware) fwRevision = 0;
   }
   bool ctsAsserted() const { return pinFunction(24) == 1 && chip.rts(us()); }
   static uint64_t byteNs(uint32_t speed) { return speed ? 10000000000ull / speed : 1000000; }
@@ -505,9 +564,13 @@ struct Board {
         }
       }
       // RX
+      if (chip.line.empty()) tailLeft = 0;     // only what was on its way at that moment
       if (!chip.line.empty() && chip.on) {
         const uint64_t at = rxFreeAt > ns ? rxFreeAt : ns;
-        if (at <= until && rfr()) {
+        const bool go = rfr();
+        if (go) tailLeft = tail;
+        if (at <= until && (go || tailLeft)) {
+          if (!go) --tailLeft;
           ns = at;
           const auto [speed, b] = chip.line.front();
           chip.line.pop_front();
@@ -521,6 +584,8 @@ struct Board {
             } else {
               push(b);
             }
+          } else if (chip.phase == Chip::kReady) {
+            ++lostBytes;
           }
           moved = true;
         }
@@ -528,6 +593,7 @@ struct Board {
       if (!moved) break;
     }
     if (ns < until) ns = until;
+    chip.send(us());                       // what came due meanwhile
     stale();
     ticking = false;
   }
@@ -591,7 +657,8 @@ struct Board {
     pass(accessNs);
     ++writes;
     if (win == kWinGcc) {
-      if (off == kGccVote && (g(kGccVote) & ~v)) ++votesCleared;
+      if (off == kGccVote && (g(kGccVote) & ~v & ~kVoteBits)) ++votesCleared;   // somebody else's
+      if (off == kGccVote && (g(kGccVote) & ~v & kVoteBits)) ++votesWithdrawn;
       if (off == kGccRcg) {
         if (v & kRcgCmdUpdate) rcgPending = 3;
         gcc[off] = v & ~kRcgCmdUpdate;
@@ -602,7 +669,8 @@ struct Board {
     }
     if (win == kWinTlmm) {
       const unsigned gpio = off / kTlmmStride;
-      if (gpio < 24 || gpio > 27 || (off % kTlmmStride) || (tlmm.count(off) && ((tlmm[off] ^ v) & ~0x3ffu))) ++badPinWrites;
+      const bool level = off == 25 * kTlmmStride + 4 && !(v & ~2u);   // RTS as a plain output
+      if (gpio < 24 || gpio > 27 || (off % kTlmmStride && !level) || (tlmm.count(off) && ((tlmm[off] ^ v) & ~0x3ffu))) ++badPinWrites;
       tlmm[off] = v;
       return;
     }
@@ -652,6 +720,11 @@ struct Board {
     if (!votesLost) write(win, off, now | bits);
     return read(win, off);
   }
+  uint32_t clearBits(unsigned win, uint32_t off, uint32_t bits)
+  {
+    write(win, off, read(win, off) & ~bits);
+    return read(win, off);
+  }
   // BaldurWcnPower's part: BT_EN low 100 ms, high, 100 ms.
   int power(bool on)
   {
@@ -687,6 +760,7 @@ inline Hw hwFor(Board &b)
   h.read = [](void *c, unsigned w, uint32_t off) { return static_cast<Board *>(c)->read(w, off); };
   h.write = [](void *c, unsigned w, uint32_t off, uint32_t v, const char *) { static_cast<Board *>(c)->write(w, off, v); };
   h.setBits = [](void *c, unsigned w, uint32_t off, uint32_t bits, const char *) { return static_cast<Board *>(c)->setBits(w, off, bits); };
+  h.clearBits = [](void *c, unsigned w, uint32_t off, uint32_t bits, const char *) { return static_cast<Board *>(c)->clearBits(w, off, bits); };
   h.udelay = [](void *c, unsigned us) { static_cast<Board *>(c)->pass(uint64_t(us) * 1000); };
   h.msleep = [](void *c, unsigned ms) { static_cast<Board *>(c)->pass(uint64_t(ms) * 1100000); };   // sleeps are never shorter
   h.nowUs = [](void *c) { return static_cast<Board *>(c)->us(); };
@@ -724,7 +798,7 @@ inline bool loadFiles(Chip &chip, const char *folder)
 {
   bool all = true;
   static const char *const names[] = {"brhbtfw20.mbn",   "brhbtfw20.tlv",   "brhbtnv20.bin",     "brhbtnv20.b2e", "brhbtnv20.b34",
-                                      "brhperifw20.tlv", "brhperinv20.bin", "tmel_peach_20.elf"};
+                                      "brhperifw20.mbn", "brhperifw20.tlv", "brhperinv20.bin", "tmel_peach_20.elf"};
   for (const char *name : names) {
     FILE *f = std::fopen((std::string(folder) + "/" + name).c_str(), "rb");
     if (!f) {

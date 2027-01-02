@@ -24,6 +24,10 @@
 //   baldur-bt-delay=<s>      seconds to wait before the hardware is touched
 //   baldur-bt-fix=1          the HCI shim's corrections of 27 December 2026: a scan's duplicate filter from its own byte, LE Connection
 //                            Update Complete always in the event mask, a refused scan stop leaves the scan on (UPSTREAM)
+//   baldur-bt-sleep=<bits>   1 the chip sleeps whenever nobody has anything to say, as in Android and Linux; without it its firmware is told never to sleep,
+//                            and it stays awake day and night. 2 before the tablet sleeps it stops listening for devices and calling, and goes on afterwards
+//                            (BtRadio.h). Live: debug.baldur_bt_sleep (1 can only be taken back and given again in a chip that was started with it);
+//                            debug.baldur_bt_sleeps says how it goes
 //   icebt_le_fast=0          leaves the connection intervals that macOS asks LE devices for (BtLeAssist.h)
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -44,6 +48,8 @@
 void *operator new(size_t, void *) noexcept;
 #endif
 #include "BaldurWcnPower.h"
+#include "../BaldurQcom/ClockVotes.h"
+#include "../BaldurPlatform/BaldurSwitch.h"
 #include "BtAddress.h"
 #include "BtBringup.h"
 #include "BtDaemons.h"
@@ -51,6 +57,7 @@ void *operator new(size_t, void *) noexcept;
 #include "BtHciShim.h"
 #include "BtHw.h"
 #include "BtLeAssist.h"
+#include "BtRadio.h"
 #include "BtTransport.h"
 #include "BtUartIrq.h"
 #include "GeniUart.h"
@@ -103,6 +110,9 @@ constexpr unsigned kKinds = 96;
 constexpr unsigned kMaxDaemons = 6;
 constexpr unsigned kGoSeconds = 300;      // so long the early half waits for baldur_bluetooth_start
 constexpr unsigned kOpenSeconds = 60;     // so long after the controller is up somebody should have opened the device
+constexpr uint32_t kSleepChip = 1, kSleepJobs = 2;      // baldur-bt-sleep
+constexpr uint64_t kHostIdleUs = 2000000;               // nothing sent for so long: the chip may sleep (Linux's IBS_HOST_TX_IDLE_TIMEOUT_MS)
+constexpr uint64_t kOwnMostUs = 400000;                 // the driver's own commands before a sleep: a millisecond each, but a lost wake-up of the chip costs 100
 
 struct Daemon {
   const char *name;
@@ -143,6 +153,15 @@ struct Driver {
   size_t observed = 0;                    // of it: already counted
 
   BtHciShim shim;
+  BtRadio radioJobs;                      // what the controller does by itself
+  uint32_t sleeps = 0;                    // baldur-bt-sleep, debug.baldur_bt_sleep
+  struct Night {
+    unsigned count = 0, chip = 0;         // sleeps of the tablet, and in how many of them the chip had said that it sleeps too
+    unsigned jobs = 0, refused = 0, lost = 0;   // the last one: jobs stopped, commands the controller refused, and jobs that did not start again
+    unsigned chipMs = 0, pauseUs = 0, resumeUs = 0, had = 0;
+    bool slept = false;
+    uint64_t backAt = 0;                  // the line is back, the jobs not all yet
+  } night;
   BtLeAssist le;
   BtUartIrq irq;
   H4Decoder counter;                      // follows the controller's packets for the log only
@@ -156,6 +175,11 @@ struct Driver {
 };
 Driver *gD;
 uint32_t gStarted, gGo;
+// A sleep in which the serial engine may lose its clocks: asked for by package/BaldurIdle, carried out by the worker, who alone uses the line.
+enum : uint32_t { kRestNone, kRestIs, kRestRefused, kRestReturns };
+uint32_t gWorking, gRestAsked, gRest;
+const char *gRestWhy;
+uint64_t gRestLook;                       // while it rests it looks so often whether it still should: a lost wake-up costs 20 ms
 
 bool detailed() { return gD->runs <= kDetailedRuns; }
 
@@ -215,28 +239,24 @@ void hwWrite(void *, unsigned win, uint32_t off, uint32_t value, const char *wha
   else note("write %s+%#x = %08x: %s", kWinName[win], off, value, what);
 }
 
-// The GCC vote word 0x152018 is one register for all QUP wrappers and more: the touch driver and the PCIe code set bits of their own in it.
-// Read and written with interrupts off, looked at again a little later, and once more if another CPU's write took ours away.
-uint32_t hwSetBits(void *, unsigned win, uint32_t off, uint32_t bits, const char *what)
+// Only for the GCC vote word 0x152018: the touch driver and the PCIe code have votes of their own in it (ClockVotes.h).
+uint32_t voteWord(unsigned win, uint32_t off, uint32_t add, uint32_t take, const char *what)
 {
   if (!inside(win, off)) return 0;
   const uintptr_t at = gD->win[win] + off;
-  uint32_t before = 0, now = 0;
-  unsigned tries = 0;
-  for (; tries < 8; ++tries) {
-    const boolean_t interrupts = ml_set_interrupts_enabled(FALSE);
-    const uint32_t word = rd32(at);
-    wr32(at, word | bits);
-    (void)ml_set_interrupts_enabled(interrupts);
-    if (!tries) before = word;
-    ++gD->writes;
-    IODelay(20);
+  uint32_t before, now;
+  {
+    const BaldurClockVotes turn;
+    before = rd32(at);
+    wr32(at, (before | add) & ~take);
     now = rd32(at);
-    if ((now & bits) == bits) break;
   }
-  note("write %s+%#x = %08x | %08x -> %08x (%u tries): %s", kWinName[win], off, before, bits, now, tries + 1, what);
+  ++gD->writes;
+  if (!gRestAsked) note("write %s+%#x = %08x | %08x -> %08x: %s", kWinName[win], off, before, add, now, what);
   return now;
 }
+uint32_t hwSetBits(void *, unsigned win, uint32_t off, uint32_t bits, const char *what) { return voteWord(win, off, bits, 0, what); }
+uint32_t hwClearBits(void *, unsigned win, uint32_t off, uint32_t bits, const char *what) { return voteWord(win, off, 0, bits, what); }
 void hwUdelay(void *, unsigned us) { IODelay(us); }
 void hwMsleep(void *, unsigned ms) { IOSleep(ms); }
 uint64_t hwNow(void *) { return nowUs(); }
@@ -262,7 +282,7 @@ int hwPower(void *, bool on)
   }
   return rc;
 }
-const Hw kHw = {nullptr, hwRead, hwWrite, hwSetBits, hwUdelay, hwMsleep, hwNow, hwPower, nullptr, hwStep};
+const Hw kHw = {nullptr, hwRead, hwWrite, hwSetBits, hwClearBits, hwUdelay, hwMsleep, hwNow, hwPower, nullptr, hwStep};
 
 // ------------------------------------------------------------------------------------------------------------ the firmware
 void fwDrop()
@@ -370,7 +390,9 @@ void reportSetup(const SetupResult &r, const Port &p, Route route)
 {
   if (route == Route::peripheral)
     note("controller: peripheral side: version %02x speed %02x arbitration %02x reset %02x TME-L %02x version %02x activation %02x (ff: not reached), "
-         "notifications %02x, last file %s", r.peri[0], r.peri[1], r.peri[2], r.peri[3], r.peri[4], r.peri[5], r.peri[6], r.periNotes, r.periFile);
+         "notifications %02x, last file %s; its NVM: hci %02x -> %02x, sleep %02x %02x -> %02x %02x", r.peri[0], r.peri[1], r.peri[2], r.peri[3], r.peri[4],
+         r.peri[5], r.peri[6], r.periNotes, r.periFile, r.periNvm.hciBefore, r.periNvm.hciAfter, r.periNvm.sleepBefore[0], r.periNvm.sleepBefore[1],
+         r.periNvm.sleepAfter[0], r.periNvm.sleepAfter[1]);
   if (r.version.soc)
     note("controller: product %08x soc %08x rom %04x patch %04x, %u baud", r.version.product, r.version.soc, r.version.rom, r.version.patch, r.baud);
   if (r.rampatch[0])
@@ -594,6 +616,8 @@ void forgetStream()
   gD->cursor.reset();
   gD->starting = false;
   gD->shim.resetController();
+  gD->radioJobs.reset();
+  gD->night.backAt = 0;
 }
 
 // Tells the waiting clients how it stands; connects a controller that has just come up to the stream.
@@ -651,6 +675,7 @@ void bringUpController()
   Options o;
   o.setup.nvmId = d.nvmId;
   o.setup.address = d.address;
+  o.setup.sleep = d.sleeps & kSleepChip;
   Climb climbing;
   climbing.first = d.route;
   climbing.only = d.only;
@@ -719,6 +744,7 @@ void countPacket(uint8_t type, const uint8_t *packet, size_t bytes)
   Driver &d = *gD;
   ++d.rxPackets;
   if (type != kH4Event || bytes < 3) return;
+  d.radioJobs.heard(packet, bytes);
   if (packet[0] == kEvCommandComplete && bytes >= 5) {
     if (++d.completions <= 80) note("answer to %04x: status %02x", le16(packet + 3), bytes > 5 ? packet[5] : 0xffu);
   } else if (packet[0] == kEvCommandStatus && bytes >= 6 && packet[2]) {
@@ -820,12 +846,39 @@ void statistics()
   d.statsTx = p.txBytes;
   if (d.statsPauseS < 300) d.statsPauseS *= 2;
   const H4Boundary::Stats &s = p.boundary.stats();
-  char line[330];
+  char line[390];
   snprintf(line, sizeof line, "sent %llu packets (%llu bytes), received %llu (%llu bytes), advertising reports %llu, link events %llu, vendor commands %llu, "
            "intervals shortened %llu; interrupts %llu, waiting %zu, back-pressure %llu, line errors %u, TX timeouts %u, stalls %u; peripheral %llu, "
-           "in-band %llu, lost sync %llu", d.txPackets, p.txBytes, d.rxPackets, p.rxBytes, d.reports, d.links, d.shim.vscCount, d.le.rewrites,
-           d.irq.irqCount, p.rawHave, p.backpressurePolls, p.rxErrors, p.txTimeouts, d.shim.transStalls, s.peripheral, s.ibs, s.resyncs);
+           "in-band %llu (the chip slept %u times, was woken %u), lost sync %llu", d.txPackets, p.txBytes, d.rxPackets, p.rxBytes, d.reports, d.links,
+           d.shim.vscCount, d.le.rewrites, d.irq.irqCount, p.rawHave, p.backpressurePolls, p.rxErrors, p.txTimeouts, d.shim.transStalls, s.peripheral, s.ibs,
+           p.chipSleeps, p.hostWakes, s.resyncs);
   note("%s", line);
+}
+
+// With nothing sent for a while the chip may sleep as far as we are concerned; with the switch off it has to stay awake. Not 0: it does not wake up any more.
+int chipMaySleep()
+{
+  Port &p = gD->b.port;
+  if (!p.sleeps) return 0;
+  if (!(__atomic_load_n(&gD->sleeps, __ATOMIC_RELAXED) & kSleepChip)) return portHostAwake(p);
+  if (!p.hostAsleep && nowUs() - p.lastTxUs >= kHostIdleUs && portHostAsleep(p)) p.lastTxUs = nowUs();   // it holds the line: asked again later
+  return 0;
+}
+
+// After a sleep, once everything that was stopped goes on again.
+void noteNight()
+{
+  Driver &d = *gD;
+  Driver::Night &n = d.night;
+  if (!n.backAt || d.shim.ownBusy()) return;
+  n.resumeUs = unsigned(nowUs() - n.backAt);
+  n.backAt = 0;
+  const unsigned has = d.radioJobs.now.count();
+  n.lost = has < n.had ? n.had - has : 0;
+  if (n.count > 24 && n.count % 32 && !n.lost && !n.refused) return;
+  note("sleep %u: %u of its own jobs stopped in %u us, %s after %u ms, going on again in %u us%s", n.count, n.jobs, n.pauseUs,
+       n.slept ? "the chip slept" : d.b.port.sleeps ? "the chip STAYED AWAKE" : "its sleep is off", n.chipMs, n.resumeUs,
+       n.lost ? "; not all of them DO" : n.refused ? "; one could not be stopped" : "");
 }
 
 // One round: the controller's bytes to the client, the client's packets to the controller.
@@ -845,14 +898,19 @@ void pump()
   flushReceived();
   if (!attached) {
     baldur_bluetooth_tty_finish_close();
-    statistics();
-    return;
+    if (!d.shim.ownBusy()) {
+      noteNight();
+      if (chipMaySleep()) takeDown("it does not wake up");
+      statistics();
+      return;
+    }
   }
   for (size_t budget = BALDUR_BT_TTY_FIFO_BYTES; budget;) {
     flushAnswers();
+    d.shim.ownMay = d.radioJobs.room != 0;
     const int action = d.shim.pullFrame([&](uint8_t *to, uint32_t max) -> uint32_t {
       const uint32_t cap = max < budget ? max : uint32_t(budget);
-      const uint32_t got = cap ? baldur_bluetooth_tty_tx_take(to, cap) : 0;
+      const uint32_t got = cap && attached ? baldur_bluetooth_tty_tx_take(to, cap) : 0;
       budget -= got;
       return got;
     }, nowUs());
@@ -871,9 +929,10 @@ void pump()
     ++d.txPackets;
     if (d.txPackets <= 80 && frame[0] == kH4Command && n >= 4) note("command %04x, %u bytes", le16(frame + 1), frame[3]);
     const int rc = portSend(p, frame, n, 1000);
+    if (!rc) d.radioJobs.sent(frame, n);
     d.shim.consumeForwarded();
     if (rc) {
-      takeDown("a packet could not be sent (CTS held for a second?)");
+      takeDown(p.hostAsleep ? "it does not wake up" : "a packet could not be sent (CTS held for a second?)");
       return;
     }
     flushReceived();
@@ -881,6 +940,8 @@ void pump()
   if (__atomic_load_n(&baldur_bluetooth_tty_drain_waiters, __ATOMIC_ACQUIRE) && !d.shim.txPending() &&
       !(detail::seRd(p, kGeniStatus) & kMCmdActive) && !(detail::seRd(p, kTxFifoStatus) & kTxWordsMask))
     (void)baldur_bluetooth_tty_wire_idle();
+  noteNight();
+  if (chipMaySleep()) takeDown("it does not wake up");
   statistics();
 }
 
@@ -892,14 +953,93 @@ uint32_t awaited(const Port &p)
   return rest <= 1 || most <= 1 ? 1u : uint32_t(rest < most ? rest : most);
 }
 
+// Until the driver's own commands are sent and answered. False: they are not yet, and stay where they are, before anything of the client's.
+bool ownDone()
+{
+  Driver &d = *gD;
+  const uint64_t since = nowUs();
+  while (!d.bootError && d.shim.ownBusy() && nowUs() - since < kOwnMostUs) {
+    pump();
+    if (!d.bootError && d.shim.ownBusy()) detail::pause(kHw, since);
+  }
+  return !d.shim.ownBusy();
+}
+
+// Before a sleep of the tablet the controller stops what it does by itself, and afterwards it goes on as before.
+void stopJobs()
+{
+  Driver &d = *gD;
+  const bool before = ownDone();           // what the sleep before this one gave back
+  d.night = {d.night.count, d.night.chip};
+  if (d.raw || d.bootError || !before || !(__atomic_load_n(&d.sleeps, __ATOMIC_RELAXED) & kSleepJobs)) return;
+  BtRadio::Command list[BtRadio::kCommands];
+  const uint64_t since = nowUs();
+  const uint32_t refused = d.shim.ownRefused;
+  d.night.jobs = d.radioJobs.pause(list);
+  for (unsigned i = 0; i < d.night.jobs; ++i) (void)d.shim.ownAdd(list[i].bytes, list[i].size);
+  (void)ownDone();
+  d.night.refused = uint8_t(d.shim.ownRefused - refused);
+  d.night.pauseUs = unsigned(nowUs() - since);
+}
+void startJobs()
+{
+  Driver &d = *gD;
+  if (d.bootError || !d.b.up) return;
+  BtRadio::Command list[BtRadio::kCommands];
+  d.night.had = d.radioJobs.before.count();
+  d.night.backAt = nowUs();
+  if (!d.night.had || d.shim.ownBusy()) return;   // busy: it has not even stopped yet (stopJobs), and what was asked of it comes first
+  const unsigned n = d.radioJobs.resume(list);
+  for (unsigned i = 0; i < n; ++i) (void)d.shim.ownAdd(list[i].bytes, list[i].size);
+}
+
+// The lock is held. Between two rounds of the worker: nothing of the driver's is on its way through the line.
+void restIfAsked()
+{
+  Driver &d = *gD;
+  const auto asked = [] { return __atomic_load_n(&gRestAsked, __ATOMIC_SEQ_CST) != 0; };
+  if (!asked()) {
+    if (gRest) __atomic_store_n(&gRest, kRestNone, __ATOMIC_SEQ_CST);
+    return;
+  }
+  if (gRest) return;                       // it said no: the line works on
+  stopJobs();
+  const bool bound = d.irq.seVa != 0;
+  d.irq.mask(true);                        // the interrupt's handler must not look at an engine without clocks
+  const char *why = uartRest(d.b, kHw);
+  gRestWhy = why;
+  if (!why && d.b.up) {
+    ++d.night.count;
+    d.night.chipMs = d.b.uart.sleptMs;
+    d.night.slept = d.b.port.sleeps && d.b.port.hostAsleep && d.b.port.chipSleeping;
+    d.night.chip += d.night.slept;
+  }
+  __atomic_store_n(&gRest, why ? kRestRefused : kRestIs, __ATOMIC_SEQ_CST);
+  while (!why && asked()) IOLockSleepDeadline(d.lock, &d.want, mach_absolute_time() + gRestLook, THREAD_UNINT);
+  if (!why) __atomic_store_n(&gRest, kRestReturns, __ATOMIC_SEQ_CST);   // whoever asks again now has to wait for the next round
+  const char *wrong = why ? nullptr : uartBack(d.b, kHw);
+  if (wrong) {
+    takeDown(wrong);
+  } else if (bound) {
+    uint32_t seen = 0;
+    (void)d.irq.bindAndAttach(d.win[kWinSe], seen);
+  }
+  if (d.b.uart.forgotten) note("the serial engine came back without %u of its settings; it has them again", d.b.uart.forgotten);
+  if (!why) __atomic_store_n(&gRest, kRestNone, __ATOMIC_SEQ_CST);
+  startJobs();                             // before anything of the client's: it may have changed its mind meanwhile
+}
+
 // The worker: one bring-up, then rounds; it sleeps until the receive interrupt, a client or 250 ms.
 void work()
 {
   Driver &d = *gD;
+  nanoseconds_to_absolutetime(20000000, &gRestLook);
   IOLockLock(d.lock);
   d.want = true;
+  __atomic_store_n(&gWorking, 1u, __ATOMIC_SEQ_CST);
   for (;;) {
-    while (!d.want && !d.powerRequest && d.bootError) {
+    restIfAsked();
+    while (!d.want && !d.powerRequest && d.bootError && !__atomic_load_n(&gRestAsked, __ATOMIC_SEQ_CST)) {
       if (!baldur_bluetooth_tty_active()) baldur_bluetooth_tty_finish_close();
       IOLockSleep(d.lock, &d.want, THREAD_UNINT);
     }
@@ -911,7 +1051,10 @@ void work()
       d.powerRequest = false;
       transportResult();
     }
-    if (d.bootError) continue;
+    if (d.bootError) {
+      if (__atomic_load_n(&gRestAsked, __ATOMIC_SEQ_CST)) IOLockSleepDeadline(d.lock, &d.want, mach_absolute_time() + gRestLook, THREAD_UNINT);
+      continue;
+    }
     const uint32_t seen = d.irq.wake.load();
     const uint64_t rx = d.b.port.rxBytes, tx = d.txPackets, out = d.delivered, answers = d.shim.vscCount;
     pump();
@@ -919,7 +1062,7 @@ void work()
     const bool drain = __atomic_load_n(&baldur_bluetooth_tty_drain_waiters, __ATOMIC_ACQUIRE) != 0;
     const bool active = baldur_bluetooth_tty_active();
     const bool idle = !d.want && !d.powerRequest && !d.b.port.rawHave && active == d.session &&
-                      !(active && (d.shim.hasTxWork() || baldur_bluetooth_tty_tx_pending())) && !d.shim.hasDrainableRx() && !drain;
+                      !(active && (d.shim.hasTxWork() || baldur_bluetooth_tty_tx_pending())) && !d.shim.ownBusy() && !d.shim.hasDrainableRx() && !drain;
     if (d.irq.sleepIfIdle(idle, seen, received(d.b.port), awaited(d.b.port))) continue;
     // Not asleep: more to do at once, or something is held up (a full client queue, a transaction, no interrupt), which a millisecond paces.
     const bool moved = d.b.port.rxBytes != rx || d.txPackets != tx || d.delivered != out || d.shim.vscCount != answers || d.irq.wake.load() != seen ||
@@ -928,6 +1071,35 @@ void work()
     if (!moved) IOSleep(1);
     IOLockLock(d.lock);
   }
+}
+
+// debug.baldur_bt_sleep and debug.baldur_bt_sleeps: read and written from any thread, so plain words only.
+struct sysctl_oid gSleepOid, gSleepsOid;
+int sleepSysctl(struct sysctl_oid *oid, void *, int, struct sysctl_req *request)
+{
+  uint32_t wanted = 0;
+  int changed = 0;
+  const int error = baldur_switch::number(oid, request, __atomic_load_n(&gD->sleeps, __ATOMIC_RELAXED), 0, kSleepChip | kSleepJobs, &wanted, &changed);
+  if (error || !changed) return error;
+  __atomic_store_n(&gD->sleeps, wanted, __ATOMIC_RELAXED);
+  gD->irq.kick();
+  return 0;
+}
+int sleepsSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+{
+  const Driver &d = *gD;
+  const Port &p = d.b.port;
+  const BtRadio::Jobs &jobs = d.radioJobs.now;
+  const Driver::Night &n = d.night;
+  char text[420];
+  const int length = snprintf(text, sizeof text,
+      "chip: %s, slept %u times, asked for us %u times; we: %s, %u times, woke it %u times, asked again %u; "
+      "its jobs: listens %u, calls %u (sets %x), classic %u; sleeps of the tablet: %u, the chip slept in %u; the last: %u jobs stopped in %u us, asleep "
+      "after %u ms, on again in %u us, refused %u, lost %u",
+      !d.b.up ? "off" : !p.sleeps ? "never sleeps" : p.chipSleeping && p.hostAsleep ? "sleeps" : "awake", p.chipSleeps, p.ibsAcks,
+      !p.sleeps ? "never say so" : p.hostAsleep ? "rest" : "talk", p.hostSleeps, p.hostWakes, p.wakesAgain, jobs.listens || jobs.listensMore,
+      jobs.calls || jobs.sets, jobs.sets, jobs.classic, n.count, n.chip, n.jobs, n.pauseUs, n.chipMs, n.resumeUs, n.refused, n.lost);
+  return SYSCTL_OUT(request, text, size_t(length < int(sizeof text) ? length : int(sizeof text) - 1) + 1);
 }
 
 bool prepare()
@@ -947,6 +1119,9 @@ bool prepare()
   d.shim.passThrough = d.raw;
   d.shim.fix = PE_parse_boot_argn("baldur-bt-fix", &value, sizeof value) && value;
   if (d.shim.fix) note("baldur-bt-fix=1: the corrections of the HCI shim are on");
+  if (PE_parse_boot_argn("baldur-bt-sleep", &value, sizeof value)) d.sleeps = value & (kSleepChip | kSleepJobs);
+  // Only the peripheral side can say that the chip sleeps, and only this way of starting gives it its program and its settings. The others stay behind it.
+  if (d.sleeps & kSleepChip) d.route = Route::peripheral;
   d.nvm = static_cast<uint8_t *>(IOMallocZeroData(kNvmMaxBytes));
   d.stream = static_cast<uint8_t *>(IOMallocZeroData(BALDUR_BT_TTY_FIFO_BYTES));
   d.lock = IOLockAlloc();
@@ -968,6 +1143,9 @@ void bluetoothThread(void *, wait_result_t)
     const baldur_bluetooth_tty_ops ops = {nullptr, transportWake, transportPower};
     const int rc = baldur_bluetooth_tty_init(&ops);
     d.transport = !rc;
+    baldur_switch::publish(gSleepOid, "baldur_bt_sleep", sleepSysctl, "Bluetooth: 1 its chip sleeps when it has nothing to do, 2 it stops listening while the tablet sleeps",
+                           baldur_switch::Who::Screen);
+    baldur_switch::publishText(gSleepsOid, "baldur_bt_sleeps", sleepsSysctl, "Bluetooth: how its chip sleeps");
     if (rc || !publishRadio()) {
       note("macOS cannot see the controller (device %d, service %s): Bluetooth stays off", rc, d.radio ? "published" : "NOT published");
       if (d.transport) baldur_bluetooth_tty_boot_result(ENXIO, "", 0);
@@ -1018,4 +1196,27 @@ extern "C" void baldur_bluetooth_start(void)
 {
   __atomic_store_n(&gGo, 1u, __ATOMIC_RELEASE);
   startOnce(1);
+}
+
+// Before and after a sleep in which the chip's main supply may go (package/BaldurIdle), from a thread. true: nobody touches the serial line until
+// baldur_bluetooth_rest(false), and what the controller has to say waits in the controller. false: the line works on, WHY not.
+extern "C" bool baldur_bluetooth_rest(bool rest, const char **why)
+{
+  if (why) *why = nullptr;
+  __atomic_store_n(&gRestAsked, rest ? 1u : 0u, __ATOMIC_SEQ_CST);
+  if (!__atomic_load_n(&gWorking, __ATOMIC_SEQ_CST)) return true;   // nobody has begun; whoever does finds the word above first
+  for (unsigned n = 0; n < 900; ++n) {
+    const uint32_t is = __atomic_load_n(&gRest, __ATOMIC_SEQ_CST);
+    if (is == (rest ? kRestIs : kRestNone)) return true;
+    if (rest && is == kRestRefused) {
+      if (why) *why = gRestWhy;
+      __atomic_store_n(&gRestAsked, 0u, __ATOMIC_SEQ_CST);
+      return false;
+    }
+    gD->irq.kick();
+    IOSleep(1);
+  }
+  if (why) *why = rest ? "its worker is busy" : "its worker does not come back";
+  __atomic_store_n(&gRestAsked, 0u, __ATOMIC_SEQ_CST);
+  return false;
 }

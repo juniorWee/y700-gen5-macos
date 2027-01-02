@@ -56,6 +56,7 @@ typedef struct fk_thread *fk_thread_t;
 uint64_t fk_now_ns(void);
 #define mach_absolute_time fk_now_ns
 #define absolutetime_to_nanoseconds(a, r) (*(r) = (a))
+#define nanoseconds_to_absolutetime(a, r) (*(r) = (a))
 void IOLog(const char *, ...) __attribute__((format(printf, 1, 2)));
 void IODelay(unsigned us);
 void IOSleep(unsigned ms);
@@ -83,6 +84,7 @@ IOLock *IOLockAlloc(void);
 void IOLockLock(IOLock *);
 void IOLockUnlock(IOLock *);
 int IOLockSleep(IOLock *, void *, int);
+int IOLockSleepDeadline(IOLock *, void *, uint64_t, int);
 typedef struct fk_lock IOSimpleLock;
 typedef int IOInterruptState;
 IOSimpleLock *IOSimpleLockAlloc(void);
@@ -187,6 +189,11 @@ extern int sysctl__kern_children;
 #define CTLTYPE_INT 16
 #define CTLTYPE_STRING 32
 #define SYSCTL_OID_VERSION 1
+extern int sysctl__debug_children;
+#define CTLFLAG_WR 8
+#define CTLFLAG_RW (CTLFLAG_RD | CTLFLAG_WR)
+#define CTLFLAG_ANYBODY 64
+int sysctl_io_number(struct sysctl_req *, long long, size_t, void *, int *);
 void sysctl_register_oid(struct sysctl_oid *);
 void sysctl_unregister_oid(struct sysctl_oid *);
 int sysctl_handle_string SYSCTL_HANDLER_ARGS;
@@ -235,6 +242,12 @@ struct IORegistryEntry : OSObject {
   }
   void setName(const char *text) { name = text; }
 };
+#define kIOClientPrivilegeAdministrator "root"
+#define kIOClientPrivilegeConsoleUser "console"
+struct IOUserClient {
+  static IOReturn clientHasPrivilege(void *, const char *) { return kIOReturnSuccess; }
+};
+inline void *current_task() { return nullptr; }
 struct IOPlatformExpert;
 struct IOService : IORegistryEntry {
   bool registered = false, attached = false;
