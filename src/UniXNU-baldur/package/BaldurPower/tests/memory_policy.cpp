@@ -39,8 +39,53 @@ static void floorChecks()
     CHECK(m.next(l) == 1);                                      // a busy small core at 787 MHz is still served
 }
 
+// The boot program's request taken over: what panel and monitor need stays, in the dark nothing does.
+static void baseChecks()
+{
+    Look l{{700, 700}, {50, 50}, 100, true, false, false, false};
+    CHECK(settle(l) == 0);                                      // not taken over: as before
+    l.taken = true;
+    CHECK(settle(l) == kPanelRung && kRungs[kPanelRung].memory == 1555000);
+    l.monitor = true; CHECK(settle(l) == kMonitorRung && kRungs[kMonitorRung].memory == kLeft[0]);
+    l.lit = false; CHECK(settle(l) == kMonitorRung);            // the lid is closed, the monitor goes on
+    l.monitor = false; CHECK(settle(l) == 0);
+    l.lit = true, l.saving = true; CHECK(settle(l) == kPanelRung);
+    l.busy[1] = 1000, l.mhz[1] = 4386, l.bandwidth = 5000, l.saving = false; CHECK(settle(l) == kTop);
+    CHECK((kSmallRequest >> 29) == 3 && (kSmallRequest & 0x3fff) == 1024 && (kSmallRequest >> 14 & 0x3fff) == 1024);
+
+    // Any order of switch, screen and monitor, the slot busy now and then: what the memory is asked for never falls below what is needed at that moment.
+    std::srand(2);
+    Governor g;
+    bool ours = false, wanted = false, lit = true, monitor = false, busy = false;
+    uint32_t sent = 0, taken = 0, given = 0, slow = 0;
+    unsigned waited = 0;
+    for (int n = 0; n < 200000; ++n) {
+        const int r = std::rand() % 40;
+        if (r == 0) wanted = !wanted;
+        if (r == 1) lit = !lit;
+        if (r == 2) monitor = !monitor;
+        Look now{{700, 700}, {50, 50}, 100, lit, false, false, false};
+        now.taken = wanted || ours, now.monitor = monitor;
+        const uint32_t want = g.next(now), need = monitor ? kRungs[kMonitorRung].memory : lit ? kRungs[kPanelRung].memory : 0;
+        busy = std::rand() % 10 == 0;
+        if (!busy) switch (step(ours, wanted, want, sent)) {
+            case Send::rung: sent = want; break;
+            case Send::take: ours = true, ++taken; break;
+            case Send::giveBack: ours = false, ++given; break;
+            case Send::nothing: break;
+            }
+        const uint32_t has = ours ? kRungs[sent].memory > 547000 ? kRungs[sent].memory : 547000 : kLeft[0];
+        waited = has < need ? waited + 1 : 0;
+        CHECK(!waited || busy || r == 1 || r == 2);              // only while the slot is busy, never because of the switch
+        if (ours && !lit && !monitor && has == 547000) ++slow;
+    }
+    CHECK(taken > 1000 && given > 1000 && taken - given <= 1 && slow > 10000);
+    std::printf("the boot program's request: taken over %u times, put back %u, %u looks at 547 MHz\n", taken, given, slow);
+}
+
 int main()
 {
+    baseChecks();
     floorChecks();
     boostChecks();
     for (uint32_t r = 1; r <= kTop; ++r) CHECK(kRungs[r].memory > kRungs[r - 1].memory && kRungs[r].cache >= kRungs[r - 1].cache);

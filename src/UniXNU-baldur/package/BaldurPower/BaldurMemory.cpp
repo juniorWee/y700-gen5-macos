@@ -8,11 +8,14 @@
 // clock (its period in picoseconds, mccc 0x310ba000 + 0x50).
 // Boot argument baldur-mem: 0 or absent nothing, 1 only reads and reports, 2 requests follow the work, 3 always the highest.
 // sysctl debug.baldur_mem changes it; baldur-mem-ab=<s>: 1 and 2 in turns.
+// baldur-mem-base, debug.baldur_mem_base: 0 the boot program's request for 3187 MHz stays, 1 it is taken over with modes 2 and 3 (MemoryPolicy.h, kLeft).
+// A sleep needs it taken over: only then does the memory go down with it (baldur_memory_rest).
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <sys/sysctl.h>
+#include "../BaldurPlatform/BaldurSwitch.h"
 #include "../BaldurQcom/QcomRpmh.h"
 #include "BandwidthCounter.h"
 #include "MemoryPolicy.h"
@@ -20,6 +23,8 @@
 extern "C" void baldur_memory_start(void);
 extern "C" void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit, bool touched, bool moving, bool saving, bool boost, uint8_t floors);
 extern "C" uint32_t baldur_memory_mhz(void);
+extern "C" bool baldur_memory_rest(bool rest, uint32_t *address, uint32_t *word);
+extern "C" bool baldur_dp_live(void) __attribute__((weak_import));             // BaldurDp: a picture on the monitor
 
 #define LOG(format, ...) IOLog("BALDUR Memory: " format "\n", ##__VA_ARGS__)
 
@@ -30,6 +35,11 @@ constexpr uint64_t kSecond = 19200000;
 volatile uint32_t *gRsc, *gCounter, *gClock;
 QcomRscLayout gLayout;
 baldur_memory::Bus gMemory, gCache;
+baldur_memory::Bus gLeft[2];                            // MC0 and SH0, where the boot program's request stands
+volatile uint32_t gBase;                                // debug.baldur_mem_base
+bool gTaken;                                            // it is ours
+volatile bool gRest, gAnew;                             // baldur_memory_rest: all cores are about to stand still; afterwards everything is asked for anew
+volatile bool gStill;                                   // the looks have seen gRest, and only the base request stands
 baldur_memory::Governor gGovernor;
 volatile uint32_t gMode;
 uint32_t gAb, gSent, gRequests, gBusy;                  // gSent: the rung last asked for
@@ -167,50 +177,95 @@ uint32_t clockMHz()
 
 // ---- requests ----
 
-bool idle() { return rd(gRsc, kBlock + gLayout.tcs_stride * kSlot + gLayout.status) & 1; }
+// Free again: then the controller has taken the last request, and the sleep may count on it (BaldurIdle/SleepLists.h). Only the sender asks.
+bool idle()
+{
+    const bool is = rd(gRsc, kBlock + gLayout.tcs_stride * kSlot + gLayout.status) & 1;
+    if (is) qcom_rpmh_answered(kSlot);
+    return is;
+}
+bool settled()
+{
+    for (unsigned n = 0; n < 500 && !idle(); ++n) IODelay(10);
+    return idle();
+}
 
 // Both buses in one request. Not waited for: the next one checks whether the slot is free again. False: it is not, ask later.
-bool ask(uint32_t rung)
+bool send(const uint32_t address[2], const uint32_t value[2])
 {
     if (!idle()) {
         ++gBusy;
         return false;
     }
-    const uint32_t address[2] = {gMemory.address, gCache.address};
-    const uint32_t value[2] = {baldur_memory::vote(gMemory, baldur_memory::kRungs[rung].memory), baldur_memory::vote(gCache, baldur_memory::kRungs[rung].cache)};
     QcomRpmhWrite writes[16];
     const unsigned count = qcom_rpmh_active_request(&gLayout, kSlot, address, value, 2, writes, 16);
     for (unsigned i = 0; i < count; ++i) wr(gRsc, kBlock + writes[i].offset, writes[i].value);
-    gSent = rung;
     ++gRequests;
     return count != 0;
+}
+bool ask(uint32_t rung)
+{
+    const uint32_t address[2] = {gMemory.address, gCache.address};
+    const uint32_t value[2] = {baldur_memory::vote(gMemory, baldur_memory::kRungs[rung].memory), baldur_memory::vote(gCache, baldur_memory::kRungs[rung].cache)};
+    if (!send(address, value)) return false;
+    gSent = rung;
+    return true;
+}
+// The boot program's request: a small one in its place, or as it was.
+bool take(bool ours)
+{
+    using namespace baldur_memory;
+    const uint32_t address[2] = {gLeft[0].address, gLeft[1].address};
+    const uint32_t value[2] = {ours ? kSmallRequest : kLeftMemory, ours ? kSmallRequest : vote(gLeft[1], kLeft[1])};
+    if (!send(address, value)) return false;
+    gTaken = ours;
+    static unsigned told;                               // it is asked for anew after every sleep
+    if (told++ < 6) LOG("the boot program's request is %s: MC0 %08x, SH0 %08x; the memory ran at %u MHz", ours ? "taken over" : "put back", value[0], value[1], clockMHz());
+    return true;
+}
+
+bool request(bool base, uint32_t rung)
+{
+    using baldur_memory::Send;
+    switch (baldur_memory::step(gTaken, base, rung, gSent)) {
+    case Send::rung: return ask(rung);
+    case Send::take: return take(true);
+    case Send::giveBack: return take(false);
+    case Send::nothing: break;
+    }
+    return true;
 }
 
 bool askAndWait(uint32_t rung)
 {
-    if (!ask(rung)) return false;
-    for (unsigned n = 0; n < 500 && !idle(); ++n) IODelay(10);
-    return idle();
+    return ask(rung) && settled();
 }
 
-int modeSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *request)
+int modeSysctl(struct sysctl_oid *oid, void *, int, struct sysctl_req *request)
 {
-    int changed = 0;
-    uint32_t wanted = gMode;
-    const int error = sysctl_io_number(request, wanted, sizeof wanted, &wanted, &changed);
-    if (error || !changed) return error;
-    if (wanted > 3) return EINVAL;
-    __atomic_store_n(&gMode, wanted, __ATOMIC_RELAXED);
-    return 0;
+    int changed;
+    uint32_t wanted;
+    const int error = baldur_switch::number(oid, request, gMode, 0, 3, &wanted, &changed);
+    if (!error && changed) __atomic_store_n(&gMode, wanted, __ATOMIC_RELAXED);
+    return error;
 }
-struct sysctl_oid gModeOid;
+int baseSysctl(struct sysctl_oid *oid, void *, int, struct sysctl_req *request)
+{
+    int changed;
+    uint32_t wanted;
+    const int error = baldur_switch::number(oid, request, gBase, 0, 1, &wanted, &changed);
+    if (!error && changed) __atomic_store_n(&gBase, wanted, __ATOMIC_RELAXED);
+    return error;
+}
+struct sysctl_oid gModeOid, gBaseOid;
 
 void report(uint64_t now, uint32_t mode)
 {
     if (!gTold.looks) return;
-    LOG("%llu s %s: %llu MB/s on average, %u at most; rung %llu.%llu of %u, memory %llu MHz on average, now %u; %u requests, %u waited",
+    LOG("%llu s %s: %llu MB/s on average, %u at most; rung %llu.%llu of %u, memory %llu MHz on average, now %u; %u requests, %u waited; the base is %s",
         (now - gTold.begun) / kSecond, mode == 3 ? "at the highest" : mode == 2 ? "by the work" : "not asked for", gTold.megabytes / gTold.looks, gTold.most,
-        gTold.rungs / gTold.looks, gTold.rungs * 10 / gTold.looks % 10, baldur_memory::kTop, gTold.clocks ? gTold.fast / gTold.clocks : 0, clockMHz(), gRequests, gBusy);
+        gTold.rungs / gTold.looks, gTold.rungs * 10 / gTold.looks % 10, baldur_memory::kTop, gTold.clocks ? gTold.fast / gTold.clocks : 0, clockMHz(), gRequests, gBusy,
+        gTaken ? "ours" : "the boot program's");
     const unsigned lines = gTold.lines + 1;
     gTold = {};
     gTold.begun = now, gTold.lines = lines;
@@ -220,11 +275,29 @@ void report(uint64_t now, uint32_t mode)
 
 uint32_t baldur_memory_mhz(void) { return clockMHz(); }
 
+// For a sleep of the whole tablet (BaldurIdle/BaldurSleep.cpp). REST: only the base request stands from now on; without this the memory keeps the clock of the last
+// moment awake until the wake, up to 2092 MHz. True: that has happened, and ADDRESS and WORD say what the base is, on the memory's bus. Not REST: the cores run again.
+bool baldur_memory_rest(bool rest, uint32_t *address, uint32_t *word)
+{
+    if (!rest) __atomic_store_n(&gAnew, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&gStill, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&gRest, rest, __ATOMIC_RELEASE);
+    if (!rest || !__atomic_load_n(&gReady, __ATOMIC_ACQUIRE)) return false;
+    for (unsigned n = 0; n < 120; ++n) {                 // only the looks send, and with the screen dark they come up to 250 ms apart
+        if (__atomic_load_n(&gStill, __ATOMIC_ACQUIRE)) {
+            *address = gLeft[0].address, *word = baldur_memory::kSmallRequest;
+            return true;
+        }
+        IOSleep(5);
+    }
+    return false;
+}
+
 void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit, bool touched, bool moving, bool saving, bool boost, uint8_t floors)
 {
     static uint32_t before;
     static uint64_t turn;
-    if (!gReady) return;
+    if (!__atomic_load_n(&gReady, __ATOMIC_ACQUIRE)) return;
     uint32_t mode = __atomic_load_n(&gMode, __ATOMIC_RELAXED);
     const uint64_t now = ticks();
     if (gAb && mode == 2) {
@@ -235,17 +308,23 @@ void baldur_memory_look(const uint32_t mhz[2], const uint32_t busy[2], bool lit,
         if (before) report(now, before);
         before = mode;
     }
+    const bool base = mode >= 2 && gLeft[0].address && __atomic_load_n(&gBase, __ATOMIC_RELAXED);
     if (!mode) {
-        if (gSent) (void)ask(0);
+        (void)request(base, 0);
         return;
     }
     const uint32_t bandwidth = traffic(now);
     if (!gTold.begun) gTold.begun = now;
-    const baldur_memory::Look look = {{mhz[0], mhz[1]}, {busy[0], busy[1]}, bandwidth, lit, touched, moving, saving, boost, floors};
+    const baldur_memory::Look look = {{mhz[0], mhz[1]}, {busy[0], busy[1]}, bandwidth, lit, touched, moving, saving, boost, floors, base || gTaken,
+                                      baldur_dp_live && baldur_dp_live()};
     uint32_t want = gGovernor.next(look);
     if (mode == 3) want = baldur_memory::kTop;
-    if (mode == 1) want = 0;
-    if (want != gSent) (void)ask(want);
+    if (mode == 1 && !gTaken) want = 0;
+    const bool rest = __atomic_load_n(&gRest, __ATOMIC_ACQUIRE);
+    if (rest) want = 0;
+    else if (__atomic_exchange_n(&gAnew, false, __ATOMIC_ACQ_REL)) gTaken = false, gSent = 0;  // step() sends both again
+    (void)request(base, want);
+    if (rest && !gSent && gTaken && settled()) __atomic_store_n(&gStill, true, __ATOMIC_RELEASE);
     ++gTold.looks;
     gTold.rungs += gSent;
     if (bandwidth != baldur_memory::kUnknown) {
@@ -262,6 +341,8 @@ void baldur_memory_start(void)
     uint32_t mode = 0;
     if (!PE_parse_boot_argn("baldur-mem", &mode, sizeof mode) || !mode || gReady) return;
     (void)PE_parse_boot_argn("baldur-mem-ab", &gAb, sizeof gAb);
+    uint32_t base = 0;
+    if (PE_parse_boot_argn("baldur-mem-base", &base, sizeof base) && base <= 1) gBase = base;
     gRsc = window(0x18920000, 0x10000);                 // rsc@18900000, drv-2
     gCounter = window(0x31091000, 0x1000);
     gClock = window(0x310ba000, 0x1000);
@@ -277,6 +358,9 @@ void baldur_memory_start(void)
         memcpy(copy + at, &word, 4);
     }
     const bool known = baldur_memory::find(copy, kDatabaseBytes, "MC4", &gMemory) && baldur_memory::find(copy, kDatabaseBytes, "SH5", &gCache);
+    if (!baldur_memory::find(copy, kDatabaseBytes, "MC0", &gLeft[0]) || !baldur_memory::find(copy, kDatabaseBytes, "SH0", &gLeft[1])) gLeft[0] = {};
+    LOG("left by the boot program: MC0 %08x unit %u width %u, SH0 %08x unit %u width %u", gLeft[0].address, gLeft[0].unit, gLeft[0].width, gLeft[1].address,
+        gLeft[1].unit, gLeft[1].width);
     IOFreeData(copy, kDatabaseBytes);
     const uint32_t version = rd(gRsc, 0);
     gLayout = qcom_rsc_layout(version);
@@ -299,14 +383,9 @@ void baldur_memory_start(void)
         if (!sent || !back) mode = 1;
     }
     gMode = mode;
-    gReady = true;
-    gModeOid.oid_parent = &sysctl__debug_children;
-    gModeOid.oid_number = OID_AUTO;
-    gModeOid.oid_kind = CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2;
-    gModeOid.oid_name = "baldur_mem";
-    gModeOid.oid_handler = modeSysctl;
-    gModeOid.oid_fmt = "IU";
-    gModeOid.oid_descr = "BaldurMemory: 0 no requests, 1 only read, 2 by the work, 3 always the highest";
-    gModeOid.oid_version = SYSCTL_OID_VERSION;
-    sysctl_register_oid(&gModeOid);
+    __atomic_store_n(&gReady, true, __ATOMIC_RELEASE);
+    baldur_switch::publish(gModeOid, "baldur_mem", modeSysctl, "BaldurMemory: 0 no requests, 1 only read, 2 by the work, 3 always the highest",
+                           baldur_switch::Who::Root);
+    baldur_switch::publish(gBaseOid, "baldur_mem_base", baseSysctl, "The boot program's request for 3187 MHz: 0 it stays, 1 the driver asks for what is needed",
+                           baldur_switch::Who::Root);
 }

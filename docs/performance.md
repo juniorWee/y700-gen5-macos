@@ -641,6 +641,11 @@ Item 2 of `docs/plan-performance.md`, built on 26 December, run once on 27 Decem
   2: the processors' slice (5120 KiB), the page tables' (768) and the write cache (512) are switched on. 3: the GPU's (5632) and its page tables' (512)
   too, and the GPU's traffic carries the slice's number. It is all done about 20 ms after the drivers start, long before the audio DSP, after which a
   write would end in an SError; more than 5 s after the start nothing is written. A slice stays on until the next start.
+  4: what Linux switches on at its start on this chip: the three of 2, and 17 (CPUSSMPAM, 2048 KiB), 26 (MDM_PNG_FIXED, 256), 30 (LCPDARE, 128) and 32
+  (CPUSS_OPP, no room of its own). Not the GPU's: Linux's driver gives those back whenever the GPU rests. It is for the sleep without the main supply.
+- The sound's slice (`baldur-llcc-island=1`, with any level or alone): ISLAND1, number 12, 7936 KiB, with the values of Linux's `kaanapali_data`. It is only
+  set up, as Linux does: the audio DSP switches it on itself. It is needed before the chip's main supply may go off in a sleep. With the GPU's
+  two slices and the other four on there was no room left and the island stayed off: so 3 is for speed, and 4 with the island for the deep sleep.
 
 ### The first round: `baldur-m3-mem118-lab.img`, `baldur-llcc=1`
 

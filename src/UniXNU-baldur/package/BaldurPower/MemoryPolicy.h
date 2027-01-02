@@ -24,6 +24,14 @@ constexpr uint32_t kBusy = 250;                                 // per mille; be
 constexpr uint32_t kMisses = 400;                               // MB/s; a core that only waits for single lines reads 600 and more
 constexpr uint32_t kPatience = 5;                               // looks
 
+// The boot program asks for 3187 MHz on the buses MC0 and SH0 and never takes it back: nobody after it named them, so the memory ran at that speed day
+// and night (424 reports, 24 to 29 December, not one below). Taken over, the request is a small one and these rungs are the least instead: for the
+// tablet's own panel what the GPU asks for at rest anyway, for a monitor as before.
+constexpr uint32_t kLeft[2] = {3187000, 806000};                // kHz of memory and cache, as the boot program leaves them
+constexpr uint32_t kLeftMemory = 0x6119e3b3;                    // its own words for the memory: a peak of 9139 units. 9622, by the formula below, gives 3686 MHz
+constexpr uint32_t kSmallRequest = 3u << 29 | 1024u << 14 | 1024u;      // of 16383: 547 MHz. PiPiGaui's port asks for this on the same tablet
+constexpr uint32_t kPanelRung = 3, kMonitorRung = 5;
+
 template <size_t N> constexpr uint32_t rungAt(const Step (&steps)[N], uint32_t mhz)
 {
     for (const Step &s : steps) if (mhz <= s.mhz) return s.rung;
@@ -36,6 +44,7 @@ struct Look {
     bool lit, touched, moving, saving;                          // the panel; a finger just now; pictures keep coming; Low Power Mode or heat
     bool boost = false;                                         // baldur-cpu-boost: a finger or pictures take the top rung
     uint8_t floors = 0;                                         // debug.baldur_cpu_floors: 0 as always, 1 lower floors, 2 none
+    bool taken = false, monitor = false;                        // the boot program's request is ours; a picture on a monitor
 };
 
 class Governor {
@@ -58,6 +67,7 @@ public:
                 if (uint64_t(l.bandwidth) * 1000 * 5 <= uint64_t(kRungs[r].memory) * 16 * 2 || (!r && l.bandwidth < 2000)) break;
             }
         if (const uint32_t cap = !l.lit ? 4 : l.saving ? 5 : kTop; want > cap) want = cap;
+        if (const uint32_t least = !l.taken ? 0 : l.monitor ? kMonitorRung : l.lit ? kPanelRung : 0; want < least) want = least;
         if (want >= now_) return calm_ = most_ = 0, now_ = want;
         if (want > most_) most_ = want;
         if (++calm_ >= kPatience) now_ = most_, calm_ = most_ = 0;
@@ -66,6 +76,15 @@ public:
 };
 
 // ---- what is sent ----
+
+// One request at a time. The boot program's is taken over only when our own rung stands, and put back before the rung goes: never a moment without either.
+enum class Send { nothing, rung, take, giveBack };
+inline Send step(bool ours, bool wanted, uint32_t want, uint32_t sent)
+{
+    if (ours && !wanted) return Send::giveBack;
+    if (!ours && wanted && want <= sent) return Send::take;
+    return want != sent ? Send::rung : Send::nothing;
+}
 
 struct Bus { uint32_t address, unit, width; };                  // of the command database
 
