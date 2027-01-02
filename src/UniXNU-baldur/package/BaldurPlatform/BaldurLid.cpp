@@ -5,8 +5,7 @@
 //   closing the root domain hears kIOPMDisableClamshell, the drivers' way of saying "a closed lid is no reason to sleep". The messages keep their order (one
 //   queue). What it made of that is told: AppleClamshellCausesSleep has to be No, and if it is not, the lid is opened again.
 //   baldur-lid=<n>, sysctl debug.baldur_lid: 0 off (default): macOS never hears of a lid. 1: closed only while macOS has a monitor. 2: always; without a monitor
-//   macOS itself only takes note, its display stays on and is drawn for nobody. Y700.app hears the same message and puts the display to sleep
-//   (package/BaldurDesktop/menu/LidRest.h), and macOS then locks as the owner has set it.
+//   macOS itself only takes note, its display stays on and is drawn for nobody.
 //   baldur-cover=<n>, sysctl debug.baldur_cover: 0 off (default), 1: a cover with a magnet makes the panel dark and lights it (BaldurScreen.cpp)
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <pexpert/pexpert.h>
