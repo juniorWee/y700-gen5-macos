@@ -143,6 +143,7 @@ static uint32_t taskIds = 0;
 static uint8_t attention[256];
 static bool deviceInit = true, forgets = false;   // forgets: a reset of the link empties the write cache
 static uint32_t devicePower = 0x11, wbFlags = 0, initLeft = 0;
+static bool background = true;                    // fBackgroundOpsEn
 static std::set<uint32_t> rpmbSeen;
 enum Link { Down, Slow, Fast };
 static Link wire = Fast;
@@ -150,7 +151,7 @@ static bool dead = false;                         // the link carries nothing an
 
 // What the seed has in store.
 static struct { unsigned oneIn = 0, stop = 0, start = 0, uicReady = 0, linkUp = 0, line = 0, nop = 0, init = 0, power = 0, taskLess = 0; bool allFaults = true; Fault only = None; } plan;
-struct Shared { std::atomic<uint64_t> runs, commands, faults[kFaults], late, aborts, resets, tries[6], sent, gaveUp, forgotten, lost, checked, forced, quarantined, pretended[4], panics, panicResets, held, rpmb, most, unlucky, bad; };
+struct Shared { std::atomic<uint64_t> slept, runs, commands, faults[kFaults], late, aborts, resets, tries[6], sent, gaveUp, forgotten, lost, checked, forced, quarantined, pretended[4], panics, panicResets, held, rpmb, most, unlucky, bad; };
 static Shared *total;
 static bool reallyLost = false;
 static uint32_t badNumber = ~0u, badBlock = ~0u;  // no read of this one ever works
@@ -191,6 +192,7 @@ static void hostWaitDone(uint64_t) {}
 #include "RootQueue.h"
 #include "PinnedMap.h"
 #include "RootCommands.h"
+#include "RootRest.h"
 
 static uint32_t hostCompletionCount(unsigned slot) { return gSlotGen[slot]; }
 static bool hostInterruptMode() { return irqMode && !gHostPanic; }
@@ -227,6 +229,7 @@ static void deviceUp() {                          // the flash after a link star
     memset(attention, 1, sizeof attention);
     deviceInit = false; wbFlags = 0; initLeft = random(4);
     devicePower = chance(3) ? 0x00 : 0x11;
+    background = true;
     dead = false;
 }
 
@@ -284,7 +287,7 @@ static void finish(uint8_t tag, uint32_t id) {    // the flash is done with a co
         const auto cached = writeCache.find(lba);
         if (cached != writeCache.end() && cached->second.version == version) { history(lba, "synced"); writeCache.erase(cached); }
     }
-    if (t.type == 1 && t.cdb[0] == 0x1b) devicePower = 0x11;
+    if (t.type == 1 && t.cdb[0] == 0x1b) { assert(t.lun == 0xd0 && (t.cdb[4] == 0x10 || (t.cdb[4] == 0x20 && !background))); devicePower = t.cdb[4] == 0x10 ? 0x11 : 0x22; }
     if (t.type == 1 && t.lun == 0xc4 && t.cdb[0] == 0xb5) {
         uint32_t table[4], frame; dmaRead(t.ucd + kPrdtOffset, table, 16); dmaRead(table[0] | uint64_t(table[1]) << 32, &frame, 4);
         assert(rpmbSeen.insert(frame).second);                                   // each frame once
@@ -295,7 +298,10 @@ static void query(const Task &t, uint8_t opcode, uint8_t idn) {
     std::vector<uint8_t> r(96);
     r[0] = 0x36; r[3] = t.tag; r[12] = opcode; r[13] = idn;
     if (opcode == 0x06 && idn == 1) initLeft = 1 + random(4);
+    assert(devicePower != 0x22);                                                 // asleep it knows one command
     if (opcode == 0x06 && idn >= 0x0e) wbFlags |= 1u << (idn - 0x0e);
+    if (opcode >= 0x06 && idn == 4) background = opcode == 0x06;
+    if (opcode == 0x05 && idn == 4) r[23] = background;
     if (opcode == 0x05 && idn == 1) { if (initLeft) --initLeft; r[23] = initLeft != 0; if (!initLeft) deviceInit = true; }
     if (opcode == 0x03) r[23] = uint8_t(devicePower);
     if (opcode == 0x01) { r[11] = 18; r[14] = 0; r[32] = 18; r[33] = idn; }
@@ -374,6 +380,7 @@ static void fetch(uint32_t entry) {               // the controller reads an ent
     t.era = era;
     memcpy(t.cdb, c + (t.type == 1 ? 16 : 12), 16);
     assert(t.tag == entry && (t.type == 0 || t.type == 1 || t.type == 0x16));
+    if (t.type == 0x16) assert(c[12] >= 1 && c[12] <= 7 && c[5] == (c[12] == 2 || c[12] == 4 || c[12] >= 6 ? 0x81 : 0x01));
     assert(wire == Fast || recovering());
     ++total->commands;
     if (dead || wire == Down) return;
@@ -667,6 +674,25 @@ static void setUp(int ways, bool irq, uint32_t mode, uint32_t journal) {   // a 
     assert(gRecoverMode == mode && (mode < 1 || gTaskList));
 }
 
+// The last core sends the chip to sleep and wakes it (RootRest.h), with the driver's own packets. Before and after, others use it.
+struct StillPort {
+    uint32_t rd(uint32_t at) const { return read32(0, at); }
+    void wr(uint32_t at, uint32_t value) const { hostWrite(at, value); }
+    static void us(unsigned n) { IODelay(n); }
+    uint32_t packet(uint8_t type, const uint8_t *body) const { return hostStillPut(type, body); }
+    int answer(uint8_t type, uint32_t *value) const { return hostStillTake(type, value); }
+};
+static void chipSleeps() {
+    StillPort port;
+    ufs_rest::Kept k = {};
+    if (chance(3)) attention[0xd0] = 1;          // it restarted, and says so once or twice
+    const bool may = background = chance(2);
+    const char *why = ufs_rest::chipDown(port, k);
+    assert(!why && k.chip && !k.refused && devicePower == 0x22 && !background);
+    why = ufs_rest::chipUp(port, k);
+    assert(!why && !k.chip && devicePower == 0x11 && background == may && !hc.doorbell);
+    ++total->slept;
+}
 static void everyBlock() {
     std::vector<bool> mine(kDisk);
     // First as the running system sees it: unless the flash lost its cache, each block is the last one written.
@@ -807,6 +833,10 @@ static void scenario(uint64_t number) {
         plan = {};
         const IOReturn last = hostSyncCache();
         if (last == kIOReturnSuccess) for (Known &k : known) k.floor = k.version; else assert(reallyLost && gRecoverStats.lost);
+        if (!gHost.poisoned && !uint32_t(gOutstanding) && !hc.doorbell) {
+            chipSleeps();
+            assert(hostSyncCache() == last);
+        }
     }
     everyBlock();
     const UfsRecoverStats &s = gRecoverStats;
@@ -845,7 +875,9 @@ int main(int argc, char **argv) {
     printf("  the flash forgot its cache %llu times: %llu runs noticed, %llu blocks read back; %llu syncs of the journal's own\n", u(t.forgotten), u(t.lost), u(t.checked), u(t.forced));
     printf("  tests %llu/%llu/%llu; panics %llu, %llu in the middle of a recovery, %llu resets in them; RPMB frames %llu\n", u(t.pretended[1]), u(t.pretended[2]), u(t.pretended[3]), u(t.panics), u(t.held),
            u(t.panicResets), u(t.rpmb));
+    printf("  the chip slept in %llu runs\n", u(t.slept));
     if (bad) { printf("%u runs FAILED\n", bad); return 1; }
+    if (t.slept * 2 < t.runs) { puts("the chip hardly ever slept"); return 1; }
     if (t.unlucky * 100 > t.runs) { printf("%llu runs with a command given up: too many\n", u(t.unlucky)); return 1; }
     if (count >= 600) {                                                          // nothing passes because it was never tried
         for (unsigned f = 1; f < kFaults; ++f) if (!t.faults[f]) { printf("fault %s never came\n", faultNames[f]); return 1; }

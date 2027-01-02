@@ -29,6 +29,9 @@ build() {  # build SOURCE FLAGS...
 }
 build ufs_model.cpp -O1 -fsanitize=address,undefined
 "$out/ufs_model"
+# The storage's rest in macOS's sleep (RootRest.h): clocks, power domains and link off and back.
+build ufs_rest.cpp -Wextra -O1 -fsanitize=address,undefined
+"$out/ufs_rest"
 # Error recovery (RootRecover.h). UFS_RUNS: how many of its runs, each with its own faults; ufs_recover SEED repeats one with its log.
 build ufs_recover.cpp -O1 -fsanitize=address,undefined
 "$out/ufs_recover" 1 60
