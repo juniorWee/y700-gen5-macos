@@ -86,6 +86,9 @@ if [ -n "$firmware" ]; then
         one BaldurTouch/touch_host "$cpp package/BaldurTouch/tests/touch_host.cpp $out/nvt.o" "$firmware"
 else skip BaldurTouch/touch_host "needs local/touch-fw"; fi
 one BaldurUsb/usb_model "$cpp -DBALDUR_USB_MODEL -Ipackage/BaldurUsb package/BaldurUsb/tests/usb_model.cpp"
+if wanted BaldurUsb/sleeps; then
+    from=$SECONDS; bash package/BaldurUsb/tests/sleeps.sh >"$out/log" 2>&1; result BaldurUsb/sleeps $? $((SECONDS - from))
+fi
 one BaldurQcom/plain_io "xcrun clang++ -std=c++20 -O2 -arch arm64 -Wall -Wextra package/BaldurQcom/tests/plain_io.cpp"    # it reads its own code: no sanitizer in it
 one BaldurQcom/shared_requests "$c -std=c11 -Ipackage/BaldurQcom package/BaldurQcom/tests/shared_requests.c package/BaldurQcom/RpmhTurn.c"
 one BaldurQcom/scmi "$cpp -Ipackage/BaldurQcom package/BaldurQcom/tests/scmi.cpp"

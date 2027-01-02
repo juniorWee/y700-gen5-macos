@@ -264,6 +264,16 @@ void run(const char *name, Found found, bool superSpeed, const std::function<voi
     }
     c.shutDown();
     before.same(h);
+    if (ok) {                                                   // a sleep with baldur-usb-rails=2, and up again
+        for (int turn = 0; turn < 3; ++turn) {
+            check(c.powerUp() && c.initialise() && c.enterHost(superSpeed), "the host does not come up again");
+            check(((h.get(kCorePa + GCTL) >> 12) & 3) == 1 && !(h.get(kCorePa + DCTL) & kRunStop) && c.superSpeed() == expectSuperSpeed, "not the host it was");
+            c.shutDown(true);
+            for (uint32_t r : {ClkMaster, ClkSleep, ClkUtmi, ClkCfgNoc, ClkAggre, ClkAux, ClkPipe})
+                check(!(h.get(kGccUsbPa + r) & 1), "a clock runs on in a sleep");
+            check((h.get(kGccUsbPa + UsbDomain) & 1) && !(h.get(kTcsrPa + RefClkHs) & 1) && !h.coreAlive(), "it does not rest");
+        }
+    }
     if (h.get(kAllowedPa) != kAllowed) check(h.written.empty(), "something was written although the controller is not allowed");
     else if (h.coreAlive()) check(!(h.get(kCorePa + DCTL) & kRunStop) && !(h.get(kCorePa + 0x20) & 1), "something still runs after the end");
     for (uint64_t pa : h.written) if (!own(pa)) {
