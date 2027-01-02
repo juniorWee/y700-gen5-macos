@@ -34,6 +34,8 @@ skip() { wanted "$1" || return 0; left=$((left + 1)); printf 'left    %-40s %s\n
 for p in BaldurAudio BaldurBluetooth BaldurCamera BaldurDp BaldurHaptics BaldurSd BaldurSensors BaldurVideo; do runner $p; done
 if [ -d "${BALDUR_ATH12K_DIR:-$lab/work/drivers/wifi/Ath12kWifi}" ]; then runner BaldurWifi; else skip BaldurWifi/run.sh "needs tools/setup-sources.sh"; fi
 
+for t in link_rest endpoint_state; do one BaldurWifi/$t "$cpp package/BaldurWifi/tests/$t.cpp"; done
+one BaldurWifi/link_off "$cpp -Ipackage/BaldurQcom package/BaldurWifi/tests/link_off.cpp -x c++ package/BaldurQcom/ClockVotes.c"
 if [ -f "${BALDUR_UFS_DIR:-$lab/src/ShengUfs}/PinnedMap.h" ]; then
     if wanted ufs/run.sh; then from=$SECONDS; bash tests/ufs/run.sh >"$out/log" 2>&1; result ufs/run.sh $? $((SECONDS - from)); fi
 else skip ufs/run.sh "needs tools/setup-sources.sh"; fi

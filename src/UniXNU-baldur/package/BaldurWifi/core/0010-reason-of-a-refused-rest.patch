@@ -1,0 +1,28 @@
+Wi-Fi: say why the radio's firmware refuses to rest
+
+Each of the ten tries names the reason (ath12k/0014).
+
+--- a/src/nw_wifi.c
++++ b/src/nw_wifi.c
+@@ -329,6 +329,13 @@ static void rest_keepalive(struct ath12k *ar, u32 seconds) {
+   list_for_each_entry(arvif, &ar->arvifs, list)
+     if (arvif->is_up) (void)ath12k_mac_vif_set_keepalive(arvif, WMI_STA_KEEPALIVE_METHOD_NULL_FRAME, seconds);
+ }
++/* The firmware names its reason with every refusal (Qualcomm's WMI_WOW_NACK_STATUS); Linux throws it away. */
++static const char *rest_reason(unsigned reason) {
++  static const char *const why[] = {"it does not say", "sending failed", "data is held back", "not allowed now", "a step in the hardware failed", "timeout",
++                                    "a measurement runs", "roaming", "the other side is awake", "putting it off failed", "putting it off took too long",
++                                    "a fatal event", "too close to the next beacon"};
++  return reason < sizeof(why) / sizeof(why[0]) ? why[reason] : "unknown";
++}
+ static int rest_tell_firmware(struct ath12k *ar) {
+   struct ath12k_base *ab = ar->ab;
+   clear_bit(ATH12K_FLAG_HTC_SUSPEND_COMPLETE, &ab->dev_flags);
+@@ -338,6 +345,7 @@ static int rest_tell_firmware(struct ath12k *ar) {
+     if (r) return r;
+     if (!wait_for_completion_timeout(&ab->htc_suspend, 3 * HZ)) return -ETIMEDOUT;
+     if (test_bit(ATH12K_FLAG_HTC_SUSPEND_COMPLETE, &ab->dev_flags)) return 0;
++    lx_log(4, "wifi: the firmware does not rest yet, try %d: reason %u, %s", i + 1, ab->wow.nack_reason, rest_reason(ab->wow.nack_reason));
+     lx_delay_ms(200);
+   }
+   return -ETIMEDOUT;

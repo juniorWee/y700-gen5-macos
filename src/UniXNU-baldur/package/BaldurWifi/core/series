@@ -5,3 +5,7 @@
 0004-cancel-of-a-running-work.patch
 0005-awdl-peer-timeout.patch
 0006-awdl-discovery-cadence.patch
+0007-rest-in-a-sleep.patch
+0008-off-in-a-sleep.patch
+0009-contexts-before-every-image.patch
+0010-reason-of-a-refused-rest.patch

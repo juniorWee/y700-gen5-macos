@@ -5,26 +5,23 @@ Upstream starts the 11d offload scan after every station scan until a country wa
 then stays the one of the board file, with cfg80211's own beacon hints on top. Build with
 -DNW_WCN7860_SCAN_11D=1 for the upstream behaviour.
 
---- a/mac.c
-+++ b/mac.c
-@@ -10084,6 +10084,10 @@
+Only the start of the scan used to be left out. Every disconnect still announced one (ATH12K_11D_PREPARING), and
+ath12k_regd_update_chan_list_work waited up to 20 s for it with the new channels. The core has one thread: switching the radio off for
+a sleep (core/0008), which leaves the network first, stood behind that wait, longer than the sleep waits for the radio. Now the driver
+does not see the firmware's offer at all, the one condition of every part of it.
+
+--- a/wmi.c
++++ b/wmi.c
+@@ -626,6 +626,12 @@ static void ath12k_wmi_service_bitmap_copy(struct ath12k_wmi_pdev *wmi,
+ 				set_bit(j, wmi->wmi_ab->svc_map);
+ 		} while (++j % WMI_SERVICE_BITS_IN_SIZE32);
  	}
- 	return false;
- }
 +
 +#ifndef NW_WCN7860_SCAN_11D
 +#define NW_WCN7860_SCAN_11D 0
 +#endif
- 
- void ath12k_mac_11d_scan_start(struct ath12k *ar, u32 vdev_id)
- {
-@@ -10092,6 +10096,9 @@
- 
- 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
- 
 +	if (!NW_WCN7860_SCAN_11D)
-+		goto fin;
-+
- 	if (ar->regdom_set_by_user)
- 		goto fin;
++		clear_bit(WMI_TLV_SERVICE_11D_OFFLOAD, wmi->wmi_ab->svc_map);
+ }
  
+ static int ath12k_wmi_svc_rdy_parse(struct ath12k_base *ab, u16 tag, u16 len,

@@ -9,6 +9,10 @@
 #include "BaldurWifiInternal.h"
 #include "BaldurPciePhyTable.h"
 #include "BaldurWcnPower.h"
+#include "ClockVotes.h"
+#include "EndpointState.h"
+#include "LinkOff.h"
+#include "LinkRest.h"
 #include <string.h>
 
 extern "C" {
@@ -34,9 +38,10 @@ bool mapRegion(uint64_t physical, uint64_t bytes, Region &region, IOOptionBits c
 namespace {
 
 // ---- where things are ----
-constexpr uint64_t kGccVotes = 0x00152000ull, kGccPcie = 0x0016b000ull;     // gcc@100000 + 0x52000, + 0x6b000
+constexpr uint64_t kGccVotes = 0x00152000ull, kGccPcie = 0x0016b000ull, kGccWays = 0x00110000ull;      // gcc@100000 + 0x52000, + 0x6b000, + 0x10000
 constexpr uint64_t kTlmm = 0x0f100000ull;                                   // one page for each pin
 constexpr uint64_t kTcsrClocks = 0x01fd5000ull;
+constexpr uint64_t kManagerRegisters = 0x01d08000ull;                       // pcie@1c00000 "pcie_sm" + 0x1000
 constexpr uint64_t kParf = 0x01c00000ull, kPhy = 0x01c06000ull;             // pcie@1c00000 "parf", "phy"
 constexpr uint64_t kDbi = 0x400000000ull, kAtu = 0x410000000ull;            // "dm_core", "iatu"
 constexpr uint64_t kEndpointConfig = kDbi + 0x100000ull;                    // through outbound window 0
@@ -48,28 +53,27 @@ struct PinGroup {
     unsigned first, count;
 } constexpr kPinGroups[] = {{16, 4}, {102, 3}, {204, 2}};
 
-// Offsets in GCC + 0x52000: what the application processor votes for.
-constexpr uint32_t kVotesA = 0x000, kVotesABits = 1u << 12 | 1u << 19 | 1u << 22;       // aggre noc, ddrss qtb, phy rchng
-constexpr uint32_t kVotesB = 0x008, kVotesBBits = 0x6f, kPipeVote = 1u << 4;            // slave, master, cfg, aux, slave q2a, cnoc sf
-constexpr uint32_t kVotesC = 0x018, kVotesCBits = 1u << 31;                             // phy aux
-constexpr uint32_t kDomainVotes = 0x14c, kDomainVoteBits = 1u << 0 | 1u << 2;           // set = collapse: PCIe 0, its PHY
+// More of them, those the way down needs too: LinkOff.h.
+using namespace baldur_link;
 // Offsets in GCC + 0x6b000.
-constexpr uint32_t kCoreReset = 0x0000, kCoreDomain = 0x0004, kPhyDomain = 0x1000, kPhyReset = 0x101c, kPhyComReset = 0x1020, kPhyCsrReset = 0x1028;
+constexpr uint32_t kPhyReset = 0x101c, kPhyComReset = 0x1020, kPhyCsrReset = 0x1028;
 constexpr uint32_t kSlaveClock = 0x020, kMasterClock = 0x030, kConfigClock = 0x040, kAuxClock = 0x044, kPhyAuxClock = 0x054, kPipeClock = 0x064;
-constexpr uint32_t kRateClock = 0x074, kRateCommand = 0x078, kRateConfig = 0x07c, kPipeSource = 0x090;
-constexpr uint32_t kReferenceClock = 0x44;                                              // TCSR: PCIe 0 reference, bit 0
+constexpr uint32_t kRateClock = 0x074, kRateCommand = 0x078, kRateConfig = 0x07c;
 
-constexpr uint32_t kParfSysCtrl = 0x000, kParfPmCtrl = 0x020, kParfPhyCtrl = 0x040, kParfMhiClock = 0x174, kParfWriteHalt = 0x1a8, kParfLtssm = 0x1b0;
+constexpr uint32_t kParfSysCtrl = 0x000, kParfPmCtrl = 0x020, kParfMhiClock = 0x174, kParfWriteHalt = 0x1a8;
 constexpr uint32_t kParfInterruptMask = 0x22c, kParfMsiInterrupts = 0x7f800000u;        // bits 23-30: MSI groups 0-7
 constexpr uint32_t kParfDbiBase = 0x350, kParfSlaveSpace = 0x358, kParfAtuBase = 0x634, kParfDeviceType = 0x1000, kParfStreams = 0x2000, kParfStreamConfig = 0x2c00;
-constexpr uint32_t kPhyPowerDown = 0x1440, kPhySoftReset = 0x1400, kPhyStart = 0x1444, kPhyStatus = 0x1414;
+constexpr uint32_t kPhyStatus = 0x1414;
 constexpr uint32_t kMsiAddress = 0x820, kMsiAddressHigh = 0x824, kMsiEnable = 0x828, kMsiMask = 0x82c, kMsiStatus = 0x830;
 constexpr uint32_t kMsiInterrupt = 32 + 141;                                            // SPI 141 "msi0", level
 
-Region gVotes, gGcc, gTcsr, gPins[3], gParf, gPhy, gDbi, gAtu, gConfig, gBar;
+Region gVotes, gGcc, gTcsr, gPins[3], gParf, gPhy, gDbi, gAtu, gConfig, gBar, gWays, gManager;
 Endpoint gEndpoint;
 uint32_t gRootPcie, gEndpointPcie, gEndpointBarFlags, gRootCommand;
+bool gChipKept;                                                 // through a sleep, for a test: only its link is reset then
 bool gChipOn, gClocksOn, gPerstUsed, gPhyOn, gTraining, gWindows, gMaster, gStopped, gLost;
+volatile bool gAsleep;                                          // for a sleep of the tablet: not one of the link's registers may be read
+bool there() { return !gStopped && !gLost && !gAsleep; }
 uint32_t gRestored;
 
 // ---- pins (TLMM: +0 configuration, +4 bit 0 in, bit 1 out) ----
@@ -103,12 +107,11 @@ void pinWrite(unsigned pin, bool high)
 void setBits(const Region &region, uint32_t at, uint32_t bits) { wr32(region.va, at, rd32(region.va, at) | bits); }
 void clearBits(const Region &region, uint32_t at, uint32_t bits) { wr32(region.va, at, rd32(region.va, at) & ~bits); }
 
-// The vote registers are shared with the other drivers (audio votes in +8 too) and have no lock: a vote lost to one of them is repeated.
 bool vote(uint32_t at, uint32_t bits)
 {
-    for (unsigned i = 0; i < 5; ++i) {
+    {
+        const BaldurClockVotes turn;
         setBits(gVotes, at, bits);
-        IODelay(10);
         if ((rd32(gVotes.va, at) & bits) == bits) return true;
     }
     WLOG("clock votes +%#x: %#x of %#x", 0x52000u + at, rd32(gVotes.va, at) & bits, bits);
@@ -116,7 +119,7 @@ bool vote(uint32_t at, uint32_t bits)
 }
 bool domainOn(uint32_t at, const char *name)
 {
-    clearBits(gGcc, at, 1u);
+    clearBits(gGcc, at, kOwnSwitch);
     for (unsigned i = 0; i < 1000; ++i) {                       // 100 ms
         if (rd32(gGcc.va, at) & 1u << 31) return true;
         IODelay(100);
@@ -129,7 +132,7 @@ bool domainOn(uint32_t at, const char *name)
 uint32_t linkStatus() { return gRootPcie ? rd32(gDbi.va, gRootPcie + 0x10) >> 16 : 0; }
 bool linkUp()
 {
-    if (gRootPcie) return linkStatus() & 1u << 13;                                      // data link layer active
+    if (gRootPcie) return baldur_link::standing(linkStatus());                          // data link layer active, and the port itself there
     const uint32_t debug0 = rd32(gDbi.va, 0x728), debug1 = rd32(gDbi.va, 0x72c);
     return (debug1 & 1u << 4) && !(debug1 & 1u << 29) && (debug0 & 0x3fu) == 0x11u;
 }
@@ -257,7 +260,8 @@ void logPins(const char *when)
 
 bool pcieMap()
 {
-    bool ok = mapRegion(kGccVotes, 0x1000, gVotes) && mapRegion(kGccPcie, 0x2000, gGcc) && mapRegion(kTcsrClocks, 0x1000, gTcsr);
+    bool ok = mapRegion(kGccVotes, 0x1000, gVotes) && mapRegion(kGccPcie, 0x2000, gGcc) && mapRegion(kTcsrClocks, 0x1000, gTcsr) &&
+              mapRegion(kGccWays, 0x1000, gWays) && mapRegion(kManagerRegisters, 0x1000, gManager);
     for (unsigned i = 0; ok && i < 3; ++i) ok = mapRegion(kTlmm + kPinGroups[i].first * 0x1000ull, kPinGroups[i].count * 0x1000ull, gPins[i]);
     if (!ok) WLOG("the clock and pin registers cannot be mapped");
     return ok;
@@ -293,9 +297,12 @@ bool pciePowerUp()
     pinWrite(Perst, false);                                     // the endpoint stays in reset until its link is trained
     pinSet(Perst, 0, PullDown, 2, true);
     gPerstUsed = true;
-    pinWrite(WlanEnable, false);
-    pinSet(WlanEnable, 0, PullUp, 16, true);
-    IOSleep(10);
+    if (!gChipKept) {
+        pinWrite(WlanEnable, false);
+        pinSet(WlanEnable, 0, PullUp, 16, true);
+        IOSleep(10);
+    }
+    gChipKept = false;
     pinWrite(WlanEnable, true);
     gChipOn = true;
     IOSleep(50);
@@ -307,7 +314,10 @@ bool pciePowerUp()
         return false;
     }
     step("power domains and clocks of PCIe 0");
-    clearBits(gVotes, kDomainVotes, kDomainVoteBits);
+    {
+        const BaldurClockVotes turn;
+        clearBits(gVotes, kDomainVotes, kDomainVoteBits);
+    }
     if (!domainOn(kCoreDomain, "controller") || !domainOn(kPhyDomain, "PHY")) return false;
     gClocksOn = true;
     setBits(gTcsr, kReferenceClock, 1u);
@@ -424,6 +434,11 @@ bool pcieLinkUp(Endpoint &endpoint)
          linkStatus() & 0xfu, linkStatus() >> 4 & 0x3fu, rd32(gParf.va, kParfLtssm) & 0x3fu, pinRead(Wake, 4), pinRead(ClockRequest, 4),
          pinRead(SwitchControl, 4));
     if (!linkUp()) return false;
+    IOSleep(100);                                               // PCIe 6.6.1: a link faster than 5 GT/s gets so long before the first question
+    if (const uint32_t state = rd32(gParf.va, kParfLtssm) & 0x3fu; !linkUp() || state < kStateL0 || state >= kStateL2) {
+        WLOG("the link does not stay awake: %#x, state %#x, the port's orders %#x", linkStatus(), state, rd32(gDbi.va, kElbiControl));
+        return false;                                           // to read over it now would stop the machine
+    }
 
     programStreams();
     gWindows = true;
@@ -475,11 +490,44 @@ void pcieBusMaster()
     wr32(gConfig.va, 4, (rd32(gConfig.va, 4) & 0xffffu) | 6u);
 }
 
+namespace {
+struct LinkRegisters {
+    uint32_t read(baldur_link::End end, uint32_t at) const { return rd32(end == baldur_link::Root ? gDbi.va : gConfig.va, at); }
+    void write(baldur_link::End end, uint32_t at, uint32_t value) const { wr32(end == baldur_link::Root ? gDbi.va : gConfig.va, at, value); }
+};
+}  // namespace
+
+namespace {
+struct ConfigSpace {
+    uint32_t read(uint32_t at) const { return rd32(gConfig.va, at); }
+    void write(uint32_t at, uint32_t value) const { wr32(gConfig.va, at, value); }
+};
+baldur_link::EndpointState gEndpointState;                      // worker thread; from the last time the firmware ran
+volatile uint32_t gByInterrupt;                                 // its messages come by themselves; 0: the receiver is asked
+}  // namespace
+
+// On the worker's thread, once the chip's firmware runs: its loader does not stand a sleeping link.
+uint32_t pcieRest(uint32_t level)
+{
+    if (!gMaster || !there() || !linkUp()) return 0;
+    LinkRegisters registers;
+    const baldur_link::Places root = {gRootPcie, findExtended(gDbi.va, 0x1e), 0};
+    const baldur_link::Places point = {gEndpointPcie, findExtended(gConfig.va, 0x1e), findExtended(gConfig.va, 0x18)};
+    baldur_link::LinkRest<LinkRegisters> rest(registers, root, point);
+    ConfigSpace space;
+    gEndpointState.save(space, gEndpointPcie, gEndpoint.msiCapability);
+    if (level) clearBits(gParf, kParfPmCtrl, 1u << 5);                                   // the port may agree to L1
+    const uint32_t now = rest.allow(level);
+    if (!now) setBits(gParf, kParfPmCtrl, 1u << 5);
+    WLOG("link may sleep: asked %u, now %u (substates at %#x and %#x, latency at %#x), %#x", level, now, root.substates, point.substates, point.latency, linkStatus());
+    return now;
+}
+
 // The controller's registers are read here, not the endpoint's: reading over a dead link can stop the machine.
 bool pcieAlive()
 {
     if (gLost || gStopped) return false;
-    if (linkUp()) return true;
+    if (gAsleep || linkUp()) return true;
     for (unsigned ms = 1; ms <= 200; ++ms) {
         IOSleep(1);
         if (!linkUp()) continue;
@@ -493,12 +541,14 @@ bool pcieAlive()
 
 bool pcieRestoreAfterReset()
 {
-    if (!gMaster || gStopped || gLost) return true;
+    if (!gMaster || !there()) return true;
     const uint32_t id = rd32(gConfig.va, 0);
     if (id != gEndpoint.id) return false;
     const uint32_t bar = rd32(gConfig.va, 0x10), command = rd32(gConfig.va, 4);
     if ((bar & ~0xfu) == kBarBase && (command & 6u) == 6u) return true;
     writeBar();
+    if (ConfigSpace space; gEndpointState.known() && !gEndpointState.restore(space)) WLOG("the endpoint does not take the address of its messages back");
+    __atomic_store_n(&gByInterrupt, 0u, __ATOMIC_RELEASE);      // looked for until the first one comes by itself again
     wr32(gConfig.va, 4, (command & 0xffffu) | 6u | 1u << 10);
     if (++gRestored <= 4 || !(gRestored & 63)) WLOG("the endpoint had lost BAR 0 (%08x) or its command (%04x): restored (%u)", bar, command & 0xffffu, gRestored);
     return true;
@@ -506,9 +556,9 @@ bool pcieRestoreAfterReset()
 
 void pcieLinkText(char *text, size_t size)
 {
-    const uint32_t status = gDbi.va && !gStopped ? linkStatus() : 0;
+    const uint32_t status = gDbi.va && !gStopped && !gAsleep ? linkStatus() : 0;
     snprintf(text, size, "gen %u x%u %04x state %x restored %u", status & 0xfu, status >> 4 & 0x3fu, status,
-             gParf.va && !gStopped ? rd32(gParf.va, kParfLtssm) & 0x3fu : 0, gRestored);
+             gParf.va && !gStopped && !gAsleep ? rd32(gParf.va, kParfLtssm) & 0x3fu : 0, gRestored);
 }
 
 // Backwards through what was done. The power domains, the clocks and the rails stay as they are until the next restart: switching them
@@ -516,6 +566,10 @@ void pcieLinkText(char *text, size_t size)
 void pcieStop(const char *why)
 {
     if (gStopped) return;
+    if (gAsleep) {                                              // everything is off already
+        gStopped = true;
+        return;
+    }
     const bool up = gTraining && linkUp();
     WLOG("radio off (%s): link %s", why, gTraining ? up ? "up" : "down" : "never started");
     gStopped = true;
@@ -549,7 +603,7 @@ bool configAt(int offset, int size, uint32_t &at)
 {
     const uint32_t raw = static_cast<uint32_t>(offset);
     at = raw & 1u << 31 ? gEndpointPcie + (raw & 0x7fffffffu) : raw;
-    return gConfig.va && !gStopped && !gLost && (size == 1 || size == 2 || size == 4) && at < 0x1000u && !(at & (static_cast<uint32_t>(size) - 1));
+    return gConfig.va && there() && (size == 1 || size == 2 || size == 4) && at < 0x1000u && !(at & (static_cast<uint32_t>(size) - 1));
 }
 }  // namespace
 
@@ -583,7 +637,7 @@ int pcieConfigWrite(int offset, int size, uint32_t value)
 // The root complex takes a write to the address in MSI_ADDR for itself, sets the bit of the message's number and raises SPI 141. That this
 // line reaches us through the hypervisor is not proven on this SoC: until the first interrupt has brought a vector the driver polls.
 namespace {
-volatile uint32_t gPending, gByInterrupt, gMsiReady, gMsiMasked;
+volatile uint32_t gPending, gMsiReady, gMsiMasked;
 uint64_t gMsiSince, gLatchedSince;
 uint32_t gLatchedAt;
 bool gLatched, gToldConfirmed, gToldMissing;
@@ -609,15 +663,24 @@ void msiInterrupt(void *)
 }
 }  // namespace
 
-int msiAttach(uint64_t target)
+namespace {
+uint64_t gMsiTarget;
+void msiReceiver()
 {
-    step("message interrupts (SPI 141)");
     wr32(gDbi.va, kMsiEnable, 0);
-    wr32(gDbi.va, kMsiAddress, static_cast<uint32_t>(target));
-    wr32(gDbi.va, kMsiAddressHigh, static_cast<uint32_t>(target >> 32));
+    wr32(gDbi.va, kMsiAddress, static_cast<uint32_t>(gMsiTarget));
+    wr32(gDbi.va, kMsiAddressHigh, static_cast<uint32_t>(gMsiTarget >> 32));
     wr32(gDbi.va, kMsiStatus, 0xffffffffu);
     wr32(gDbi.va, kMsiMask, 0);
     gMsiReady = 1;
+}
+}  // namespace
+
+int msiAttach(uint64_t target)
+{
+    step("message interrupts (SPI 141)");
+    gMsiTarget = target;
+    msiReceiver();
     __asm__ volatile("dsb sy" ::: "memory");
     uint32_t readback = 0;
     uint64_t router = 0;
@@ -635,7 +698,8 @@ uint32_t msiTake()
 {
     uint32_t bits = __atomic_exchange_n(&gPending, 0u, __ATOMIC_ACQ_REL);
     if (gMsiReady && !gStopped && !msiTrusted()) {
-        if (const uint32_t status = rd32(gDbi.va, kMsiStatus)) {
+        const uint32_t status = rd32(gDbi.va, kMsiStatus);
+        if (status && (!baldur_link::gone(status) || linkUp())) {   // 32 messages at once are possible, from a port that is there
             wr32(gDbi.va, kMsiStatus, status);
             __atomic_fetch_or(&gMsiVectors, status, __ATOMIC_RELAXED);
             bits |= status;
@@ -671,6 +735,103 @@ void msiCheck(uint64_t nowMs)
         WLOG("no message interrupt in 10 s (%u without a vector%s; vectors seen by polling %08x): polling goes on", gMsiInterrupts,
              gMsiMasked ? ", line off" : "", gMsiVectors);
     }
+}
+
+// ---- a sleep of the tablet ----
+namespace {
+struct Board {
+    static const Region &region(Area area)
+    {
+        const Region *const all[] = {&gVotes, &gGcc, &gTcsr, &gParf, &gPhy, &gDbi, &gAtu, &gWays, &gManager};
+        return *all[area];
+    }
+    uint32_t read(Area area, uint32_t at) const { return rd32(region(area).va, at); }
+    void write(Area area, uint32_t at, uint32_t value) const { wr32(region(area).va, at, value); }
+    void line(Line line, bool high) const { pinWrite(line == ChipEnable ? WlanEnable : Perst, high); }
+    void memoryPath(bool on) const { (void)iceland_pcie0_memory_path(on); }
+    void wait(uint32_t microseconds) const { microseconds < 1000 ? IODelay(microseconds) : IOSleep(microseconds / 1000); }
+};
+}  // namespace
+
+void pcieAside()
+{
+    static bool done;                                           // it holds until the next restart
+    if (done) return;
+    done = true;
+    Board board;
+    const uint32_t power = board.read(Manager, kManagerPower), mask = board.read(Manager, kManagerMask);
+    WLOG("the state manager beside the link: %x, mask %x as found; %s", power, mask, managerAside(board) ? "it does not count any more" : "it does NOT take that: the chip will not sleep as a whole");
+}
+
+// On the worker, when the core has stopped the firmware. The chip's reset may have taken the link down already. False: nothing was touched.
+bool pcieSleep(uint32_t keep)
+{
+    if (!gMaster || !there()) return false;
+    step("the link goes for a sleep");
+    pcieAside();
+    const bool up = linkUp();
+    if (up) (void)pcieRest(0);
+    wr32(gDbi.va, kMsiMask, 0xffffffffu);
+    wr32(gDbi.va, kMsiEnable, 0);
+    gMsiReady = 0;
+    (void)armcpu_spi_mask(kMsiInterrupt, true);
+    if (up && rd32(gConfig.va, 0) == kPeach) {
+        wr32(gConfig.va, 4, rd32(gConfig.va, 4) & 0xfffbu);
+        IOSleep(5);                                             // requests on their way
+        clearBits(gParf, kParfPmCtrl, 1u << 5);                 // the port agrees to L1, where a function in D3hot takes the link, as in Linux: from there it goes to L2
+        if (const uint32_t power = keep & ChipInD0 ? 0 : findCapability(gConfig.va, 0x01)) setBits(gConfig, power + 4, 3u);       // D3hot, as Linux before the link goes
+    }
+    wr32(gDbi.va, 4, rd32(gDbi.va, 4) & 0xfffbu);
+    IOSleep(10);                                                // PCI PM: so long nothing may be asked of a function that changed to D3hot
+    gAsleep = true;
+    gChipKept = keep & KeepChip;
+    __asm__ volatile("dsb sy" ::: "memory");
+    Board board;
+    LinkOff<Board> down(board);
+    (void)down.run(up, keep);
+    WLOG("PCIe 0 for a sleep: link %s, L2 %s (state %#x, %#x before, port %#x, %u ms), chip in %s, clocks %s, its memory side %s%s%s%s%s", up ? "up" : "down", down.restedFirst ? "reached" : "NOT reached",
+         down.state, down.before, down.port, down.polls, keep & ChipInD0 ? "D0" : "D3hot",
+         down.votesGone ? "given back" : "STILL voted for", down.memoryRests ? "stands" : "STILL WORKS",
+         keep & KeepPath ? ", way to the memory kept" : "", keep & KeepMemoryClocks ? ", its clocks kept" : "", keep & KeepChip ? ", chip left on" : "",
+         keep & DomainsToo ? down.domainsGone ? ", power domains off" : ", power domains STILL on" : "");
+    return true;
+}
+
+// On the worker: as at the start. False: the radio is lost until the next restart.
+bool pcieWake()
+{
+    if (!gAsleep) return there();
+    gMaster = gTraining = gWindows = gPhyOn = gChipOn = false;
+    const int way = iceland_pcie0_memory_path(true);
+    if (way) WLOG("the way from PCIe 0 to the memory is not there (%d): the radio stays off", way);
+    Endpoint endpoint;
+    if (way || !pciePowerUp() || !pcieLinkUp(endpoint)) {
+        gAsleep = false;
+        gLost = true;
+        return false;
+    }
+    gAsleep = false;
+    ConfigSpace space;
+    const uint32_t messages = endpoint.msiCapability ? space.read(endpoint.msiCapability + 4) : ~0u;
+    WLOG("the chip's messages go to %08x, and to %08x from now on", messages, gEndpointState.target());
+    if (!gEndpointState.restore(space)) {
+        WLOG("the endpoint does not take its settings back (%s): it may not write to the memory", gEndpointState.known() ? "refused" : "none known");
+        gLost = true;
+        return false;
+    }
+    if (!smmuMap()) {                                           // it finds its entries as they were, or makes them again
+        WLOG("the radio's streams have no way through the SMMU: it may not write to the memory");
+        gLost = true;
+        return false;
+    }
+    pcieBusMaster();
+    __atomic_store_n(&gPending, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gByInterrupt, 0u, __ATOMIC_RELEASE);      // as at the start: looked for until the first one comes by itself
+    gLatched = false;
+    msiReceiver();
+    wr32(gDbi.va, kMsiEnable, 0xffffffffu);
+    if (!gMsiMasked) (void)armcpu_spi_mask(kMsiInterrupt, false);
+    return true;
 }
 
 }  // namespace baldur_wifi

@@ -1,0 +1,27 @@
+The chip's loader gets its contexts before every image
+
+The pause and the context registers that the loader needs before it is offered the
+image were given once after macOS's start. A firmware that is only started again finds
+the registers of before; a chip that was reset with its link, or lost its power, finds
+nothing there: it is offered the image too early, and reports to places nobody gave it.
+On the way back from a sleep the machine stopped at just this place (30 December 2026);
+that this was why is not proven yet.
+
+--- a/src/nw_mhi.c
++++ b/src/nw_mhi.c
+@@ -70,13 +70,13 @@ void nw_mhi_unregister(struct nw_mhi *n) {
+ 
+ /* The boot loader of the chip answered the image with an error code when it was offered right after the reset with no MHI contexts programmed.
+  * The loader that worked on this board waited, then wrote the context registers, then offered the image: do the same (the registers are written
+- * again after the loader's start, as the host's own sequence does). */
++ * again after the loader's start, as the host's own sequence does). Before every image, not only the first: each one is offered to a chip that
++ * has just come out of a reset, and one that has lost its power knows nothing of the contexts of before. */
+ #ifndef NW_BOOT_SETTLE_MS
+ #define NW_BOOT_SETTLE_MS 200
+ #endif
+ int mhi_init_mmio(struct mhi_controller *mhi_cntrl);
+ void nw_mhi_pre_load(struct mhi_controller *c) {
+-  static int done; if (done) return; done = 1;
+   lx_delay_ms(NW_BOOT_SETTLE_MS);
+   int r = mhi_init_mmio(c);
+   lx_log(6, "mhi: contexts programmed before the image: %d", r);

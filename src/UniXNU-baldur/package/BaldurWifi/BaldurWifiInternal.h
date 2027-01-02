@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/kernel_types.h>
+#include "../BaldurQcom/PlainIo.h"
 
 #define WLOG(format, ...) IOLog("BALDUR Wifi: " format "\n", ##__VA_ARGS__)
 
@@ -31,6 +32,7 @@ void baldur_wifi_net_attach(void);
 void baldur_wifi_net_ready(const uint8_t mac[6]);
 void baldur_wifi_net_failed(void);
 void baldur_wifi_net_leave(void);
+void baldur_wifi_net_sleep(void);                               // worker thread: the radio goes for a sleep; baldur_wifi_net_ready when it is back
 void baldur_wifi_net_opened(void);
 uint32_t baldur_wifi_net_sent(void);
 bool baldur_wifi_net_usable(void);                              // the core may be entered
@@ -49,6 +51,7 @@ ifnet_t baldur_wifi_ethernet_ifnet(void);
 void baldur_wifi_awdl_start(void);
 bool baldur_wifi_awdl(void);                                    // awdl0 exists
 void baldur_wifi_awdl_radio(void);                              // the radio came up, or macOS switched it
+void baldur_wifi_awdl_sleep(void);                              // the radio goes for a sleep; baldur_wifi_awdl_radio when it is back
 void baldur_wifi_awdl_failed(void);                             // any thread, as baldur_wifi_net_failed
 // from awdl0 (BaldurWifiAwdlEther.cpp)
 void baldur_wifi_awdl_opened(void);
@@ -70,12 +73,8 @@ struct Region {
     uintptr_t va;
 };
 bool mapRegion(uint64_t physical, uint64_t bytes, Region &region, IOOptionBits cache = kIOMapInhibitCache);
-inline uint32_t rd32(uintptr_t base, uint32_t at) { return *reinterpret_cast<volatile uint32_t *>(base + at); }
-inline void wr32(uintptr_t base, uint32_t at, uint32_t value)
-{
-    *reinterpret_cast<volatile uint32_t *>(base + at) = value;
-    __asm__ volatile("dsb sy" ::: "memory");
-}
+inline uint32_t rd32(uintptr_t base, uint32_t at) { return baldur_io::load32(base + at); }
+inline void wr32(uintptr_t base, uint32_t at, uint32_t value) { baldur_io::store32(base + at, value); }
 
 // One line before anything that can stop the machine, written to storage at once: the last such line names the step.
 void step(const char *what);
@@ -87,13 +86,17 @@ struct Endpoint {
 };
 bool pcieMap();                              // registers that are always reachable (GCC, TLMM, TCSR); nothing else is touched
 void pcieLook();                             // level 1: their values
+void pcieAside();                            // the controller beside the link no longer keeps the chip awake (LinkOff.h); once
 bool pciePowerUp();                          // rails, chip enable, power domains, clocks
 bool pcieLinkUp(Endpoint &endpoint);         // PHY, link, identification, BAR 0
 void pcieBusMaster();                        // the endpoint may reach memory from now on
+uint32_t pcieRest(uint32_t level);           // may the link sleep between packets (LinkRest.h): 0 never, 1 L1, 2 L1.2 as well. What is in force now
 bool pcieAlive();                            // the link is up; false for good once it was lost
 bool pcieRestoreAfterReset();                // the chip's own reset may have cleared BAR 0 and the command register: put back
 void pcieLinkText(char *text, size_t size);
 void pcieStop(const char *why);              // bus master off, SMMU entry gone, link down, chip off
+bool pcieSleep(uint32_t keep);               // for a sleep of the tablet: link, chip, clocks and way to the memory; keep: baldur_link::Keep, for tests. Once the firmware is stopped (LinkOff.h)
+bool pcieWake();                             // and all of it back
 int pcieConfigRead(int offset, int size, uint32_t *value);
 int pcieConfigWrite(int offset, int size, uint32_t value);
 
